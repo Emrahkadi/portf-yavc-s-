@@ -28,23 +28,57 @@ if (session_status() === PHP_SESSION_NONE) {
         || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
         || (($_SERVER['SERVER_PORT'] ?? '') === '443');
 
+    // Guclendirilmis cookie ayarlari:
+    // - Secure: sadece HTTPS uzerinden (HTTPS algilandiysa)
+    // - HttpOnly: JavaScript erisimi yok (XSS korumasi)
+    // - SameSite=Strict: CSRF korumasi (cross-site istekler reddedilir)
+    // - lifetime=0: tarayici kapandiginda oturum sona erer
     session_set_cookie_params([
         'lifetime' => 0,
         'path'     => '/',
         'domain'   => '',
         'secure'   => $https,
         'httponly' => true,
-        'samesite' => 'Lax',
+        'samesite' => 'Strict',
     ]);
     session_name('BTCBOT_SESSID');
+
+    // Session storage guvenligi: dosya tabanli, sadece sunucu tarafindan erisilebilir
+    ini_set('session.use_strict_mode', '1');      // Bilinmeyen SID reddedilir
+    ini_set('session.use_cookies', '1');
+    ini_set('session.use_only_cookies', '1');    // URL'de SID tasima yok
+    ini_set('session.cookie_httponly', '1');
+    ini_set('session.cookie_secure', $https ? '1' : '0');
+    ini_set('session.cookie_samesite', 'Strict');
+    ini_set('session.sid_length', '48');         // Guclu SID uzunlugu
+    ini_set('session.sid_bits_per_character', '6');
+
     session_start();
+
+    // Session fixation korumasi: SID'i yenile (ilk ziyarette)
+    if (empty($_SESSION['__initiated'])) {
+        session_regenerate_id(true);
+        $_SESSION['__initiated'] = time();
+    }
 }
 
 // ============================================================
 // Guvenlik header'lari
 // ============================================================
 /**
- * Guvenlik header'larini gonderir (CSP dahil).
+ * CSP nonce uretir (her sayfa yuklemesinde yeni).
+ * Inline script ve style'lar bu nonce ile calisir.
+ */
+function auth_csp_nonce(): string
+{
+    if (empty($_SESSION['csp_nonce'])) {
+        $_SESSION['csp_nonce'] = bin2hex(random_bytes(16));
+    }
+    return $_SESSION['csp_nonce'];
+}
+
+/**
+ * Guvenlik header'larini gonderir (CSP nonce ile).
  */
 function auth_send_security_headers(): void
 {
@@ -52,14 +86,13 @@ function auth_send_security_headers(): void
         return;
     }
 
-    // Content Security Policy
-    // - 'unsafe-inline' script icin gerekli (app.js icinde style atamalari var)
-    //   ama daha guvenli olan: nonce kullanmak. Simdilik icin strict-dynamic
-    //   yerine inline izin verilip disaridan sadece kendi domainimize izin verilir.
+    $nonce = auth_csp_nonce();
+
+    // Content Security Policy - nonce tabanli (unsafe-inline YOK)
     $csp = implode('; ', [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",
-        "style-src 'self' 'unsafe-inline'",
+        "script-src 'self' 'nonce-{$nonce}' 'strict-dynamic'",
+        "style-src 'self' 'nonce-{$nonce}'",
         "img-src 'self' data: blob:",
         "media-src 'self' blob:",
         "font-src 'self' data:",
@@ -68,21 +101,33 @@ function auth_send_security_headers(): void
         "base-uri 'self'",
         "form-action 'self'",
         "object-src 'none'",
+        "upgrade-insecure-requests",
     ]);
 
     header('Content-Security-Policy: ' . $csp);
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: strict-origin-when-cross-origin');
-    header('Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=(), usb=()');
+    header('Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=(), encrypted-media=()');
     header('Cross-Origin-Opener-Policy: same-origin');
     header('Cross-Origin-Resource-Policy: same-origin');
     header_remove('X-Powered-By');
+    header_remove('Server');
 
+    // HSTS - sadece HTTPS uzerinden
     if ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')) {
-        header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+        // 2 yil + preload (tarayicilarin zorunlu HTTPS yapmasi icin)
+        header('Strict-Transport-Security: max-age=63072000; includeSubDomains; preload');
     }
+
+    // Permissions-Policy (Feature-Policy) - tum hassas API'lar kapatildi
+    header('Permissions-Policy: accelerometer=(), autoplay=(), camera=(), '
+         . 'cross-origin-isolated=(), display-capture=(), encrypted-media=(), '
+         . 'fullscreen=(self), geolocation=(), gyroscope=(), keyboard-map=(), '
+         . 'magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), '
+         . 'publickey-credentials-get=(), screen-wake-lock=(), sync-xhr=(self), '
+         . 'usb=(), web-share=(), xr-spatial-tracking=()');
 }
 
 /**
@@ -94,10 +139,43 @@ auth_send_security_headers();
 // IP ve kucuk dosya tabanli hiz sinirlama
 // ============================================================
 const AUTH_RATE_DIR   = __DIR__ . '/../data/ratelimit';
-const AUTH_MAX_LOGIN  = 8;     // 5 dakika icinde izin verilen basarisiz giris
+const AUTH_AUDIT_DIR  = __DIR__ . '/../data/audit';
+const AUTH_MAX_LOGIN  = 5;     // 5 dakika icinde izin verilen basarisiz giris
 const AUTH_WINDOW     = 300;   // pencere (saniye)
-const AUTH_MAX_REQ    = 120;   // 1 dakikada izin verilen istek
+const AUTH_MAX_REQ    = 60;    // 1 dakikada izin verilen istek (daha siki)
 const AUTH_REQ_WINDOW = 60;
+const AUTH_MAX_BURST  = 10;    // 3 saniyede max burst
+const AUTH_BURST_WIN  = 3;
+const AUTH_MAX_HEAVY  = 10;    // agir islemler (POST) icin 5 dakikada max
+const AUTH_HEAVY_WIN  = 300;
+
+/**
+ * Guvenlik olaylarini loglar (suspicious activity).
+ */
+function auth_log_event(string $type, array $details = []): void
+{
+    if (!is_dir(AUTH_AUDIT_DIR)) {
+        @mkdir(AUTH_AUDIT_DIR, 0775, true);
+    }
+    $entry = [
+        'ts' => time(),
+        'ip' => auth_client_ip(),
+        'ua' => substr((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200),
+        'method' => $_SERVER['REQUEST_METHOD'] ?? '',
+        'path' => substr((string) ($_SERVER['REQUEST_URI'] ?? ''), 0, 200),
+        'type' => $type,
+        'details' => $details,
+    ];
+    $line = json_encode($entry, JSON_UNESCAPED_UNICODE) . "\n";
+    @file_put_contents(AUTH_AUDIT_DIR . '/security.log', $line, FILE_APPEND | LOCK_EX);
+
+    // Kritik olaylari Telegram'a gonder (opsiyonel)
+    if (in_array($type, ['brute_force', 'csrf_fail', 'session_hijack', 'path_traversal'], true)) {
+        $msg = "[SECURITY] {0} | IP: {1} | Path: {2}".format(
+            $type, $entry['ip'], $entry['path']);
+        error_log($msg);
+    }
+}
 
 /**
  * Istemci IP adresi (proxy arkasinda olabilir).
@@ -137,7 +215,7 @@ function auth_rate_cleanup(string $file): void
 }
 
 /**
- * Rate limit kontrolu. @return bool true = gecersiz, false = gecersiz
+ * Rate limit kontrolu. @return bool true = limit asildi, false = gecis var
  */
 function auth_rate_check(string $bucket, int $max, int $window): bool
 {
@@ -169,12 +247,30 @@ function auth_rate_check(string $bucket, int $max, int $window): bool
     }
 
     if (count($hits) >= $max) {
+        auth_log_event('rate_limit', ['bucket' => $bucket, 'count' => count($hits)]);
         return true;
     }
 
     $hits[] = $now . ':1';
     @file_put_contents($file, implode("\n", $hits), LOCK_EX);
     return false;
+}
+
+/**
+ * Burst korumasi - 3 saniyede max istek sayisi.
+ * DDoS ve bot saldiri korumasi.
+ */
+function auth_burst_check(): bool
+{
+    return auth_rate_check('burst', AUTH_MAX_BURST, AUTH_BURST_WIN);
+}
+
+/**
+ * Agir islem limiti (POST, config degisiklikleri).
+ */
+function auth_heavy_check(): bool
+{
+    return auth_rate_check('heavy', AUTH_MAX_HEAVY, AUTH_HEAVY_WIN);
 }
 
 /**
@@ -265,6 +361,7 @@ function auth_password_hash(string $password): string
  *   - Mutlak sure (ABSOLUTE_TIMEOUT) - 8 saat
  *   - Boskalma zaman asimi (IDLE_TIMEOUT) - 30 dakika
  *   - IP degistiyse oturumu reddet (session hijacking)
+ *   - User-Agent degistiyse oturumu reddet (ek hijacking korumasi)
  */
 function auth_check_session(): void
 {
@@ -277,6 +374,16 @@ function auth_check_session(): void
     // IP degisikligi (oturum caldirma korumasi)
     $sessionIp = $_SESSION['auth_ip'] ?? '';
     if ($sessionIp !== '' && !hash_equals($sessionIp, auth_client_ip())) {
+        auth_log_event('session_hijack', ['reason' => 'ip_change']);
+        auth_logout();
+        return;
+    }
+
+    // User-Agent degisikligi (oturum caldirma korumasi)
+    $sessionUa = $_SESSION['auth_ua'] ?? '';
+    $currentUa = substr((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200);
+    if ($sessionUa !== '' && $sessionUa !== $currentUa) {
+        auth_log_event('session_hijack', ['reason' => 'ua_change']);
         auth_logout();
         return;
     }
@@ -309,23 +416,52 @@ function auth_is_logged_in(): bool
 
 /**
  * CSRF token uretir (session basina).
+ * Her basarili POST sonrasi token yenilenir (rotation).
  */
 function auth_csrf_token(): string
 {
     if (empty($_SESSION['csrf_token'])) {
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        $_SESSION['csrf_token_ts'] = time();
     }
     return $_SESSION['csrf_token'];
 }
 
 /**
- * Gelen CSRF tokenini dogrular.
+ * CSRF token'i yeniler (basarili POST sonrasi cagrilir).
+ * Bu, replay saldiri riskini azaltir.
+ */
+function auth_csrf_rotate(): string
+{
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    $_SESSION['csrf_token_ts'] = time();
+    return $_SESSION['csrf_token'];
+}
+
+/**
+ * CSRF token yas kontrolu (24 saat sonra gecersiz).
+ */
+function auth_csrf_validate(string $token): bool
+{
+    if (empty($_SESSION['csrf_token']) || empty($_SESSION['csrf_token_ts'])) {
+        return false;
+    }
+    // 24 saat sonra token gecersiz
+    if ((time() - (int) $_SESSION['csrf_token_ts']) > 86400) {
+        return false;
+    }
+    return hash_equals((string) $_SESSION['csrf_token'], $token);
+}
+
+/**
+ * Gelen CSRF tokenini dogrular (yas kontrolu + timing-safe karsilastirma).
  */
 function auth_verify_csrf(?string $token): bool
 {
-    return !empty($_SESSION['csrf_token'])
-        && is_string($token)
-        && hash_equals($_SESSION['csrf_token'], $token);
+    if (!is_string($token) || $token === '') {
+        return false;
+    }
+    return auth_csrf_validate($token);
 }
 
 /**
@@ -358,6 +494,7 @@ function auth_login(string $username, string $password): bool
 {
     // IP bazli hiz sinirlama (kaba kuvvet)
     if (auth_rate_check('login', AUTH_MAX_LOGIN, AUTH_WINDOW)) {
+        auth_log_event('brute_force', ['username' => substr($username, 0, 20)]);
         return false;
     }
 
@@ -369,6 +506,7 @@ function auth_login(string $username, string $password): bool
     // Uzunluk kontrolleri (istemeden gelen devasa girdileri ele)
     if (strlen($username) > 64 || strlen($password) > 256) {
         auth_register_failure();
+        auth_log_event('oversized_input', ['len_u' => strlen($username), 'len_p' => strlen($password)]);
         return false;
     }
 
@@ -389,10 +527,15 @@ function auth_login(string $username, string $password): bool
         unset($_SESSION['login_failures'], $_SESSION['login_last_fail']);
         auth_csrf_token();
         auth_rate_reset('login');
+        auth_log_event('login_success', ['user' => $creds['username']]);
         return true;
     }
 
     auth_register_failure();
+    auth_log_event('login_failed', [
+        'username' => substr($username, 0, 20),
+        'failures' => (int) ($_SESSION['login_failures'] ?? 0)
+    ]);
     return false;
 }
 

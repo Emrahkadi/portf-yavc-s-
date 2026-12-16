@@ -27,6 +27,14 @@
 
 declare(strict_types=1);
 
+// --- Performans: Output buffering (gzip + cache icin) ---
+if (!ob_get_level()) {
+    ob_start('ob_gzhandler');  // Otomatik gzip sikistirma
+}
+
+// --- Performans: Zaman damgasi ---
+$req_start = microtime(true);
+
 // --- Kimlik dogrulama ---
 require __DIR__ . '/inc/auth.php';
 
@@ -45,6 +53,43 @@ if ($path === '//') {
     $path = '/';
 }
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+
+// --- Guvenlik: User-Agent kontrolu (bot/saldiri tespiti) ---
+$suspicious_ua = false;
+$ua = strtolower((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''));
+$blocked_uas = ['sqlmap', 'nikto', 'nmap', 'masscan', 'zgrab', 'censys',
+                'semrush', 'ahrefsbot', 'mj12bot', 'dotbot'];
+foreach ($blocked_uas as $bad) {
+    if (strpos($ua, $bad) !== false) {
+        $suspicious_ua = true;
+        break;
+    }
+}
+// Bos veya cok kisa User-Agent (bot olabilir)
+if (strlen($ua) < 10 && !in_array($path, ['/api/health', '/api/csrf'], true)) {
+    $suspicious_ua = true;
+}
+if ($suspicious_ua) {
+    auth_log_event('suspicious_ua', ['ua' => substr($ua, 0, 100)]);
+    http_response_code(403);
+    exit('Forbidden');
+}
+
+// --- Guvenlik: SQL injection / XSS pattern tespiti ---
+$suspicious_patterns = [
+    'union select', 'union+select', 'or 1=1', 'or+1%3d1',
+    '<script', 'javascript:', 'onerror=', 'onload=',
+    '../', '..\\', '/etc/passwd', 'php://input',
+    'eval(', 'exec(', 'system(',
+];
+$path_lower = strtolower($path);
+foreach ($suspicious_patterns as $pattern) {
+    if (strpos($path_lower, $pattern) !== false) {
+        auth_log_event('suspicious_pattern', ['pattern' => $pattern, 'path' => $path]);
+        http_response_code(400);
+        exit('Bad Request');
+    }
+}
 
 // --- Guvenlik: hassas dosyalari engelle ---
 const BLOCKED_FILES = ['.env', '.git', 'credentials', 'secret', '.key', '.port', 'proxy.py'];
@@ -67,6 +112,15 @@ foreach (BLOCKED_DIRS as $dir) {
 // --- Giris kontrolu ---
 // API istekleri JSON 401 doner, sayfa istekleri login sayfasina gider
 if (strpos($path, '/api/') === 0 || $path === '/metrics') {
+    // Burst korumasi (3 saniyede max 10 istek - DDoS/bot korumasi)
+    // Auth'dan ONCE calisir - botlar auth gecemeden engellenir
+    if (auth_burst_check()) {
+        http_response_code(429);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Retry-After: 1');
+        echo json_encode(['error' => 'Cok hizli istek - yavaslayin']);
+        exit;
+    }
     // Genel istek hiz sinirlama (IP bazli)
     if (auth_rate_check('api', AUTH_MAX_REQ, AUTH_REQ_WINDOW)) {
         http_response_code(429);
@@ -77,6 +131,12 @@ if (strpos($path, '/api/') === 0 || $path === '/metrics') {
     }
     auth_require_api();
 } else {
+    // Sayfa istekleri icin de burst korumasi
+    if (auth_burst_check()) {
+        http_response_code(429);
+        header('Retry-After: 1');
+        exit('Too Many Requests');
+    }
     auth_require_login();
 }
 
@@ -84,13 +144,24 @@ if (strpos($path, '/api/') === 0 || $path === '/metrics') {
 $isWrite = ($method === 'POST' || $method === 'PUT' || $method === 'DELETE'
             || $method === 'PATCH');
 if ($isWrite && strpos($path, '/api/') === 0) {
+    // Agir islem limiti (POST/PUT/DELETE/PATCH)
+    if (auth_heavy_check()) {
+        http_response_code(429);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Retry-After: 300');
+        echo json_encode(['error' => 'Cok fazla yazma istegi - 5 dk bekleyin']);
+        exit;
+    }
     $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf'] ?? null);
     if (!auth_verify_csrf(is_string($token) ? $token : null)) {
+        auth_log_event('csrf_fail', ['path' => $path, 'method' => $method]);
         http_response_code(403);
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode(['error' => 'Guvenlik dogrulama basarisiz - sayfayi yenileyin']);
         exit;
     }
+    // Basarili POST sonrasi CSRF token'i yenile (replay korumasi)
+    auth_csrf_rotate();
 }
 
 /**
@@ -101,9 +172,13 @@ function read_state(): array
 {
     static $cache = null;
     static $cacheTime = 0;
+    static $cacheMtime = 0;
 
     $now = time();
-    if ($cache !== null && ($now - $cacheTime) < 2) {
+    $mtime = is_readable(STATE_FILE) ? @filemtime(STATE_FILE) : 0;
+
+    // Onbellek gecerli VE dosya degismemis
+    if ($cache !== null && ($now - $cacheTime) < 2 && $mtime === $cacheMtime) {
         return $cache;
     }
 
@@ -119,17 +194,21 @@ function read_state(): array
     }
     $cache = $data;
     $cacheTime = $now;
+    $cacheMtime = $mtime;
     return $data;
 }
 
 /**
- * JSON dondur.
+ * JSON dondur (cache + gzip destekli).
  */
 function json_out($payload, int $status = 200): void
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    // JSON_PRETTY_PARTIAL_OUTPUT yerine sadece gerekli alanlar
     echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
@@ -182,6 +261,40 @@ if ($path === '/api/health') {
         'uptime'     => $s['uptime'] ?? 0,
         'state_age'  => $m['age'],
         'fresh'      => $fresh,
+        'server_time' => time(),
+        'php_version' => PHP_VERSION,
+        'memory_mb'   => round(memory_get_usage(true) / 1048576, 2),
+        'req_time_ms' => round((microtime(true) - $req_start) * 1000, 2),
+    ]);
+}
+
+// --- /api/security (guvenlik monitoring) ---
+if ($path === '/api/security') {
+    // Son 24 saatteki guvenlik olaylari
+    $events = [];
+    $log_file = __DIR__ . '/data/audit/security.log';
+    if (is_readable($log_file)) {
+        $lines = array_slice(file($log_file), -100);
+        $cutoff = time() - 86400;
+        foreach (array_reverse($lines) as $line) {
+            $e = @json_decode(trim($line), true);
+            if ($e && ($e['ts'] ?? 0) >= $cutoff) {
+                $events[] = $e;
+            }
+        }
+    }
+    // Olay sayilari
+    $counts = [];
+    foreach ($events as $e) {
+        $type = $e['type'] ?? 'unknown';
+        $counts[$type] = ($counts[$type] ?? 0) + 1;
+    }
+    json_out([
+        'events_24h' => count($events),
+        'by_type' => $counts,
+        'recent' => array_slice($events, 0, 20),
+        'rate_limit_dir' => is_dir(__DIR__ . '/data/ratelimit'),
+        'audit_dir' => is_dir(__DIR__ . '/data/audit'),
     ]);
 }
 
@@ -423,17 +536,40 @@ if ($path === '/api/futures/config') {
 // /static/... eski yollar icin geriye donuk uyumluluk var.
 if (strpos($path, '/assets/') === 0) {
     $rel = substr($path, strlen('/assets/'));
-    // Path traversal engeli + alt dizin izni
-    if ($rel === '' || strpos($rel, '..') !== false) {
+
+    // === Guclendirilmis path traversal korumasi ===
+    // 1. Bos yol kontrolu
+    if ($rel === '' || $rel === '/' || $rel === '.') {
         http_response_code(404);
         exit('Not Found');
     }
+    // 2. .. kontrolu (herhangi bir pozisyonda)
+    if (strpos($rel, '..') !== false) {
+        auth_log_event('path_traversal', ['path' => $path]);
+        http_response_code(404);
+        exit('Not Found');
+    }
+    // 3. Backslash ve null byte kontrolu
+    if (strpos($rel, '\\') !== false || strpos($rel, "\0") !== false) {
+        auth_log_event('path_traversal', ['path' => $path, 'reason' => 'backslash_or_null']);
+        http_response_code(404);
+        exit('Not Found');
+    }
+    // 4. Sembolik link kontrolu (symlink attack)
     $file = WEB_DIR . '/' . $rel;
-    if (!is_file($file) || !is_readable($file)) {
+    $real = realpath($file);
+    $base = realpath(WEB_DIR);
+    if ($real === false || $base === false || strpos($real, $base) !== 0) {
         http_response_code(404);
         exit('Not Found');
     }
-    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+    // 5. Dosya varlik ve okunabilirlik
+    if (!is_file($real) || !is_readable($real)) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+
+    $ext = strtolower(pathinfo($real, PATHINFO_EXTENSION));
     $types = [
         'js'    => 'application/javascript; charset=utf-8',
         'css'   => 'text/css; charset=utf-8',
@@ -453,11 +589,26 @@ if (strpos($path, '/assets/') === 0) {
         http_response_code(404);
         exit('Not Found');
     }
+
+    // === Performans: Cache headers ===
+    // JS/CSS: her deploy'da degisebilir -> kisa cache
+    // Medya: buyuk dosyalar -> uzun cache
+    $cacheTime = in_array($ext, ['js', 'css'], true) ? 300 : 604800; // 5dk vs 7gun
+
     header('Content-Type: ' . $types[$ext]);
-    header('Content-Length: ' . filesize($file));
+    header('Content-Length: ' . filesize($real));
     header('Accept-Ranges: bytes');
-    header('Cache-Control: public, max-age=604800');
-    readfile($file);
+    header('Cache-Control: public, max-age=' . $cacheTime);
+    header('X-Content-Type-Options: nosniff');
+    // ETag ile conditional request (304 Not Modified)
+    $etag = '"' . md5_file($real) . '"';
+    header('ETag: ' . $etag);
+    $ifNoneMatch = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';
+    if ($ifNoneMatch === $etag) {
+        http_response_code(304);
+        exit;
+    }
+    readfile($real);
     exit;
 }
 

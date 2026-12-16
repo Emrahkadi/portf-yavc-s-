@@ -33,9 +33,10 @@ require __DIR__ . '/inc/auth.php';
 // --- Yapilandirma ---
 const STATE_FILE = __DIR__ . '/data/bot_state.json';
 const CMD_FILE   = __DIR__ . '/data/bot_cmd.json';
-// Frontend dosyalari app/dashboard/ altinda tek kaynak olarak durur
-// (.htaccess web isteklerini engeller, PHP ic dosya okuyabilir)
-const WEB_DIR    = __DIR__ . '/app/dashboard';
+// Frontend dosyalari public_html/assets/ altinda (web erisimi acik)
+// Not: app/ dizini .htaccess ile 404'e yonlendirildigi icin statik
+// dosyalar burada tutulur.
+const WEB_DIR    = __DIR__ . '/assets';
 const MAX_AGE    = 15; // saniye (stale state toleransi)
 
 $path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
@@ -327,9 +328,52 @@ if ($path === '/api/restart') {
 // Static dosyalar
 // ============================================================
 
-// --- /static/app.js ---
+// --- /assets/* (statik dosyalar) ---
+// Apache /assets/ dizinini dogrudan servis eder; burada yalnizca
+// /static/... eski yollar icin geriye donuk uyumluluk var.
+if (strpos($path, '/assets/') === 0) {
+    $rel = substr($path, strlen('/assets/'));
+    // Path traversal engeli + alt dizin izni
+    if ($rel === '' || strpos($rel, '..') !== false) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+    $file = WEB_DIR . '/' . $rel;
+    if (!is_file($file) || !is_readable($file)) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+    $types = [
+        'js'    => 'application/javascript; charset=utf-8',
+        'css'   => 'text/css; charset=utf-8',
+        'svg'   => 'image/svg+xml; charset=utf-8',
+        'mp4'   => 'video/mp4',
+        'webm'  => 'video/webm',
+        'ogv'   => 'video/ogg',
+        'jpg'   => 'image/jpeg',
+        'jpeg'  => 'image/jpeg',
+        'png'   => 'image/png',
+        'webp'  => 'image/webp',
+        'ico'   => 'image/x-icon',
+        'woff'  => 'font/woff',
+        'woff2' => 'font/woff2',
+    ];
+    if (!isset($types[$ext])) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+    header('Content-Type: ' . $types[$ext]);
+    header('Content-Length: ' . filesize($file));
+    header('Accept-Ranges: bytes');
+    header('Cache-Control: public, max-age=604800');
+    readfile($file);
+    exit;
+}
+
+// --- /static/app.js (eski yol - geriye donuk uyumluluk) ---
 if ($path === '/static/app.js') {
-    $file = WEB_DIR . '/static/app.js';
+    $file = WEB_DIR . '/app.js';
     if (is_readable($file)) {
         header('Content-Type: application/javascript; charset=utf-8');
         header('Cache-Control: no-cache');
@@ -344,7 +388,7 @@ if ($path === '/static/app.js') {
 
 // --- /static/chart.umd.min.js (yerel Chart.js) ---
 if ($path === '/static/chart.umd.min.js') {
-    $file = WEB_DIR . '/static/chart.umd.min.js';
+    $file = WEB_DIR . '/chart.umd.min.js';
     if (is_readable($file)) {
         header('Content-Type: application/javascript; charset=utf-8');
         header('Cache-Control: public, max-age=604800');
@@ -357,7 +401,7 @@ if ($path === '/static/chart.umd.min.js') {
 
 // --- /static/conqueror.svg (poster / fallback) ---
 if ($path === '/static/conqueror.svg') {
-    $file = WEB_DIR . '/static/conqueror.svg';
+    $file = WEB_DIR . '/conqueror.svg';
     if (is_readable($file)) {
         header('Content-Type: image/svg+xml; charset=utf-8');
         header('Cache-Control: public, max-age=604800');
@@ -376,7 +420,7 @@ if (strpos($path, '/static/media/') === 0) {
         http_response_code(404);
         exit('Not Found');
     }
-    $file = WEB_DIR . '/static/media/' . $rel;
+    $file = WEB_DIR . '/media/' . $rel;
     if (!is_readable($file)) {
         http_response_code(404);
         exit('Not Found');
@@ -405,7 +449,7 @@ if (strpos($path, '/static/media/') === 0) {
 
 // --- / (HTML dashboard) ---
 if ($path === '/' || $path === '/index.html') {
-    $file = WEB_DIR . '/templates/index.html';
+    $file = WEB_DIR . '/index.html';
     if (is_readable($file)) {
         header('Content-Type: text/html; charset=utf-8');
         header('Cache-Control: no-cache');

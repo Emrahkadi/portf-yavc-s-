@@ -23,7 +23,9 @@ STATE_FILE = os.environ.get('BOT_STATE_FILE', '/tmp/bot_state.json')
 PORT = int(os.environ.get('DASHBOARD_PORT', '5000'))
 HOST = os.environ.get('DASHBOARD_HOST', '0.0.0.0')
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE = os.path.join(BASE_DIR, 'dashboard', 'templates', 'index.html')
+# Frontend dosyalari public_html/assets/ altinda (web erisimi acik)
+ASSETS_DIR = os.path.join(os.path.dirname(BASE_DIR), 'assets')
+TEMPLATE = os.path.join(ASSETS_DIR, 'index.html')
 
 try:
     from flask import Flask, jsonify, render_template_string, request, Response
@@ -68,7 +70,7 @@ def index():
 
 @app.route('/static/app.js')
 def app_js():
-    path = os.path.join(BASE_DIR, 'dashboard', 'static', 'app.js')
+    path = os.path.join(ASSETS_DIR, 'app.js')
     try:
         with open(path, 'r', encoding='utf-8') as f:
             return Response(f.read(), mimetype='application/javascript')

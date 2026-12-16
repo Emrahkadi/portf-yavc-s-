@@ -372,8 +372,8 @@ $brand = 'CONQUEROR';
 <!-- arka plan -->
 <div class="bg-fallback"></div>
 <video class="bg-video" autoplay muted loop playsinline preload="auto"
-       poster="/static/conqueror.svg" aria-hidden="true">
-    <source src="/static/media/conqueror.mp4" type="video/mp4">
+       poster="/assets/conqueror.svg" aria-hidden="true">
+    <source src="/assets/media/conqueror.mp4" type="video/mp4">
 </video>
 <div class="bg-veil"></div>
 

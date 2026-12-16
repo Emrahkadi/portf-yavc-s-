@@ -20,26 +20,19 @@ if (is_readable($portFile)) {
     }
 }
 
-// Python proxy portu (.proxyport) - once onu dene
-$proxyPort = 8080;
-$ppFile = __DIR__ . '/.proxyport';
-if (is_readable($ppFile)) {
-    $pp = trim((string) @file_get_contents($ppFile));
-    if ($pp !== '' && ctype_digit($pp) && (int) $pp > 0) {
-        $proxyPort = (int) $pp;
-    }
-}
-
 // --- Guvenlik: hassas dosyalari engelle ---
-$blocked = ['.env', '.git', 'credentials', 'secret'];
+$blocked = ['.env', '.git', 'credentials', 'secret', '/app', '/bot',
+            '/tools', '/deploy', '/docs', '/data', '/logs', '/venv'];
 foreach ($blocked as $b) {
-    if (stripos($path, $b) !== false) {
-        http_response_code(404);
-        exit('Not Found');
+    $needle = $b;
+    if (strpos($b, '/') === 0) {
+        if (strpos($path, $b) === 0) {
+            http_response_code(404);
+            exit('Not Found');
+        }
+        continue;
     }
-}
-foreach (['/data', '/logs', '/venv', '/__pycache__'] as $d) {
-    if (strpos($path, $d) === 0) {
+    if (stripos($path, $needle) !== false) {
         http_response_code(404);
         exit('Not Found');
     }

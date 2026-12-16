@@ -21,9 +21,9 @@ DirectoryIndex index.php
 </IfModule>
 
 # --- Gizli dosyalari engelle ---
-<FilesMatch "^\.env|\.git|credentials|secret|\.key$|site\.zip$|^\.port$|^\.proxyport$|proxy\.py$">
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$">
     Require all denied
 </FilesMatch>
 
-# --- Hassas dizinleri engelle ---
-RedirectMatch 404 ^/(data|logs|venv|__pycache__|bot|tools|deploy)/
+# --- Hassas dizinleri engelle (bot kodu web'e acik olmamali) ---
+RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monitoring)/

@@ -1,31 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Conqueror">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Conqueror Trading">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#080a24"/>
+      <stop offset="0%" stop-color="#0a0e22"/>
       <stop offset="100%" stop-color="#03040f"/>
     </linearGradient>
-    <linearGradient id="horn" x1="0.5" y1="0" x2="0.5" y2="1">
+    <linearGradient id="bull" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#4dff9e"/>
       <stop offset="100%" stop-color="#22b872"/>
     </linearGradient>
-    <linearGradient id="head" x1="0.5" y1="0" x2="0.5" y2="1">
-      <stop offset="0%" stop-color="#4dff9e"/>
-      <stop offset="100%" stop-color="#1a8a5a"/>
+    <linearGradient id="bear" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff5f56"/>
+      <stop offset="100%" stop-color="#c93d3a"/>
+    </linearGradient>
+    <linearGradient id="trend" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4dff9e" stop-opacity="0.3"/>
+      <stop offset="50%" stop-color="#4dff9e"/>
+      <stop offset="100%" stop-color="#7effc0"/>
     </linearGradient>
   </defs>
-  <!-- Arka plan daire -->
-  <circle cx="32" cy="32" r="30" fill="url(#bg)" stroke="#4dff9e" stroke-width="1.5" opacity="0.95"/>
-  <!-- Boynuzlar -->
-  <path d="M 18 22 L 14 12 L 20 18 Z" fill="url(#horn)"/>
-  <path d="M 46 22 L 50 12 L 44 18 Z" fill="url(#horn)"/>
-  <!-- Kafa -->
-  <ellipse cx="32" cy="36" rx="16" ry="14" fill="url(#head)"/>
-  <!-- Gozler -->
-  <circle cx="26" cy="34" r="2" fill="#0a1a14"/>
-  <circle cx="38" cy="34" r="2" fill="#0a1a14"/>
-  <circle cx="26.5" cy="33.5" r="0.6" fill="#4dff9e"/>
-  <circle cx="38.5" cy="33.5" r="0.6" fill="#4dff9e"/>
-  <!-- Burun delikleri -->
-  <ellipse cx="29" cy="42" rx="1.2" ry="1.8" fill="#0a1a14"/>
-  <ellipse cx="35" cy="42" rx="1.2" ry="1.8" fill="#0a1a14"/>
+
+  <!-- Arka plan -->
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="url(#bg)" stroke="#4dff9e" stroke-width="1.2" opacity="0.95"/>
+
+  <!-- Grid cizgileri (hafif) -->
+  <line x1="10" y1="20" x2="54" y2="20" stroke="#4dff9e" stroke-width="0.3" opacity="0.2"/>
+  <line x1="10" y1="32" x2="54" y2="32" stroke="#4dff9e" stroke-width="0.3" opacity="0.2"/>
+  <line x1="10" y1="44" x2="54" y2="44" stroke="#4dff9e" stroke-width="0.3" opacity="0.2"/>
+
+  <!-- Mum cubugu 1 - Bear (kirmizi) -->
+  <line x1="14" y1="18" x2="14" y2="36" stroke="url(#bear)" stroke-width="1.2"/>
+  <rect x="12" y="22" width="4" height="10" fill="url(#bear)" rx="0.5"/>
+
+  <!-- Mum cubugu 2 - Bull (yesil) -->
+  <line x1="22" y1="20" x2="22" y2="40" stroke="url(#bull)" stroke-width="1.2"/>
+  <rect x="20" y="24" width="4" height="12" fill="url(#bull)" rx="0.5"/>
+
+  <!-- Mum cubugu 3 - Bear (kirmizi) -->
+  <line x1="30" y1="16" x2="30" y2="38" stroke="url(#bear)" stroke-width="1.2"/>
+  <rect x="28" y="22" width="4" height="10" fill="url(#bear)" rx="0.5"/>
+
+  <!-- Mum cubugu 4 - Bull (yesil) buyuk -->
+  <line x1="38" y1="14" x2="38" y2="42" stroke="url(#bull)" stroke-width="1.2"/>
+  <rect x="36" y="18" width="4" height="18" fill="url(#bull)" rx="0.5"/>
+
+  <!-- Mum cubugu 5 - Bull (yesil) en buyuk -->
+  <line x1="46" y1="10" x2="46" y2="44" stroke="url(#bull)" stroke-width="1.2"/>
+  <rect x="44" y="14" width="4" height="22" fill="url(#bull)" rx="0.5"/>
+
+  <!-- Trend cizgisi (yukari trend) -->
+  <polyline points="14,30 22,28 30,30 38,22 46,16"
+            fill="none" stroke="url(#trend)" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Trend noktalari -->
+  <circle cx="14" cy="30" r="1.2" fill="#4dff9e"/>
+  <circle cx="22" cy="28" r="1.2" fill="#4dff9e"/>
+  <circle cx="30" cy="30" r="1.2" fill="#4dff9e"/>
+  <circle cx="38" cy="22" r="1.2" fill="#4dff9e"/>
+  <circle cx="46" cy="16" r="1.5" fill="#7effc0"/>
+
+  <!-- Yukari ok (trend onay) -->
+  <path d="M 50 12 L 54 8 L 52 14 Z" fill="#7effc0"/>
 </svg>

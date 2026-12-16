@@ -6,6 +6,7 @@ Modlar:
   live  -> GERCEK para (dikkatli kullan!)
 """
 import sys
+import os
 import time
 import argparse
 import threading
@@ -1209,6 +1210,13 @@ Ornekler:
         return
 
     # Watch modu - sadece izleme, emir gonderme
+    # --watch bayragi VEYA .env icinde WATCH_MODE=true
+    watch_env = os.getenv('WATCH_MODE', '').strip().lower()
+    if watch_env == 'true':
+        args.watch = True
+    elif watch_env == 'false':
+        args.watch = False
+
     if args.watch:
         bot.watch_mode = True
         if hasattr(bot.exchange, 'set_watch_mode'):

@@ -1,0 +1,32 @@
+# ============================================
+# BTC Trading Bot - .htaccess
+# Dashboard reverse proxy + guvenlik
+# ============================================
+
+# --- Ana sayfa: dashboard'a yonlendir ---
+DirectoryIndex index.php index.html
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Bot dashboard (127.0.0.1:5000) - reverse proxy
+    # Hostinger shared hosting'de proxy modulu kullanilabilir
+    RewriteRule ^$ http://127.0.0.1:5000/ [P,L,NE]
+    RewriteRule ^(api|metrics)(/.*)?$ http://127.0.0.1:5000/$1$2 [P,L,NE]
+</IfModule>
+
+# --- Guvenlik basliklari ---
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set X-XSS-Protection "1; mode=block"
+</IfModule>
+
+# --- Gizli dosyalari engelle ---
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$">
+    Require all denied
+</FilesMatch>
+
+# --- Hassas dizinleri engelle ---
+RedirectMatch 404 ^/(data|logs|venv|__pycache__)/

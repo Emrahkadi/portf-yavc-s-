@@ -82,7 +82,19 @@ except Exception:
     for pid in $RUNNING_PIDS; do
         kill -9 "$pid" 2>/dev/null || true
     done
-    sleep 2
+    sleep 5
+
+    # Portu tutan tum surecleri de oldur (Flask thread'i ayri olabilir)
+    for pid_dir in /proc/[0-9]*; do
+        PID="${pid_dir#/proc/}"
+        CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+        case "$CMD" in
+            *run_bot.py*|*dashboard.server*)
+                kill -9 "$PID" 2>/dev/null || true
+                ;;
+        esac
+    done
+    sleep 5
 fi
 
 log "Bot calismiyor - kurulum basliyor"

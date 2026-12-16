@@ -88,11 +88,13 @@ function auth_send_security_headers(): void
 
     $nonce = auth_csp_nonce();
 
-    // Content Security Policy - nonce tabanli (unsafe-inline YOK)
+    // Content Security Policy
+    // script-src: 'self' + nonce (external script'ler nonce ile yuklenir)
+    // style-src: 'self' + 'unsafe-inline' (nonce ile birlikte unsafe-inline calismaz)
     $csp = implode('; ', [
         "default-src 'self'",
-        "script-src 'self' 'nonce-{$nonce}' 'strict-dynamic'",
-        "style-src 'self' 'nonce-{$nonce}'",
+        "script-src 'self' 'nonce-{$nonce}'",
+        "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' blob:",
         "font-src 'self' data:",

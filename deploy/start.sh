@@ -18,6 +18,10 @@ STATE_FILE="$PUBLIC_DIR/data/bot_state.json"
 
 mkdir -p "$PUBLIC_DIR/logs" "$PUBLIC_DIR/data" 2>/dev/null || true
 
+# Cron jobunun stdout'unu kapat - script kendi log dosyasina yazar,
+# aksi halde cron "calisiyor" durumunda takilir.
+exec > /dev/null 2>&1
+
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true
 }
@@ -127,9 +131,11 @@ export BOT_DASHBOARD=0
 export DASHBOARD_URL="https://emrahkadi.com"
 
 # --- Botu baslat ---
+# setsid + </dev/null ile tamamen ayrilir; aksi halde cron jobu
+# "calisiyor" durumunda takilir ve bir daha tetiklenmez.
 cd "$CODE_DIR"
-nohup $PY "$CODE_DIR/run_bot.py" --mode live --port 5001 --yes $WATCH_FLAG \
-    > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 &
+setsid nohup $PY "$CODE_DIR/run_bot.py" --mode live --port 5001 --yes $WATCH_FLAG \
+    < /dev/null > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 &
 BOT_PID=$!
 echo $BOT_PID > "$PUBLIC_DIR/logs/bot.pid" 2>/dev/null || true
 log "Bot PID: $BOT_PID (watch=$WATCH_VALUE)"

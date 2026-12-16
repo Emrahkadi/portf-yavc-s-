@@ -1,0 +1,1282 @@
+"""
+Ana Bot - Dashboard entegrasyonlu, AI destekli gelişmiş trading bot
+Modlar:
+  demo  -> Tamamen simule (API'siz)
+  paper -> GERCEK piyasa verisi + SANAL bakiye (para harcanmaz)
+  live  -> GERCEK para (dikkatli kullan!)
+"""
+import sys
+import os
+import time
+import argparse
+import threading
+from datetime import datetime
+
+from config import Config
+from bot.demo_exchange import DemoExchange
+from bot.market_analyzer import MarketAnalyzer
+from bot.risk_manager import RiskManager
+from bot.logger import log
+from bot.telegram import get_notifier, get_command_listener
+from bot.adaptive import AdaptiveEngine
+from bot.learning import OnlineLearner
+from bot.grid_engine import GridEngine
+from bot.trailing import TrailingStop, MultiTakeProfit
+from bot.kelly import KellySizer
+from bot.metrics import PerformanceMetrics
+from bot.orderbook import OrderBookAnalyzer
+from bot.fifo import FifoTracker
+from bot.ws_feed import WebSocketFeed, MultiSymbolManager
+from bot.slippage import SlippageGuard
+from bot.indicators import IndicatorEngine
+from bot.mtf import MTFAnalyzer
+from bot.audit import AuditTrail
+from bot.position_manager import PositionManager
+from bot.metrics_exporter import MetricsCollector
+from bot.futures import FuturesExchange
+from bot.llm_analyzer import LLMAnalyzer
+from dashboard.server import state, start_dashboard, DashboardLogHandler
+
+# Dashboard ayri surecte calistigi icin state paylasim dosyasi
+os.environ.setdefault('BOT_STATE_FILE', '/tmp/bot_state.json')
+
+
+class TradingBot:
+    """Gelişmiş trading botu"""
+
+    def __init__(self, mode='demo'):
+        self.mode = mode
+        self.exchange = None
+        self.analyzer = MarketAnalyzer()
+        self.risk = RiskManager()
+        self.adaptive = AdaptiveEngine()
+        self.learner = OnlineLearner()
+        self.grid_engine = GridEngine()
+        self.strategy = None
+        self.position = None
+        self.running = False
+        self.paused = False
+        self.watch_mode = False
+        self.cycle_count = 0
+        self.grid_info = {'lower': 0, 'upper': 0, 'levels': []}
+        self.started_at = None
+        self.last_signal = None
+
+        # --- Yeni motorlar ---
+        self.trailers = {}            # level_index -> TrailingStop
+        self.multi_tp = MultiTakeProfit()
+        self.kelly = KellySizer()
+        self.metrics = PerformanceMetrics(risk_free_rate_pct=Config.RISK_FREE_RATE)
+        self.orderbook = OrderBookAnalyzer(
+            depth=Config.ORDERBOOK_DEPTH,
+            imbalance_threshold=Config.ORDERBOOK_IMBALANCE_THRESHOLD)
+        self.fifo = FifoTracker()
+        self.ws_feed = WebSocketFeed(symbols=Config.TRADING_SYMBOLS,
+                                     enabled=Config.WEBSOCKET_ENABLED)
+
+        # --- Risk & yonetim motorlari ---
+        self.slippage = SlippageGuard()
+        self.indicators = IndicatorEngine()
+        self.mtf = MTFAnalyzer()
+        self.audit = AuditTrail()
+        self.position_mgr = PositionManager(exchange=self.exchange)
+        self.prom = MetricsCollector()
+        self.llm = LLMAnalyzer()
+        self.futures = None
+        self.last_equity = 0.0
+        self.cycle_errors = 0
+
+        # Futures baglantisi (opsiyonel)
+        if Config.FUTURES_ENABLED:
+            try:
+                self.futures = FuturesExchange()
+                self.futures.connect()
+                self.futures.set_watch_mode(self.watch_mode)
+            except Exception as e:
+                log.error("[FUTURES] Baglanamadi, spot modda devam: {0}".format(e))
+                self.futures = None
+        self.multi_symbol = MultiSymbolManager(symbols=Config.TRADING_SYMBOLS,
+                                               enabled=Config.MULTI_SYMBOL_ENABLED)
+        self.last_orderbook = None
+
+        self._setup()
+
+    def _setup(self):
+        """Bileşenleri hazırla"""
+        from bot.strategy import GridStrategy
+
+        if self.mode == 'demo':
+            self.exchange = DemoExchange(initial_balance=10000.0, start_price=47000.0)
+
+        elif self.mode == 'paper':
+            from bot.paper_exchange import PaperExchange
+            self.exchange = PaperExchange(initial_balance=10000.0)
+            self.analyzer.exchange = self.exchange
+
+        elif self.mode == 'live':
+            from bot.exchange import Exchange
+            self.exchange = Exchange()
+            self.analyzer.exchange = self.exchange
+
+            # Restart sonrasi mutabakat - acik emirleri temizle
+            self.exchange.sync_position()
+
+        else:
+            raise ValueError("Gecersiz mod: {0}".format(self.mode))
+
+        self.strategy = GridStrategy()
+
+        # Analiz verisini yükle
+        self.analyzer.fetch_analysis_data()
+
+        # Başlangıç grid hesapla
+        self._update_grid()
+
+        # Multi-level grid motorunu kur
+        self._setup_grid_engine()
+
+    def _get_price(self):
+        """Anlik fiyat - her modda çalışır"""
+        try:
+            if hasattr(self.exchange, 'current_price'):
+                return self.exchange.current_price
+            if hasattr(self.exchange, 'get_current_price'):
+                return self.exchange.get_current_price()
+            ticker = self.exchange.get_ticker(Config.SYMBOL)
+            return ticker['last'] if ticker else 0
+        except Exception:
+            return 0
+
+    def _update_grid(self, price=None):
+        """Grid aralığını güncelle (dinamik veya sabit)"""
+        if price is None:
+            price = self._get_price()
+
+        if Config.DYNAMIC_GRID and price > 0:
+            info = self.analyzer.calculate_dynamic_grid(price)
+            self.strategy.lower = info['lower']
+            self.strategy.upper = info['upper']
+            self.strategy.grid_prices = self.strategy._calculate_grid()
+            self.grid_info = {
+                'lower': info['lower'],
+                'upper': info['upper'],
+                'levels': [round(p, 2) for p in self.strategy.grid_prices],
+                'trend': info['trend'],
+                'volatility': info['volatility'],
+                'rsi': info['rsi']
+            }
+        else:
+            self.grid_info = {
+                'lower': self.strategy.lower,
+                'upper': self.strategy.upper,
+                'levels': [round(p, 2) for p in self.strategy.grid_prices],
+                'trend': self.analyzer.current_regime,
+                'volatility': self.analyzer.calculate_volatility(),
+                'rsi': round(self.analyzer.calculate_rsi(), 1)
+            }
+
+        return self.grid_info
+
+    def _setup_grid_engine(self):
+        """Grid engine'i mevcut grid araligi ile kur"""
+        if self.grid_info['lower'] <= 0:
+            return
+
+        self.grid_engine.setup(
+            self.grid_info['lower'],
+            self.grid_info['upper'],
+            Config.GRID_LEVELS
+        )
+
+    def _update_grid_pnl(self, price):
+        """Acik grid pozisyonlarinin PnL'sini guncelle"""
+        for level in self.grid_engine.get_open_levels():
+            if not level.position:
+                continue
+            entry = level.position['price']
+            if level.side == 'buy':
+                pnl = ((price - entry) / entry) * 100
+            else:
+                pnl = ((entry - price) / entry) * 100
+            level.position['pnl_pct'] = pnl
+
+    def start(self):
+        """Botu başlat"""
+        log.info("=" * 60)
+        log.info(f"🚀 {self.mode.upper()} TRADING BOT BAŞLATILDI")
+        log.info("=" * 60)
+
+        initial_balance = self.exchange.get_balance()['total']
+        state.update(mode=self.mode.upper(), running=True,
+                     watch_mode=self.watch_mode,
+                     initial_balance=round(initial_balance, 2))
+
+        if self.mode == 'demo':
+            log.info("[SIMULASYON] Gercek para riski YOK")
+        elif self.mode == 'paper':
+            log.info("[PAPER] Gercek fiyat kullanilir, para harcanmaz")
+        elif self.mode == 'live':
+            log.warning("[CANLI] !!! GERCEK PARA KULLANILIYOR !!!")
+
+        # Telegram bildirimi
+        notifier = get_notifier()
+        notifier.notify_status("BASLATILDI - {0}".format(self.mode.upper()))
+
+        # Websocket besleyici
+        if Config.WEBSOCKET_ENABLED:
+            self.ws_feed.start()
+
+        # Coklu sembol
+        if Config.MULTI_SYMBOL_ENABLED:
+            for sym in Config.TRADING_SYMBOLS:
+                try:
+                    ticker = self.exchange.get_ticker(sym)
+                    if ticker and ticker.get('last'):
+                        price = ticker['last']
+                        info = self.analyzer.calculate_dynamic_grid(price)
+                        self.multi_symbol.setup(sym, info['lower'], info['upper'],
+                                                Config.GRID_LEVELS)
+                        log.info("[MULTI] {0} grid kuruldu: {1:.0f}-{2:.0f}".format(
+                            sym, info['lower'], info['upper']))
+                except Exception as e:
+                    log.warning("[MULTI] {0} kurulamadi: {1}".format(sym, e))
+
+        self.started_at = datetime.now()
+        self.running = True
+        self._run_loop()
+
+    def stop(self):
+        """Botu durdur"""
+        log.info("[STOP] Bot durduruluyor...")
+        self.running = False
+        state.update(running=False)
+
+        # Telegram bildirimi
+        notifier = get_notifier()
+        stats = self.exchange.get_stats()
+        notifier.notify_status("DURDURULDU", stats)
+
+    def emergency_stop(self):
+        """ACIL DURDURMA - tum emirleri iptal et"""
+        log.warning("=" * 60)
+        log.warning("[EMERGENCY STOP] ACIL DURDURMA baslatildi!")
+        log.warning("=" * 60)
+
+        self.running = False
+        self.paused = True
+
+        if hasattr(self.exchange, 'cancel_all_orders'):
+            self.exchange.cancel_all_orders()
+
+        state.update(running=False, paused=True)
+        log.warning("[EMERGENCY STOP] Tum emirler iptal edildi, bot durduruldu")
+
+        # Telegram bildirimi
+        notifier = get_notifier()
+        notifier.send("ACIL DURDURMA!\nTum emirler iptal edildi.")
+
+    def _preflight_check(self):
+        """Baslama oncesi guvenlik kontrolu"""
+        errors = []
+        warnings = []
+
+        balance = self.exchange.get_balance()
+        if not self.watch_mode:
+            if balance['total'] < 20:
+                errors.append("Bakiye cok az: {0:.2f} USDT".format(balance['total']))
+
+            if Config.ORDER_AMOUNT > balance['free']:
+                errors.append("Emir tutari bakiyeden yuksek: {0} > {1:.2f}".format(
+                    Config.ORDER_AMOUNT, balance['free']))
+        else:
+            log.info("[WATCH] Preflight bakiye kontrolu atlandi (0 USDT olsa bile izlenebilir)")
+
+        if self.mode == 'live':
+            if not Config.API_KEY or not Config.SECRET:
+                errors.append("API anahtarlari eksik")
+
+            if Config.ORDER_AMOUNT > 100:
+                warnings.append("Canli modda emir tutari yuksek: {0} USDT".format(
+                    Config.ORDER_AMOUNT))
+
+            if Config.DAILY_LOSS_LIMIT > balance['total'] * 0.1:
+                warnings.append("Gunluk kayip limiti bakiyenin %10'unu asiyor: {0} USDT".format(
+                    Config.DAILY_LOSS_LIMIT))
+
+        if Config.DYNAMIC_GRID and self.grid_info['lower'] <= 0:
+            warnings.append("Dinamik grid hesaplanamadi, sabit grid kullanilacak")
+
+        for warn in warnings:
+            log.warning("[UYARI] {0}".format(warn))
+
+        for err in errors:
+            log.error("[HATA] {0}".format(err))
+
+        return len(errors) == 0
+
+    def _run_loop(self):
+        """Ana çalışma döngüsü"""
+        loop_delay = {'demo': 3, 'paper': 10, 'live': 15}.get(self.mode, 15)
+
+        # Telegram komut dinleyiciyi baslat
+        cmd_listener = get_command_listener()
+        cmd_listener.set_bot(self)
+
+        # Telegram polling ayri thread'de - anlik komut yaniti
+        # (getUpdates sadece okuma yapar, thread-safe)
+        tg_thread = threading.Thread(target=self._telegram_poll_loop,
+                                     args=(cmd_listener,), daemon=True)
+        tg_thread.start()
+        log.info("[TG-CMD] Telegram komut dinleyici baslatildi (ayri thread)")
+
+        try:
+            while self.running:
+                if self.paused:
+                    time.sleep(loop_delay)
+                    continue
+
+                self.cycle_count += 1
+
+                try:
+                    self._cycle()
+                    self.cycle_errors = 0
+                    self.prom.inc('bot_cycles_total')
+                except Exception as e:
+                    log.error("Dongu hatasi: {0}".format(e))
+                    self.cycle_errors += 1
+                    self.prom.inc('bot_errors_total')
+                    self.risk.record_error(e)
+                    self.audit.log_error(e, {'context': 'main_loop'})
+
+                time.sleep(loop_delay)
+
+        except KeyboardInterrupt:
+            log.info("\n[KLAVYE] Kullanici tarafindan durduruldu")
+        finally:
+            self._print_final_stats()
+            state.update(running=False)
+
+    def _telegram_poll_loop(self, cmd_listener):
+        """Telegram komut dinleme dongusu (ayri thread)"""
+        while self.running:
+            try:
+                cmd_listener.poll_once()
+            except Exception as e:
+                log.warning("[TG-CMD] Poll hatasi: {0}".format(e))
+            time.sleep(2)
+
+    def _calc_trend(self, closes):
+        """Kapanis fiyatlarindan trend yonu (MTF icin)"""
+        try:
+            if len(closes) < 21:
+                return 'YATAY'
+            ma9 = sum(closes[-9:]) / 9.0
+            ma21 = sum(closes[-21:]) / 21.0
+            if ma9 > ma21 * 1.001:
+                return 'YUKSELEN'
+            elif ma9 < ma21 * 0.999:
+                return 'DUSEN'
+            return 'YATAY'
+        except Exception:
+            return 'YATAY'
+
+    def _cycle(self):
+        """Tek döngü"""
+        # 1. Fiyat al
+        ticker = self.exchange.get_ticker(Config.SYMBOL)
+        if not ticker:
+            return
+
+        price = ticker['last']
+        balance = self.exchange.get_balance()
+
+        # 2. Analiz verisi tazele (canli modda her dongu, paper'da aralikli)
+        if self.mode == 'live':
+            self.analyzer.fetch_analysis_data()
+        elif self.mode == 'paper' and self.cycle_count % 4 == 1:
+            self.analyzer.fetch_analysis_data()
+
+        # 3. Grid guncelle - SADECE baslangicta veya buyuk degisiklikte
+        # (cok sık guncelleme acik pozisyonlari bozuyor)
+        if self.grid_info['lower'] == 0:
+            self._update_grid(price)
+            self._setup_grid_engine()
+        elif self.cycle_count % 200 == 0:
+            # 200 dongude bir kontrol et, degisim %15'ten buyukse guncelle
+            old_lower = self.grid_info['lower']
+            self._update_grid(price)
+            if old_lower > 0:
+                change = abs(self.grid_info['lower'] - old_lower) / old_lower
+                if change > 0.15:
+                    self._setup_grid_engine()
+                    log.info("[GRID] Grid yeniden kuruldu (%{0:.1f} degisim)".format(change * 100))
+
+        # 4. Sinyal hesapla (grid pozisyonu ve seviyeleri ile)
+        signal = self.analyzer.get_signal(
+            price,
+            grid_lower=self.grid_info.get('lower'),
+            grid_upper=self.grid_info.get('upper'),
+            grid_levels=self.grid_info.get('levels')
+        )
+        self.last_signal = signal
+
+        # 4b. ML guven skoru - ogrenilen modelden guven al
+        confidence = self.learner.get_confidence(signal, signal.get('position_pct'))
+        if confidence is not None:
+            signal['confidence'] = confidence
+
+        # 4c. Adaptif parametreler - ogrenilen en iyi strateji
+        params = self.adaptive.get_parameters()
+        self.active_params = params
+        signal['strategy'] = params['strategy']
+
+        # 4c-bis. AUDIT - sinyal kaydi
+        try:
+            self.audit.log_signal(
+                signal.get('signal', 'HOLD'),
+                signal.get('confidence', 0),
+                round(price, 2),
+                indicators={
+                    'rsi': self.grid_info.get('rsi', 0),
+                    'trend': self.grid_info.get('trend', '-'),
+                    'atr': self.indicators.last_result.get('atr', 0),
+                    'macd': self.indicators.last_result.get('macd', {}).get('cross', 'none')
+                })
+            self.prom.inc('bot_signals_total')
+            self.prom.inc_labeled('bot_signal_total',
+                                  signal.get('signal', 'HOLD'))
+        except Exception:
+            pass
+
+        # 4d. ORDER BOOK - emir duvari analizi
+        if Config.ORDERBOOK_ENABLED:
+            try:
+                self.last_orderbook = self.orderbook.analyze(
+                    self.exchange, Config.SYMBOL, price)
+            except Exception:
+                self.last_orderbook = None
+
+        # 4e. WEBSOCKET - hizli fiyat (varsa)
+        if Config.WEBSOCKET_ENABLED and self.ws_feed.connected:
+            ws_price = self.ws_feed.get_price(Config.SYMBOL)
+            if ws_price:
+                price = ws_price
+
+        # 4f. INDIKATORLER - ATR/MACD/Bollinger/VWAP
+        try:
+            ohlcv = self.exchange.get_ohlcv(Config.SYMBOL, Config.TRADING_TIMEFRAME, 100)
+            self.indicators.calculate(ohlcv, price)
+        except Exception as e:
+            log.warning("[IND] Indikator hesaplanamadi: {0}".format(e))
+
+        # 4g. MULTI-TIMEFRAME - sinyal birlestirme
+        if Config.MTF_ENABLED:
+            try:
+                mtf_result = self.mtf.analyze(
+                    self.exchange.get_ohlcv, Config.SYMBOL,
+                    self.analyzer.calculate_rsi, self._calc_trend)
+                new_conf, note = self.mtf.boost_confidence(
+                    confidence if confidence is not None else 50, mtf_result)
+                if note:
+                    confidence = new_conf
+                    signal['confidence'] = confidence
+                    log.info("[MTF] Guven {0} -> {1} ({2})".format(
+                        signal.get('confidence', 0), confidence, note))
+            except Exception as e:
+                log.warning("[MTF] Analiz hatasi: {0}".format(e))
+
+        # 4h. EQUITY / DRAWDOWN takibi
+        try:
+            equity = balance['total'] + (self.exchange.get_btc_balance() * price)
+            self.last_equity = equity
+            self.risk.update_equity(equity)
+        except Exception:
+            pass
+
+        # 4i. FUTURES - funding rate, open interest, liquidation guard
+        futures_status = {}
+        if self.futures:
+            try:
+                if Config.FUNDING_ENABLED:
+                    self.futures.get_funding_rate()
+                if Config.OPEN_INTEREST_ENABLED:
+                    self.futures.get_open_interest()
+
+                # Liquidation guard - tehlikedeyse risk duraklat
+                liq_risk = self.futures.check_liquidation_risk(price)
+                if not liq_risk.get('safe', True):
+                    log.error("[FUTURES] {0}".format(liq_risk.get('reason', '')))
+                    self.audit.log_risk_block('liquidation', liq_risk)
+                    self.prom.inc('bot_risk_blocks_total')
+                    state.update(signal={**signal, 'signal': 'PAUSED',
+                                         'reason': 'Liquidation riski'})
+                    return
+
+                futures_status = self.futures.get_status()
+            except Exception as e:
+                log.warning("[FUTURES] Dongu hatasi: {0}".format(e))
+
+        # 4j. LLM PIYASA ANALIZI (periyodik)
+        if Config.LLM_ENABLED:
+            try:
+                ctx = self.llm.build_context(
+                    state.get(), self.indicators.get_status(),
+                    self.last_orderbook, futures_status,
+                    self.mtf.get_status())
+                llm_result = self.llm.analyze(ctx)
+                if llm_result:
+                    # LLM sinyali guveni etkiler
+                    llm_conf, _ = self.llm.boost_confidence(
+                        confidence if confidence is not None else 50, llm_result)
+                    if llm_result.get('signal') == 'HOLD' and llm_conf < 50:
+                        signal['confidence'] = llm_conf
+                    self.audit.log('llm_analysis', llm_result)
+            except Exception as e:
+                log.warning("[LLM] Entegrasyon hatasi: {0}".format(e))
+
+        # 5. Dashboard guncelle
+        stats = self.exchange.get_stats()
+        self._update_grid_pnl(price)
+
+        # Grid seviyelerini state'e ekle (Telegram komutlari icin)
+        grid_levels_data = []
+        for lvl in self.grid_engine.levels:
+            grid_levels_data.append({
+                'index': lvl.index,
+                'price': round(lvl.price, 2),
+                'side': lvl.side,
+                'open': lvl.is_open,
+                'pnl_pct': round(lvl.position.get('pnl_pct', 0), 2) if lvl.position else 0,
+                'entry_price': round(lvl.position['price'], 2) if lvl.position else None
+            })
+
+        # Acik pozisyonlar (Telegram icin)
+        positions_data = []
+        for lvl in self.grid_engine.get_open_levels():
+            if lvl.position:
+                positions_data.append({
+                    'side': lvl.side,
+                    'entry_price': round(lvl.position['price'], 2),
+                    'pnl_pct': round(lvl.position.get('pnl_pct', 0), 2)
+                })
+
+        risk_status = self.risk.get_status()
+        state.update(
+            price=round(price, 2),
+            balance=round(balance['total'], 2),
+            profit=round(stats['profit'], 2),
+            profit_pct=round(stats['profit_pct'], 2),
+            daily_pnl=round(stats.get('daily_pnl', 0), 2),
+            total_trades=stats.get('total_trades', 0),
+            win_rate=stats.get('win_rate', 0),
+            metrics=self.metrics.get_status(),
+            orderbook=self.orderbook.get_status(),
+            kelly=self.kelly.get_status(),
+            fifo=self.fifo.get_status(),
+            websocket=self.ws_feed.get_status(),
+            multi_symbol=self.multi_symbol.get_status(),
+            indicators=self.indicators.get_status(),
+            mtf=self.mtf.get_status(),
+            slippage=self.slippage.get_status(),
+            positions_mgr=self.position_mgr.get_status(),
+            audit=self.audit.get_status(),
+            llm=self.llm.get_status(),
+            futures=futures_status if self.futures else {'enabled': False},
+            prometheus=self.prom.get_status(),
+            equity=round(self.last_equity, 2),
+            symbol=Config.SYMBOL,
+            grid=self.grid_info,
+            grid_lower=self.grid_info.get('lower', 0),
+            grid_upper=self.grid_info.get('upper', 0),
+            grid_levels=grid_levels_data,
+            positions=positions_data,
+            signal={
+                **signal,
+                'trend': self.grid_info.get('trend', '-'),
+                'volatility': self.grid_info.get('volatility', 0),
+                'rsi': self.grid_info.get('rsi', 0),
+                'reason': signal.get('reason', '')
+            },
+            confidence=signal.get('confidence', 0),
+            active_strategy=signal.get('strategy', ''),
+            risk=risk_status,
+            daily_loss=risk_status.get('daily_loss', 0),
+            daily_loss_limit=risk_status.get('daily_loss_limit', 25),
+            daily_trades=risk_status.get('daily_trades', 0),
+            max_daily_trades=risk_status.get('max_daily_trades', 20),
+            consecutive_losses=risk_status.get('consecutive_losses', 0),
+            max_consecutive_losses=risk_status.get('max_consecutive_losses', 3),
+            can_trade=risk_status.get('can_trade', True),
+            stats=stats,
+            position=self.position,
+            adaptive=self.adaptive.get_status(),
+            learning=self.learner.get_status(),
+            grid_engine=self.grid_engine.get_status() if self.grid_engine.levels else {},
+            paused=self.paused,
+            running=self.running
+        )
+        state.add_price(price)
+
+        # 6. Risk kontrolü
+        if not self.risk.can_trade():
+            state.update(signal={**signal, 'signal': 'PAUSED', 'reason': 'Risk limiti'})
+            return
+
+        # 7. İşlem kararı
+        self._make_decision(price, signal)
+
+    def _make_decision(self, price, signal):
+        """
+        Multi-level grid karari.
+        Her grid seviyesi bagimsiz - fiyat seviyeye dokununca acar, gecince kapanir.
+        """
+        # Grid engine varsa multi-level mantik kullan
+        if self.grid_engine and self.grid_engine.levels:
+            self._grid_decision(price, signal)
+            return
+
+        # Eski tek-pozisyon mantigi (fallback)
+        if self.position is None:
+            sig_value = signal['signal']
+            if sig_value in ('BUY', 'SELL'):
+                allowed, confidence = self.learner.should_take_trade(
+                    signal,
+                    min_confidence=float(getattr(Config, 'MIN_CONFIDENCE', 55)),
+                    grid_position_pct=signal.get('position_pct')
+                )
+
+                if confidence is not None:
+                    signal['confidence'] = confidence
+
+                if not allowed:
+                    log.info("[ML] Guven dusuk ({0:.0f}%) - islem bekliyor: {1}".format(
+                        confidence, sig_value))
+                    return
+
+            if sig_value == 'BUY':
+                self._open_position('buy', price)
+            elif sig_value == 'SELL':
+                self._open_position('sell', price)
+        else:
+            self._check_exit(price)
+
+    def _grid_decision(self, price, signal):
+        """Grid engine ile karar - coklu seviye yonetimi"""
+        actions = self.grid_engine.update(price)
+
+        # 0) GRID STOP-LOSS - fiyat grid'in altina cok dusturse tum pozisyonlari kapat
+        grid_lower = self.grid_info.get('lower', 0)
+        if grid_lower > 0:
+            grid_stop_pct = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0))
+            drop_pct = ((grid_lower - price) / grid_lower) * 100
+
+            if drop_pct >= grid_stop_pct:
+                open_levels = self.grid_engine.get_open_levels()
+                if open_levels:
+                    log.warning("[GRID] STOP-LOSS tetiklendi! Fiyat grid altina {0:.2f}% dustu".format(drop_pct))
+                    for level in open_levels:
+                        profit = self.grid_engine.close_position(level, price)
+                        self._execute_grid_close(level, price, profit, force=True)
+                    return
+
+        # 1) TRAILING STOP - kârı takip et, kâr kilitle
+        if Config.TRAILING_ENABLED:
+            for level in self.grid_engine.get_open_levels():
+                trail = self.grid_engine.update_trailing(
+                    level, price,
+                    trail_stop_pct=Config.TRAILING_STOP_PCT,
+                    activation_pct=Config.TRAILING_ACTIVATION_PCT)
+
+                if trail['stop_hit']:
+                    profit = self.grid_engine.close_position(level, price)
+                    log.info("[TRAIL] Seviye {0} trail stop tetiklendi @ {1:.2f} (K/Z: {2:+.2f})".format(
+                        level.index, price, profit))
+                    self._execute_grid_close(level, price, profit, reason='TRAIL')
+                    continue
+
+                # Multi-TP: kademeli kar alim
+                if Config.MULTI_TP_ENABLED and trail['activated']:
+                    hits = self.multi_tp.check(trail['unrealized_pct'])
+                    for hit in hits:
+                        log.info("[MULTI-TP] Seviye {0} TP{1} tetiklendi ({2:+.2f}%)".format(
+                            level.index, hit['index'], hit['pct']))
+
+        # 1b) PARTIAL CLOSE - kademeli kâr alma (gercek kismi emir)
+        if Config.PARTIAL_CLOSE_ENABLED:
+            for level in self.grid_engine.get_open_levels():
+                triggers = self.position_mgr.check_partial_take_profit(
+                    level.index, price)
+                for pct, frac, amount, tp_idx in triggers:
+                    log.info("[PARTIAL] Seviye {0} TP{1} ({2:+.2f}%) kismi kapatma: {3:.8f} BTC".format(
+                        level.index, tp_idx, pct, amount))
+                    res = self.position_mgr.execute_partial_close(
+                        level.index, amount, price, reason='TP{0}'.format(tp_idx + 1))
+                    self.position_mgr.mark_tp_hit(level.index, tp_idx)
+                    if res['success']:
+                        self.audit.log('partial_close', {
+                            'grid_level': level.index,
+                            'tp_pct': pct,
+                            'amount': round(amount, 8),
+                            'price': round(price, 2),
+                            'remaining': round(res['remaining'], 8)
+                        })
+                        self.prom.inc('bot_partial_closes_total')
+
+        # 2) Kapanacak pozisyonlar (grid seviyesi)
+        for level in actions['to_close']:
+            if level.is_open:
+                profit = self.grid_engine.close_position(level, price)
+                self._execute_grid_close(level, price, profit)
+
+        # 3) Acilacak pozisyonlar
+        for level in actions['to_open']:
+            if not self.grid_engine.can_open(level):
+                continue
+
+            # Risk kontrolu
+            if not self.risk.can_trade():
+                break
+
+            balance = self.exchange.get_balance()
+
+            # KELLY - pozisyon boyutu (bakiyeye gore otomatik olcekleme)
+            order_amount = self.grid_engine.order_amount
+            if Config.KELLY_ENABLED and not self.watch_mode:
+                m = self.metrics
+                amount_usdt, kinfo = self.kelly.size(
+                    balance['free'],
+                    m.win_rate,
+                    m.avg_win,
+                    m.avg_loss,
+                    base_amount=self.grid_engine.order_amount)
+
+                if amount_usdt <= 0:
+                    continue
+
+                order_amount = amount_usdt
+                self.grid_engine.order_amount = amount_usdt
+                log.info("[KELLY] Emir tutari: {0:.2f} USDT (kelly {1}, {2})".format(
+                    amount_usdt, kinfo.get('reason', '-'), kinfo.get('kelly_fraction', 0)))
+            else:
+                if not self.risk.check_balance(order_amount, balance['free']):
+                    break
+
+            # Pozisyon boyutu kontrolu
+            amount = order_amount / price
+            if not self.risk.check_position_size(amount):
+                continue
+
+            # SLIPPAGE / SPREAD - emir gonderilmeden once kontrol
+            if Config.SLIPPAGE_ENABLED:
+                ticker = self.exchange.get_ticker(Config.SYMBOL)
+                ok, reason, sinfo = self.slippage.check_order(
+                    ticker, intended_price=price, order_type='limit')
+                if not ok:
+                    log.warning("[SLIP] Seviye {0} engellendi: {1}".format(
+                        level.index, reason))
+                    self.audit.log_risk_block('slippage', {
+                        'grid_level': level.index,
+                        'reason': reason,
+                        'info': sinfo
+                    })
+                    self.prom.inc('bot_orders_blocked_total')
+                    self.prom.inc('bot_risk_blocks_total')
+                    continue
+
+            # ORDER BOOK - emir duvari sinyali (destek/destek)
+            if Config.ORDERBOOK_ENABLED and self.last_orderbook:
+                ob_signal = self.last_orderbook.get('signal', 'NEUTRAL')
+                # Guclu ters yon sinyali varsa yeni acilisi engelle
+                if ob_signal == 'SELL' and level.side == 'buy':
+                    if self.last_orderbook.get('strength', 0) > 0.5:
+                        log.info("[OB] Guclu SATIS duvari - ALIS engellendi (L{0})".format(level.index))
+                        continue
+
+            # ML guven kontrolu (sadece yeni seviye acilirken)
+            sig_value = signal.get('signal', 'HOLD')
+            if sig_value in ('BUY', 'SELL'):
+                allowed, confidence = self.learner.should_take_trade(
+                    signal,
+                    min_confidence=float(getattr(Config, 'MIN_CONFIDENCE', 55)),
+                    grid_position_pct=signal.get('position_pct')
+                )
+                if not allowed:
+                    continue
+
+            self._execute_grid_open(level, price)
+
+    def _execute_grid_open(self, level, price):
+        """Grid seviyesinde pozisyon ac"""
+        try:
+            amount = self.grid_engine.order_amount / price
+
+            # Watch modu - sadece log, emir gonderme
+            if self.watch_mode:
+                side_text = 'ALIS' if level.side == 'buy' else 'SATIS'
+                log.info("[WATCH] Seviye {0} {1} @ {2:.2f} (emir GONDERILMEDI)".format(
+                    level.index, side_text, price))
+                # Pozisyonu sanal olarak ac (state guncelleme)
+                self.grid_engine.open_position(level, price)
+                self.grid_engine.levels[level.index].position['time'] = (
+                    datetime.now().strftime('%H:%M:%S'))
+                state.add_trade({
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'side': level.side,
+                    'price': round(price, 2),
+                    'amount': round(amount, 6),
+                    'profit': 0,
+                    'reason': 'WATCH_L{0}'.format(level.index)
+                })
+                self.position_mgr.on_position_open(
+                    level.index, price, amount, side=level.side)
+                self.audit.log_order_open(
+                    level.index, level.side, round(price, 2),
+                    round(amount, 8), mode='watch')
+                self.prom.inc('bot_orders_sent_total')
+                self.prom.inc_labeled('bot_order_type_total', 'watch')
+                return
+
+            # Limit emir gonderilmiyor - fiyat seviyeye dokundugu an piyasa emri
+            # (gercek borsada limit emir de fiyat seviyeye gelince dolar,
+            #  ama market emir slippage olmadan aninda gerceklesir)
+            order = self.exchange.create_order(
+                Config.SYMBOL, level.side, amount, price, 'market')
+
+            if order and order['status'] == 'filled':
+                self.grid_engine.open_position(level, order['price'])
+                self.grid_engine.levels[level.index].position['time'] = (
+                    datetime.now().strftime('%H:%M:%S'))
+
+                # FIFO - gercek borsa muhasebesi
+                try:
+                    if level.side == 'buy':
+                        self.fifo.add(order['price'], amount,
+                                      datetime.now().strftime('%H:%M:%S'))
+                    else:
+                        self.fifo.add_short(order['price'], amount,
+                                            datetime.now().strftime('%H:%M:%S'))
+                except Exception:
+                    pass
+
+                side_text = 'ALIS' if level.side == 'buy' else 'SATIS'
+                log.info("[GRID] Seviye {0} {1} @ {2:.2f} ({3})".format(
+                    level.index, side_text, order['price'], level.trades))
+
+                state.add_trade({
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'side': level.side,
+                    'price': round(order['price'], 2),
+                    'amount': round(amount, 6),
+                    'profit': 0,
+                    'reason': 'GRID_L{0}'.format(level.index)
+                })
+                self.position_mgr.on_position_open(
+                    level.index, order['price'], amount, side=level.side)
+                self.audit.log_order_open(
+                    level.index, level.side, round(order['price'], 2),
+                    round(amount, 8), mode=self.mode)
+                self.risk.record_success()
+                self.prom.inc('bot_orders_sent_total')
+                self.prom.inc_labeled('bot_order_type_total', self.mode)
+        except Exception as e:
+            log.error("Grid acma hatasi: {0}".format(e))
+            self.risk.record_error(e)
+            self.prom.inc('bot_orders_failed_total')
+            self.audit.log_error(e, {'context': 'grid_open', 'level': level.index})
+
+    def _execute_grid_close(self, level, price, profit, force=False, reason=None):
+        """Grid seviyesinde pozisyon kapat"""
+        try:
+            amount = self.grid_engine.order_amount / level.position['price'] if level.position else 0
+
+            # Watch modu - sadece log, emir gonderme
+            if self.watch_mode:
+                side_text = 'SATIS' if level.side == 'buy' else 'ALIS'
+                emoji = "+" if profit >= 0 else ""
+                log.info("[WATCH] Seviye {0} {1} @ {2:.2f} | K/Z: {3}${4:.2f} (emir GONDERILMEDI)".format(
+                    level.index, side_text, price, emoji, profit))
+                self.risk.record_trade(profit)
+                self._learn(profit, level.price)
+                self._record_metrics(profit)
+                reason_label = reason or ('WATCH_STOP' if force else 'WATCH_L{0}'.format(level.index))
+                state.add_trade({
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'side': level.side,
+                    'price': round(price, 2),
+                    'amount': round(amount, 6),
+                    'profit': round(profit, 2),
+                    'reason': reason_label
+                })
+                self.position_mgr.on_position_close(level.index)
+                self.audit.log_order_close(
+                    level.index, level.side, round(price, 2),
+                    round(profit, 4), reason_label, mode='watch')
+                self.prom.inc('bot_trades_total')
+                self.prom.inc_labeled(
+                    'bot_trade_result_total', 'win' if profit >= 0 else 'loss')
+                return
+
+            if level.side == 'sell':
+                # Short pozisyon - ozel islem
+                success = False
+                if hasattr(self.exchange, 'close_short'):
+                    success = self.exchange.close_short(amount, price)
+                if not success:
+                    order = self.exchange.create_order(
+                        Config.SYMBOL, 'buy', amount, price, 'market')
+                    success = order and order['status'] == 'filled'
+            else:
+                order = self.exchange.create_order(
+                    Config.SYMBOL, 'sell', amount, price, 'market')
+                success = order and order['status'] == 'filled'
+
+            if success:
+                self.risk.record_trade(profit)
+                self._learn(profit, level.price)
+                self._record_metrics(profit)
+
+                side_text = 'SATIS' if level.side == 'buy' else 'ALIS'
+                emoji = "+" if profit >= 0 else ""
+                reason_label = reason or ('GRID_STOP' if force else 'GRID_L{0}'.format(level.index))
+                log.info("[GRID] Seviye {0} {1} @ {2:.2f} | K/Z: {3}${4:.2f}{5}".format(
+                    level.index, side_text, price, emoji, profit,
+                    ' [STOP]' if force else ''))
+
+                state.add_trade({
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'side': level.side,
+                    'price': round(price, 2),
+                    'amount': round(amount, 6),
+                    'profit': round(profit, 2),
+                    'reason': reason_label
+                })
+                self.position_mgr.on_position_close(level.index)
+                self.audit.log_order_close(
+                    level.index, level.side, round(price, 2),
+                    round(profit, 4), reason_label, mode=self.mode)
+                self.risk.record_success()
+                self.prom.inc('bot_trades_total')
+                self.prom.inc_labeled(
+                    'bot_trade_result_total', 'win' if profit >= 0 else 'loss')
+        except Exception as e:
+            log.error("Grid kapatma hatasi: {0}".format(e))
+            self.risk.record_error(e)
+            self.prom.inc('bot_orders_failed_total')
+            self.audit.log_error(e, {'context': 'grid_close', 'level': level.index})
+
+    def _record_metrics(self, profit):
+        """Metriklere kayit (Sharpe, Sortino, Calmar icin)"""
+        try:
+            balance = self.exchange.get_balance()
+            self.metrics.record_trade(profit, balance.get('total'))
+        except Exception:
+            try:
+                self.metrics.record_trade(profit)
+            except Exception:
+                pass
+
+    def _open_position(self, side, price):
+        """Pozisyon aç"""
+        amount = Config.ORDER_AMOUNT / price
+
+        if not self.risk.check_position_size(amount):
+            return
+
+        balance = self.exchange.get_balance()
+        if not self.risk.check_balance(Config.ORDER_AMOUNT, balance['free']):
+            return
+
+        order = self.exchange.create_order(Config.SYMBOL, side, amount, price, 'limit')
+
+        if order and order['status'] == 'filled':
+            self.position = {
+                'side': side,
+                'price': order['price'],
+                'amount': amount,
+                'order_id': order['id'],
+                'time': datetime.now().strftime('%H:%M:%S')
+            }
+            log.info(f"📥 Pozisyon açıldı: {side.upper()} @ {order['price']:.2f}")
+            state.update(position=self.position)
+
+            # Telegram bildirimi
+            notifier = get_notifier()
+            notifier.notify_position(self.position)
+
+    def _check_exit(self, price):
+        """Çıkış kontrolü - adaptif TP/SL kullanır"""
+        if not self.position:
+            return
+
+        entry_price = self.position['price']
+        side = self.position['side']
+
+        # Adaptif parametreler (yoksa config varsayilanlari)
+        params = getattr(self, 'active_params', None)
+        take_profit = params['take_profit'] if params else Config.TAKE_PROFIT_PCT
+        stop_loss = params['stop_loss'] if params else Config.STOP_LOSS_PCT
+
+        if side == 'buy':
+            pnl_pct = ((price - entry_price) / entry_price) * 100
+        else:
+            pnl_pct = ((entry_price - price) / entry_price) * 100
+
+        if pnl_pct >= take_profit:
+            self._close_position(price, "TAKE_PROFIT")
+        elif pnl_pct <= -stop_loss:
+            self._close_position(price, "STOP_LOSS")
+        else:
+            # Kârı koru - TP'nin yarısına ulaşınca güvenceye al
+            protect_level = take_profit * 0.5
+            if pnl_pct >= protect_level and self.position.get('protected'):
+                self._close_position(price, "PROTECT")
+            elif pnl_pct >= protect_level:
+                self.position['protected'] = True
+                log.info("🛡️ Kâr koruma aktif: {0:.2f}% (TP: {1:.2f}%)".format(
+                    pnl_pct, take_profit))
+
+    def _close_position(self, price, reason):
+        """Pozisyonu kapat"""
+        if not self.position:
+            return
+
+        close_side = 'sell' if self.position['side'] == 'buy' else 'buy'
+        amount = self.position['amount']
+        entry_price = self.position['price']
+
+        # Short pozisyonu demo exchange'de özel işlem gerektirir
+        if self.position['side'] == 'sell' and hasattr(self.exchange, 'close_short'):
+            success = self.exchange.close_short(amount, price)
+            if success:
+                profit = (entry_price - price) * amount
+                self.risk.record_trade(profit)
+
+                trade = {
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'side': 'sell',
+                    'price': round(price, 2),
+                    'amount': round(amount, 6),
+                    'profit': round(profit, 2),
+                    'reason': reason
+                }
+                state.add_trade(trade)
+
+                emoji = "✅" if profit > 0 else "❌"
+                log.info(f"{emoji} Kapatıldı: {reason} | Kâr: {profit:+.2f} USDT")
+
+                self.position = None
+                state.update(position=None, risk=self.risk.get_status())
+            return
+
+        order = self.exchange.create_order(Config.SYMBOL, close_side, amount, price, 'limit')
+
+        if order and order['status'] == 'filled':
+            if self.position['side'] == 'buy':
+                profit = (order['price'] - entry_price) * amount
+            else:
+                profit = (entry_price - order['price']) * amount
+
+            self.risk.record_trade(profit)
+
+            trade = {
+                'time': datetime.now().strftime('%H:%M:%S'),
+                'side': self.position['side'],
+                'price': round(order['price'], 2),
+                'amount': round(amount, 6),
+                'profit': round(profit, 2),
+                'reason': reason
+            }
+            state.add_trade(trade)
+
+            emoji = "✅" if profit > 0 else "❌"
+            log.info(f"{emoji} Kapatıldı: {reason} | Kâr: {profit:+.2f} USDT")
+
+            # Ogrenme motorlarini besle
+            self._learn(profit, entry_price)
+
+            # Telegram bildirimi
+            notifier = get_notifier()
+            notifier.notify_trade(trade)
+
+            self.position = None
+            state.update(position=None, risk=self.risk.get_status())
+
+    def _learn(self, profit, entry_price):
+        """Ogrenme motorlarini besle - islem sonucu ile"""
+        try:
+            signal = self.last_signal or {}
+            grid_pos = signal.get('position_pct')
+
+            # ML modeli
+            self.learner.record_trade(signal, entry_price, profit, grid_pos)
+
+            # Adaptif motor
+            self.adaptive.record_trade(profit)
+            new_strategy = self.adaptive.maybe_switch()
+
+            if new_strategy:
+                log.info("[ADAPTIVE] Yeni parametreler: TP {0}%, SL {1}%, Grid {2}%".format(
+                    new_strategy['take_profit'],
+                    new_strategy['stop_loss'],
+                    new_strategy['grid_range']))
+        except Exception as e:
+            log.warning("Ogrenme hatasi: {0}".format(e))
+
+    def _print_final_stats(self):
+        """Final istatistikleri"""
+        stats = self.exchange.get_stats()
+        risk = self.risk.get_stats()
+
+        log.info("")
+        log.info("=" * 60)
+        log.info("🏁 BOT SONUÇLARI")
+        log.info("=" * 60)
+        log.info(f"💰 Başlangıç: {stats['initial']:.2f} USDT")
+        log.info(f"💰 Final: {stats['current']:.2f} USDT")
+        log.info(f"📈 Toplam Kâr: {stats['profit']:+.2f} USDT ({stats['profit_pct']:+.2f}%)")
+        log.info(f"🔢 Toplam İşlem: {stats['total_trades']}")
+        log.info(f"🎯 Win Rate: {risk['win_rate']}")
+        log.info(f"📊 Günlük Kâr: {risk['daily_profit']} | Günlük Kayıp: {risk['daily_loss']}")
+        log.info("=" * 60)
+
+        state.update(
+            stats=stats,
+            risk=self.risk.get_status(),
+            profit=round(stats['profit'], 2),
+            profit_pct=round(stats['profit_pct'], 2)
+        )
+
+
+def main():
+    """Ana giriş"""
+    parser = argparse.ArgumentParser(
+        description='BTC Trading Bot',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Modlar:
+  demo  -> Tamamen simule (API'siz, en guvenli)
+  paper -> Gercek piyasa verisi + SANAL bakiye (para harcanmaz)
+  live  -> GERCEK PARA (dikkatli!)
+
+Ornekler:
+  python run_bot.py --mode demo
+  python run_bot.py --mode paper --port 5000
+  python run_bot.py --mode live --yes
+"""
+    )
+    parser.add_argument('--mode', choices=['demo', 'paper', 'live'], default='demo',
+                        help='Calisma modu')
+    parser.add_argument('--port', type=int, default=5000, help='Dashboard portu')
+    parser.add_argument('--no-dashboard', action='store_true', help='Dashboard kapali')
+    parser.add_argument('--yes', action='store_true',
+                        help='Canli mod onayi (interaktif onay atlar)')
+    parser.add_argument('--check', action='store_true',
+                        help='Sadece pre-flight kontrol yap ve cik')
+    parser.add_argument('--watch', action='store_true',
+                        help='Sadece izleme modu - emir gondermez')
+    args = parser.parse_args()
+
+    mode_banner = {
+        'demo': 'SIMULASYON - Para riski YOK',
+        'paper': 'PAPER TRADING - Gercek fiyat, sanal para',
+        'live': 'CANLI - GERCEK PARA KULLANILIR !!!',
+    }
+
+    print("""
+    ╔══════════════════════════════════════════╗
+    ║   🚀 BTC TRADING BOT                     ║
+    ╚══════════════════════════════════════════╝
+    """)
+
+    # Canli mod onayi
+    if args.mode == 'live' and not args.yes:
+        print("=" * 60)
+        print("  !!! DIKKAT: CANLI MOD !!!")
+        print("  Bu mod GERCEK PARA ile calisir.")
+        print("=" * 60)
+        print("  Oncesinde su kontrolleri yapildigindan emin olun:")
+        print("   [1] API anahtarinda PARA CEKME izni YOK")
+        print("   [2] .env dosyasinda USE_TESTNET=false")
+        print("   [3] Bakiye kontrol edildi")
+        print("   [4] Onceki gun PAPER modda test edildi")
+        print("")
+
+        answer = input("  Devam edilsin mi? (evet/hayir): ").strip().lower()
+        if answer not in ('evet', 'yes', 'e', 'y'):
+            print("\n[IPTAL] Bot baslatilmadi.\n")
+            return
+
+    try:
+        bot = TradingBot(mode=args.mode)
+    except Exception as e:
+        print("\n[HATA] Bot baslatilamadi: {0}\n".format(e))
+        return
+
+    # Watch modu - sadece izleme, emir gonderme
+    # Oncelik sirasi: --watch bayragi > WATCH_MODE env degiskeni > .env dosyasi
+    watch_env = os.getenv('WATCH_MODE', '').strip().lower()
+    if watch_env == 'true':
+        args.watch = True
+    elif watch_env == 'false':
+        args.watch = False
+    else:
+        # .env dosyasini dogrudan oku (dotenv yuklenmemis olabilir)
+        try:
+            with open('.env', 'r', encoding='utf-8') as fh:
+                for line in fh:
+                    if line.strip().startswith('WATCH_MODE='):
+                        val = line.split('=', 1)[1].strip().strip('"').strip("'").lower()
+                        if val == 'true':
+                            args.watch = True
+                        elif val == 'false':
+                            args.watch = False
+                        break
+        except (IOError, OSError):
+            pass
+
+    if args.watch:
+        bot.watch_mode = True
+        if hasattr(bot.exchange, 'set_watch_mode'):
+            bot.exchange.set_watch_mode(True)
+        if hasattr(bot.risk, 'watch_mode'):
+            bot.risk.watch_mode = True
+        if getattr(bot, 'futures', None) is not None:
+            bot.futures.set_watch_mode(True)
+        log.info("[WATCH] Sadece izleme modu aktif - emir gonderilmeyecek")
+        print("\n[WATCH] Sadece izleme modu - emir gonderilmeyecek\n")
+
+    # Pre-flight kontrol
+    print("\n[ONKONTROL] Guvenlik kontrolleri yapiliyor...")
+    if not bot._preflight_check():
+        if args.mode == 'live' and not args.watch:
+            print("\n[HATA] Onkontrol basarisiz - canli mod baslatilmadi.\n")
+            return
+        if args.watch:
+            print("\n[WATCH] Onkontrol uyarilari var ama izleme modunda devam ediliyor.\n")
+        else:
+            print("\n[UYARI] Onkontrol uyarilari var, devam ediliyor.\n")
+
+    if args.check:
+        print("[BILGI] --check bayragi ile cikiliyor.\n")
+        return
+
+    if not args.no_dashboard and Config.DASHBOARD_ENABLED:
+        # BOT_DASHBOARD=0 -> dashboard ayri surecte (start.sh) baslatilir
+        if os.getenv('BOT_DASHBOARD', '1').strip() == '0':
+            print("\n[*] Dashboard ayri surecte yonetiliyor (BOT_DASHBOARD=0)\n")
+        else:
+            start_dashboard(bot, port=args.port)
+        log.addHandler(DashboardLogHandler())
+        print("\n[*] Dashboard ac: http://127.0.0.1:{args.port}\n")
+
+    print("[*] Mod: {0}\n".format(mode_banner[args.mode]))
+
+    try:
+        bot.start()
+    except KeyboardInterrupt:
+        bot.stop()
+        print("\n[SON] Bot kapatildi!")
+
+
+if __name__ == '__main__':
+    main()

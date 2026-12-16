@@ -1,0 +1,348 @@
+"""
+Binance Exchange - Canli mod
+Guvenlik oncelikli: precision, minimum emir kontrolu, pozisyon mutabakat
+"""
+import ccxt
+
+from config import Config
+from bot.logger import log
+
+
+class ExchangeError(Exception):
+    """Borsa hatasi"""
+
+
+class Exchange:
+    """Binance borsa baglantisi (canli + testnet)"""
+
+    def __init__(self):
+        self.exchange = None
+        self.symbol = Config.SYMBOL
+        self.precision = None
+        self.min_cost = 5.0
+        self.min_amount = 0.00001
+        self.watch_mode = False
+        self._last_price = 0
+        self.connect()
+
+    def connect(self):
+        """Borsaya baglan"""
+        try:
+            config = {
+                'apiKey': Config.API_KEY,
+                'secret': Config.SECRET,
+                'enableRateLimit': True,
+                'options': {
+                    'defaultType': 'spot',
+                    'adjustForTimeDifference': True,
+                }
+            }
+
+            # Binance TR kontrolu
+            use_tr = getattr(Config, 'USE_BINANCE_TR', False)
+
+            if use_tr:
+                # Binance TR (Turkce platform) - ccxt binance sinifini kullan
+                # ama URL'leri Binance TR'ye yonlendir
+                self.exchange = ccxt.binance(config)
+                self.exchange.urls['api']['public'] = 'https://api.binance.tr'
+                self.exchange.urls['api']['private'] = 'https://api.binance.tr'
+                self.exchange.urls['api']['v3'] = 'https://api.binance.tr'
+                self.exchange.urls['api']['sapi'] = 'https://api.binance.tr'
+                self.exchange.urls['www'] = 'https://www.binance.tr'
+                log.info("[BINANCE TR] Turkce platforma baglanildi (api.binance.tr)")
+            else:
+                self.exchange = ccxt.binance(config)
+
+            if Config.USE_TESTNET:
+                # Yeni Binance Demo Trading endpoint'leri
+                # Eski testnet (testnet.binancefuture.com) artik kullanilmiyor
+                self.exchange.urls['api']['public'] = 'https://demo-api.binance.com'
+                self.exchange.urls['api']['private'] = 'https://demo-api.binance.com'
+                self.exchange.urls['api']['v3'] = 'https://demo-api.binance.com'
+                self.exchange.urls['api']['sapi'] = 'https://demo-api.binance.com'
+                log.info("[DEMO] Yeni Binance Demo Trading modunda baglandi")
+            else:
+                log.warning("[CANLI] GERCEK HESAP modunda baglandi!")
+
+            self.exchange.load_markets()
+            self._load_precision()
+
+            balance = self.get_balance()
+            log.info("[BKIYE] {0:.2f} USDT".format(balance['total']))
+
+            if not Config.USE_TESTNET:
+                log.info("[OK] Baglanti basarili. Emirlere sadece kucuk tutar ile basla.")
+
+        except ccxt.AuthenticationError as e:
+            log.error("[HATA] API anahtari gecersiz: {0}".format(e))
+            raise ExchangeError("API anahtari gecersiz")
+        except ccxt.NetworkError as e:
+            log.error("[HATA] Internet baglantisi sorunu: {0}".format(e))
+            raise ExchangeError("Ag hatasi")
+        except Exception as e:
+            log.error("[HATA] Baglanti basarisiz: {0}".format(e))
+            raise
+
+    def _load_precision(self):
+        """Lot/fiyat hassasiyet bilgisi"""
+        try:
+            market = self.exchange.market(self.symbol)
+            self.precision = market['precision']
+            limits = market.get('limits', {})
+
+            self.min_cost = limits.get('cost', {}).get('min') or 5.0
+            self.min_amount = limits.get('amount', {}).get('min') or 0.00001
+
+            log.info("[PRECISION] Miktar: {0} basamak | Min: {1} BTC / {2} USDT".format(
+                self._decimals(self.precision['amount']),
+                self.min_amount,
+                self.min_cost))
+
+        except Exception as e:
+            log.warning("[UYARI] Precision alinamadi, varsayilan kullanilacak: {0}".format(e))
+
+    @staticmethod
+    def _decimals(precision):
+        """ccxt precision -> ondalik basamak"""
+        if precision is None:
+            return 8
+        if isinstance(precision, int):
+            return max(0, 8 - precision)
+        return 8
+
+    def _round_amount(self, amount):
+        """Miktar hassasiyetine yuvarla"""
+        if not self.precision:
+            return amount
+        decimals = self._decimals(self.precision['amount'])
+        return float("{0:.{1}f}".format(amount, decimals))
+
+    def _round_price(self, price):
+        """Fiyat hassasiyetine yuvarla"""
+        if not self.precision:
+            return price
+        decimals = self._decimals(self.precision['price'])
+        return float("{0:.{1}f}".format(price, decimals))
+
+    def get_balance(self):
+        """USDT bakiyesi"""
+        try:
+            balance = self.exchange.fetch_balance()
+            free = float(balance['USDT']['free'])
+            used = float(balance['USDT']['used'])
+            return {'free': free, 'used': used, 'total': free + used}
+        except Exception as e:
+            log.error("[HATA] Bakiye alinamadi: {0}".format(e))
+            return {'free': 0, 'used': 0, 'total': 0}
+
+    def get_stats(self):
+        """Istatistikler (paper/demo ile uyumlu)"""
+        try:
+            balance = self.get_balance()
+            ticker = self.get_ticker()
+            price = ticker['last'] if ticker else 0
+            btc = self.get_btc_balance()
+
+            # Baslangic bakiyesi (gercek hesapta bilinmiyor, 0 olarak isaretle)
+            initial = balance['total'] + (btc * price if price > 0 else 0)
+            profit = 0  # Gercek hesapta P/Z takibi yok
+            profit_pct = 0
+
+            return {
+                'balance': balance,
+                'btc': btc,
+                'price': price,
+                'initial': initial,
+                'profit': profit,
+                'profit_pct': profit_pct,
+                'total_trades': 0,
+                'win_rate': 0,
+                'daily_pnl': 0
+            }
+        except Exception as e:
+            log.error("[HATA] Stats alinamadi: {0}".format(e))
+            return {
+                'balance': {'free': 0, 'used': 0, 'total': 0},
+                'btc': 0,
+                'price': 0,
+                'initial': 0,
+                'profit': 0,
+                'profit_pct': 0,
+                'total_trades': 0,
+                'win_rate': 0,
+                'daily_pnl': 0
+            }
+
+    def get_btc_balance(self):
+        """BTC bakiyesi"""
+        try:
+            balance = self.exchange.fetch_balance()
+            return float(balance.get('BTC', {}).get('free', 0))
+        except Exception:
+            return 0.0
+
+    def set_watch_mode(self, enabled=True):
+        """Watch modu - emir gondermeden dogrula"""
+        self.watch_mode = enabled
+        if enabled:
+            log.info("[WATCH] Bakiye kontrolu atlandi (izleme modu)")
+        else:
+            log.info("[WATCH] Bakiye kontrolu aktif (canli mod)")
+
+    def get_ticker(self, symbol=None):
+        """Guncel fiyat"""
+        symbol = symbol or self.symbol
+        try:
+            ticker = self.exchange.fetch_ticker(symbol)
+            return {
+                'bid': ticker['bid'],
+                'ask': ticker['ask'],
+                'last': ticker['last'],
+                'volume': ticker.get('quoteVolume', 0)
+            }
+        except Exception as e:
+            log.error("[HATA] Ticker alinamadi: {0}".format(e))
+            return None
+
+    def get_ohlcv(self, symbol, timeframe='15m', limit=100):
+        """Mum verisi"""
+        try:
+            return self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+        except Exception as e:
+            log.error("[HATA] OHLCV alinamadi: {0}".format(e))
+            return []
+
+    def fetch_order_book(self, symbol=None, limit=20):
+        """Emir defteri (order book)"""
+        symbol = symbol or self.symbol
+        try:
+            return self.exchange.fetch_order_book(symbol, limit=limit)
+        except Exception as e:
+            log.warning("[OB] Order book alinamadi: {0}".format(e))
+            return None
+
+    def validate_order(self, symbol, side, amount, price):
+        """Emir gecerlilik kontrolu - gondermeden once"""
+        errors = []
+
+        rounded_amount = self._round_amount(amount)
+        rounded_price = self._round_price(price) if price else price
+
+        # Watch modu - bakiye/miktar kontrolleri atlanir (emir gonderilmeyecek)
+        if getattr(self, 'watch_mode', False):
+            return errors, rounded_amount, rounded_price
+
+        if rounded_amount < self.min_amount:
+            errors.append("Miktar {0} minimum {1} altinda".format(rounded_amount, self.min_amount))
+
+        cost = rounded_amount * (rounded_price or self.get_ticker(symbol)['last'])
+        if cost < self.min_cost:
+            errors.append("Emir tutari {0:.2f} USDT minimum {1} altinda".format(cost, self.min_cost))
+
+        balance = self.get_balance()
+        if side == 'buy' and balance['free'] < cost * 1.005:
+            errors.append("Bakiye yetersiz: {0:.2f} < {1:.2f}".format(
+                balance['free'], cost * 1.005))
+
+        if side == 'sell':
+            btc_available = self.get_btc_balance()
+            if btc_available < rounded_amount:
+                errors.append("BTC yetersiz: {0:.6f} < {1:.6f}".format(
+                    btc_available, rounded_amount))
+
+        return errors, rounded_amount, rounded_price
+
+    def create_order(self, symbol, side, amount, price=None, type='limit'):
+        """Emir olustur - guvenlik kontrolleri ile"""
+        try:
+            errors, rounded_amount, rounded_price = self.validate_order(
+                symbol, side, amount, price or 0)
+
+            if errors:
+                for err in errors:
+                    log.error("[REDDED] {0}".format(err))
+                return None
+
+            if type == 'limit' and rounded_price:
+                order = self.exchange.create_limit_order(
+                    symbol, side, rounded_amount, rounded_price)
+            else:
+                order = self.exchange.create_market_order(symbol, side, rounded_amount)
+
+            log.info("[EMIR] {0} {1:.6f} BTC @ {2} [{3}] id={4}".format(
+                side.upper(), rounded_amount,
+                rounded_price if rounded_price else 'market',
+                order.get('status'), order.get('id')))
+
+            return order
+
+        except ccxt.InsufficientFunds as e:
+            log.error("[HATA] Yetersiz bakiye: {0}".format(e))
+            return None
+        except ccxt.InvalidOrder as e:
+            log.error("[HATA] Gecersiz emir: {0}".format(e))
+            return None
+        except ccxt.NetworkError as e:
+            log.error("[HATA] Ag hatasi: {0}".format(e))
+            return None
+        except Exception as e:
+            log.error("[HATA] Emir hatasi: {0}".format(e))
+            return None
+
+    def cancel_order(self, order_id, symbol=None):
+        """Emir iptal"""
+        symbol = symbol or self.symbol
+        try:
+            self.exchange.cancel_order(order_id, symbol)
+            log.info("[IPTAL] Emir iptal: {0}".format(order_id))
+            return True
+        except Exception as e:
+            log.error("[HATA] Iptal hatasi: {0}".format(e))
+            return False
+
+    def get_open_orders(self, symbol=None):
+        """Acik emirler"""
+        symbol = symbol or self.symbol
+        try:
+            return self.exchange.fetch_open_orders(symbol)
+        except Exception as e:
+            log.error("[HATA] Acik emirler alinamadi: {0}".format(e))
+            return []
+
+    def cancel_all_orders(self, symbol=None):
+        """Tum acik emirleri iptal - EMERGENCY STOP"""
+        symbol = symbol or self.symbol
+        try:
+            orders = self.get_open_orders(symbol)
+            count = 0
+            for order in orders:
+                if self.cancel_order(order['id'], symbol):
+                    count += 1
+            log.warning("[EMERGENCY] {0} emir iptal edildi".format(count))
+            return count
+        except Exception as e:
+            log.error("[HATA] Toplu iptal hatasi: {0}".format(e))
+            return 0
+
+    def sync_position(self):
+        """Restart sonrasi pozisyon mutabakati - acik emirleri temizle"""
+        try:
+            open_orders = self.get_open_orders()
+            if open_orders:
+                log.warning("[MUTABAKAT] {0} acik emir bulundu, iptal ediliyor".format(
+                    len(open_orders)))
+                for order in open_orders:
+                    self.cancel_order(order['id'])
+
+            btc_balance = self.get_btc_balance()
+            log.info("[MUTABAKAT] BTC bakiyesi: {0:.6f}".format(btc_balance))
+
+            return {
+                'open_orders_cancelled': len(open_orders),
+                'btc_balance': btc_balance,
+                'usdt_balance': self.get_balance()['free']
+            }
+        except Exception as e:
+            log.error("[HATA] Mutabakat hatasi: {0}".format(e))
+            return {'open_orders_cancelled': 0, 'btc_balance': 0, 'usdt_balance': 0}

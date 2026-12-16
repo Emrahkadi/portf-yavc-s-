@@ -1,0 +1,271 @@
+"""
+Risk Yönetimi - Kayıpları sınırlar, botu korur
+Gelişmiş: günlük işlem limiti, ardışık kayıp koruması, kâr koruması,
+           max drawdown (enforce), circuit breaker
+"""
+import time
+from datetime import datetime, timedelta, date
+from config import Config
+from bot.logger import log
+
+
+class RiskManager:
+    """Risk kontrolü"""
+
+    def __init__(self):
+        self.daily_loss = 0.0
+        self.daily_profit = 0.0
+        self.daily_reset = date.today()
+        self.total_trades = 0
+        self.daily_trades = 0
+        self.winning_trades = 0
+        self.losing_trades = 0
+        self.consecutive_losses = 0
+        self.max_consecutive_losses = 0
+        self.total_profit = 0.0
+        self.watch_mode = False
+
+        # --- Max drawdown ---
+        self.equity_peak = 0.0        # En yuksek bakiye (equity)
+        self.current_drawdown = 0.0   # Anlik drawdown (%)
+        self.max_drawdown = 0.0       # En kotu drawdown (%)
+        self.drawdown_pause_until = None
+        self.drawdown_triggered = False
+
+        # --- Circuit breaker ---
+        self.errors = []              # (timestamp, message) listesi
+        self.circuit_open = False
+        self.circuit_opened_at = None
+        self.circuit_reason = None
+
+    def reset_daily(self):
+        """Günlük limitleri sıfırla"""
+        today = date.today()
+        if today > self.daily_reset:
+            log.info("🔄 Yeni gün - günlük limitler sıfırlandı")
+            self.daily_loss = 0.0
+            self.daily_profit = 0.0
+            self.daily_trades = 0
+            self.consecutive_losses = 0
+            self.daily_reset = today
+
+    # ------------------------------------------------------------------
+    # Max drawdown
+    # ------------------------------------------------------------------
+    def update_equity(self, equity):
+        """
+        Bakiye guncelle - drawdown takip et.
+        equity: toplam bakiye (USDT + BTC*price)
+        """
+        if not Config.EQUITY_PEAK_TRACKING or equity <= 0:
+            return
+
+        if equity > self.equity_peak:
+            self.equity_peak = equity
+            self.current_drawdown = 0.0
+            return
+
+        if self.equity_peak > 0:
+            self.current_drawdown = (self.equity_peak - equity) / self.equity_peak * 100
+            if self.current_drawdown > self.max_drawdown:
+                self.max_drawdown = self.current_drawdown
+
+            # Drawdown limiti asildi mi?
+            if (self.current_drawdown >= Config.MAX_DRAWDOWN_PCT
+                    and not self.drawdown_triggered):
+                self._trigger_drawdown_pause()
+
+    def _trigger_drawdown_pause(self):
+        """Drawdown limiti asildi - botu duraklat"""
+        self.drawdown_triggered = True
+        pause_until = datetime.now() + timedelta(minutes=Config.DRAWDOWN_PAUSE_MINUTES)
+        self.drawdown_pause_until = pause_until
+        log.error("⛔ MAX DRAWDOWN ASILDI: {0:.2f}% (limit %{1}) - {2} dakika duraklatildi".format(
+            self.current_drawdown, Config.MAX_DRAWDOWN_PCT, Config.DRAWDOWN_PAUSE_MINUTES))
+
+    def drawdown_paused(self):
+        """Drawdown duraklatmasi aktif mi?"""
+        if not self.drawdown_triggered:
+            return False
+
+        if self.drawdown_pause_until and datetime.now() < self.drawdown_pause_until:
+            return True
+
+        # Sure doldu - drawdown toparlandi mi?
+        if self.current_drawdown < Config.MAX_DRAWDOWN_PCT * 0.5:
+            log.info("✅ Drawdown toparlandi ({0:.2f}%) - islem devam".format(
+                self.current_drawdown))
+            self.drawdown_triggered = False
+            self.drawdown_pause_until = None
+            return False
+
+        # Sure doldu ama toparlanmadi - tekrar uzat
+        self.drawdown_pause_until = datetime.now() + timedelta(
+            minutes=Config.DRAWDOWN_PAUSE_MINUTES)
+        log.warning("⚠️ Drawdown hala limitte ({0:.2f}%) - duraklatma uzatildi".format(
+            self.current_drawdown))
+        return True
+
+    # ------------------------------------------------------------------
+    # Circuit breaker
+    # ------------------------------------------------------------------
+    def record_error(self, message):
+        """Hata kaydet - circuit breaker icin"""
+        if not Config.CIRCUIT_BREAKER_ENABLED:
+            return
+
+        now = time.time()
+        self.errors.append((now, str(message)[:200]))
+
+        # Eski hatalari temizle
+        cutoff = now - Config.CB_WINDOW_SECONDS
+        self.errors = [(t, m) for t, m in self.errors if t >= cutoff]
+
+        if len(self.errors) >= Config.CB_ERROR_THRESHOLD and not self.circuit_open:
+            self._open_circuit()
+
+    def record_success(self):
+        """Basarili islem - hata sayacini sifirla"""
+        if not Config.CIRCUIT_BREAKER_ENABLED:
+            return
+        if self.errors:
+            self.errors = []
+
+    def _open_circuit(self):
+        """Circuit breaker ac - botu duraklat"""
+        self.circuit_open = True
+        self.circuit_opened_at = datetime.now()
+        self.circuit_reason = "{0} hata / {1} sn".format(
+            len(self.errors), Config.CB_WINDOW_SECONDS)
+        log.error("🔌 CIRCUIT BREAKER AÇIK: {0} - {1} sn beklenecek".format(
+            self.circuit_reason, Config.CB_COOLDOWN_SECONDS))
+
+    def circuit_blocked(self):
+        """Circuit breaker bloklu mu?"""
+        if not self.circuit_open:
+            return False
+
+        elapsed = (datetime.now() - self.circuit_opened_at).total_seconds()
+        if elapsed >= Config.CB_COOLDOWN_SECONDS:
+            log.info("🔌 Circuit breaker kapandi - tekrar deneniyor")
+            self.circuit_open = False
+            self.errors = []
+            self.circuit_opened_at = None
+            self.circuit_reason = None
+            return False
+
+        remaining = int(Config.CB_COOLDOWN_SECONDS - elapsed)
+        log.warning("🔌 Circuit breaker bloklu - {0} sn kaldi".format(remaining))
+        return True
+
+    # ------------------------------------------------------------------
+    # Genel kontroller
+    # ------------------------------------------------------------------
+    def can_trade(self):
+        """İşlem yapılabilir mi?"""
+        self.reset_daily()
+
+        if self.daily_loss >= Config.DAILY_LOSS_LIMIT:
+            log.warning(f"⛔ Günlük kayıp limiti aşıldı: {self.daily_loss:.2f} USDT")
+            return False
+
+        if self.daily_trades >= Config.MAX_DAILY_TRADES:
+            log.warning(f"⛔ Günlük işlem limiti aşıldı: {self.daily_trades}")
+            return False
+
+        if self.consecutive_losses >= Config.MAX_CONSECUTIVE_LOSSES:
+            log.warning(f"⛔ Ardışık kayıp limiti: {self.consecutive_losses} üst üste zarar")
+            return False
+
+        if self.drawdown_paused():
+            log.warning("⛔ Max drawdown duraklatması aktif")
+            return False
+
+        if self.circuit_blocked():
+            log.warning("⛔ Circuit breaker aktif - işlem yapılmıyor")
+            return False
+
+        return True
+
+    def check_position_size(self, amount_btc):
+        """Pozisyon boyutu kontrolü"""
+        if amount_btc > Config.MAX_POSITION:
+            log.warning(f"⚠️ Maks pozisyon aşıldı: {amount_btc:.6f} > {Config.MAX_POSITION}")
+            return False
+        return True
+
+    def check_balance(self, required_usdt, available_usdt):
+        """Bakiye kontrolü"""
+        # Watch modu - bakiye kontrolu yapilmayacak (emir gonderilmiyor)
+        if getattr(self, 'watch_mode', False):
+            return True
+
+        if available_usdt < required_usdt:
+            log.warning(f"⚠️ Yetersiz bakiye: {available_usdt:.2f} < {required_usdt:.2f}")
+            return False
+        return True
+
+    def record_trade(self, profit):
+        """İşlem sonucunu kaydet"""
+        self.total_trades += 1
+        self.daily_trades += 1
+        self.total_profit += profit
+
+        if profit > 0:
+            self.winning_trades += 1
+            self.daily_profit += profit
+            self.consecutive_losses = 0
+            log.info(f"✅ Kârlı işlem: +{profit:.2f} USDT (Toplam: {self.total_profit:+.2f})")
+        else:
+            self.losing_trades += 1
+            self.daily_loss += abs(profit)
+            self.consecutive_losses += 1
+            self.max_consecutive_losses = max(self.max_consecutive_losses, self.consecutive_losses)
+            log.warning(f"❌ Zararlı işlem: {profit:.2f} USDT (Ardışık: {self.consecutive_losses})")
+
+    def get_stats(self):
+        """İstatistikleri getir"""
+        win_rate = 0
+        if self.total_trades > 0:
+            win_rate = (self.winning_trades / self.total_trades) * 100
+
+        return {
+            'total_trades': self.total_trades,
+            'daily_trades': self.daily_trades,
+            'winning': self.winning_trades,
+            'losing': self.losing_trades,
+            'win_rate': f"{win_rate:.1f}%",
+            'daily_loss': f"{self.daily_loss:.2f} USDT",
+            'daily_profit': f"{self.daily_profit:.2f} USDT",
+            'total_profit': f"{self.total_profit:+.2f} USDT",
+            'consecutive_losses': self.consecutive_losses
+        }
+
+    def get_status(self):
+        """Risk durumu - dashboard için"""
+        return {
+            'daily_loss': round(self.daily_loss, 2),
+            'daily_loss_limit': Config.DAILY_LOSS_LIMIT,
+            'daily_profit': round(self.daily_profit, 2),
+            'daily_trades': self.daily_trades,
+            'max_daily_trades': Config.MAX_DAILY_TRADES,
+            'consecutive_losses': self.consecutive_losses,
+            'max_consecutive_losses': Config.MAX_CONSECUTIVE_LOSSES,
+            'total_profit': round(self.total_profit, 2),
+            'win_rate': round((self.winning_trades / self.total_trades * 100) if self.total_trades else 0, 1),
+            # Drawdown
+            'current_drawdown': round(self.current_drawdown, 2),
+            'max_drawdown': round(self.max_drawdown, 2),
+            'max_drawdown_limit': Config.MAX_DRAWDOWN_PCT,
+            'equity_peak': round(self.equity_peak, 2),
+            'drawdown_paused': self.drawdown_triggered and self.drawdown_paused(),
+            # Circuit breaker
+            'circuit_open': self.circuit_open,
+            'circuit_reason': self.circuit_reason or '',
+            'recent_errors': len(self.errors),
+            'can_trade': (self.daily_loss < Config.DAILY_LOSS_LIMIT
+                          and self.daily_trades < Config.MAX_DAILY_TRADES
+                          and self.consecutive_losses < Config.MAX_CONSECUTIVE_LOSSES
+                          and not self.drawdown_paused()
+                          and not self.circuit_open)
+        }

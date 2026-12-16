@@ -68,26 +68,18 @@ def build_zip():
     return data
 
 
-def upload_zip(zip_bytes):
-    """TUS ile site.zip yukle"""
-    log('[2/5] Upload URL aliniyor...')
-    r = api('POST', '/hosting/v1/files/upload-urls',
-            json={'username': USERNAME, 'domain': DOMAIN})
-    if r.status_code != 200:
-        log('      HATA: {0} {1}'.format(r.status_code, r.text[:200]))
-        return False
-    info = r.json()
-
+def tus_upload(info, filename, data):
+    """TUS 1.0.0 ile tek dosya yukle"""
     base = info['url'].rstrip('/')
     auth = (info.get('auth_key') or '').strip()
     rest = (info.get('rest_auth_key') or '').strip()
-    tgt = '{0}/site.zip?override=true'.format(base)
+    tgt = '{0}/{1}?override=true'.format(base, filename)
 
     hdrs = {
         'X-Auth': auth,
         'X-Auth-Rest': rest,
         'Tus-Resumable': '1.0.0',
-        'Upload-Length': str(len(zip_bytes)),
+        'Upload-Length': str(len(data)),
         'Upload-Offset': '0',
     }
 
@@ -101,10 +93,10 @@ def upload_zip(zip_bytes):
         p = urlparse(tgt)
         location = '{0}://{1}{2}'.format(p.scheme, p.netloc, location)
 
-    CHUNK = 512 * 1024
+    CHUNK = 256 * 1024
     pos = 0
-    while pos < len(zip_bytes):
-        chunk = zip_bytes[pos:pos + CHUNK]
+    while pos < len(data):
+        chunk = data[pos:pos + CHUNK]
         ph = dict(hdrs)
         ph['Upload-Offset'] = str(pos)
         ph['Content-Type'] = 'application/offset+octet-stream'
@@ -117,8 +109,27 @@ def upload_zip(zip_bytes):
         if no:
             pos = int(no)
 
-    log('      site.zip yuklendi ({0} byte)'.format(pos))
+    log('      {0} yuklendi ({1} byte)'.format(filename, pos))
     return True
+
+
+def get_upload_info():
+    """Upload URL + anahtarlar al"""
+    r = api('POST', '/hosting/v1/files/upload-urls',
+            json={'username': USERNAME, 'domain': DOMAIN})
+    if r.status_code != 200:
+        log('      HATA: upload URL {0} {1}'.format(r.status_code, r.text[:200]))
+        return None
+    return r.json()
+
+
+def upload_zip(zip_bytes):
+    """TUS ile site.zip yukle"""
+    log('[2/5] Upload URL aliniyor...')
+    info = get_upload_info()
+    if not info:
+        return False
+    return tus_upload(info, 'site.zip', zip_bytes)
 
 
 def upload_env():
@@ -126,53 +137,10 @@ def upload_env():
     log('[3/5] .env yukleniyor...')
     with open('.env', 'rb') as f:
         content = f.read()
-
-    r = api('POST', '/hosting/v1/files/upload-urls',
-            json={'username': USERNAME, 'domain': DOMAIN})
-    if r.status_code != 200:
-        log('      HATA: upload URL')
+    info = get_upload_info()
+    if not info:
         return False
-    info = r.json()
-
-    base = info['url'].rstrip('/')
-    auth = (info.get('auth_key') or '').strip()
-    rest = (info.get('rest_auth_key') or '').strip()
-    tgt = '{0}/.env?override=true'.format(base)
-
-    hdrs = {
-        'X-Auth': auth,
-        'X-Auth-Rest': rest,
-        'Tus-Resumable': '1.0.0',
-        'Upload-Length': str(len(content)),
-        'Upload-Offset': '0',
-    }
-    up = requests.post(tgt, headers=hdrs, timeout=300)
-    if up.status_code not in (200, 201, 204):
-        log('      TUS create HATA: {0}'.format(up.status_code))
-        return False
-
-    location = up.headers.get('Location') or tgt
-    if location.startswith('/'):
-        p = urlparse(tgt)
-        location = '{0}://{1}{2}'.format(p.scheme, p.netloc, location)
-
-    CHUNK = 256 * 1024
-    pos = 0
-    while pos < len(content):
-        chunk = content[pos:pos + CHUNK]
-        ph = dict(hdrs)
-        ph['Upload-Offset'] = str(pos)
-        ph['Content-Type'] = 'application/offset+octet-stream'
-        rr = requests.patch(location, headers=ph, data=chunk, timeout=300)
-        if rr.status_code not in (200, 204):
-            return False
-        pos += len(chunk)
-        no = rr.headers.get('Upload-Offset')
-        if no:
-            pos = int(no)
-
-    log('      .env yuklendi ({0} byte)'.format(pos))
-    return True
+    return tus_upload(info, '.env', content)
 
 
 def setup_cron():
@@ -267,12 +235,10 @@ def main():
     log('[4/6] setup.sh kok dizine yukleniyor...')
     with open('deploy/setup.sh', 'rb') as f:
         setup_script = f.read()
-    info = api('POST', '/hosting/v1/files/upload-urls',
-               json={'username': USERNAME, 'domain': DOMAIN})
-    if info.status_code != 200:
-        log('      HATA: upload URL')
+    info = get_upload_info()
+    if not info:
         return 1
-    if not tus_upload(info.json(), 'setup.sh', setup_script):
+    if not tus_upload(info, 'setup.sh', setup_script):
         return 1
 
     uid = setup_cron()

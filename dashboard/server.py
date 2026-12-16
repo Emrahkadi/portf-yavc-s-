@@ -264,22 +264,36 @@ def start_dashboard(bot_ref=None, port=5000):
     host = os.getenv('DASHBOARD_HOST', '0.0.0.0')
 
     def run():
+        # SO_REUSEADDR ile TIME_WAIT sorununu as
+        import socket as _socket
+        from werkzeug.serving import run_simple
+
+        def _start(p):
+            sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            sock.bind((host, p))
+            sock.listen(5)
+            run_simple(host, p, app, fd=sock, threaded=True,
+                       use_reloader=False, passthrough_errors=True)
+            return p
+
         try:
-            app.run(host=host, port=port, debug=False, use_reloader=False,
-                    threaded=True)
+            used = _start(port)
+            try:
+                with open('.port', 'w') as fh:
+                    fh.write(str(used))
+            except (IOError, OSError):
+                pass
         except OSError as e:
             log.error("[DASHBOARD] Port %s kullanilamiyor: %s", port, e)
-            # Alternatif portlar dene
             for alt in (port + 1, port + 2, port + 10, 5050, 5060, 5070,
                         5080, 5090, 8081):
                 try:
                     log.warning("[DASHBOARD] Alternatif port deneniyor: %s", alt)
-                    app.run(host=host, port=alt, debug=False,
-                            use_reloader=False, threaded=True)
-                    # Kullanilan portu dosyaya yaz (proxy okur)
+                    used = _start(alt)
                     try:
                         with open('.port', 'w') as fh:
-                            fh.write(str(alt))
+                            fh.write(str(used))
                     except (IOError, OSError):
                         pass
                     return

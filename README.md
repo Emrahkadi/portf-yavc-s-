@@ -14,7 +14,12 @@ AI destekli (RSI + Trend + Dinamik Grid) strateji kullanarak BTC/USDT paritesind
 
 ## 🖥️ Dashboard (NEREDE İZLE?
 
-Bot çalışırken tarayıcıda aç:
+**Canlı:** https://emrahkadi.com
+
+Giriş gerekir — kullanıcı adı ve şifre `.env` dosyasında `DASHBOARD_USER` /
+`DASHBOARD_PASS` olarak tanımlıdır (`.env` repoya girmez).
+
+Yerel geliştirme:
 
 ```
 http://127.0.0.1:5000

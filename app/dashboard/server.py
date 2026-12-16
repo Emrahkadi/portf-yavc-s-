@@ -22,6 +22,20 @@ except ImportError:  # pragma: no cover
     log = logging.getLogger('dashboard')
 
 
+def _default_state_file() -> str:
+    """State dosyasinin varsayilan yolu.
+
+    Shared hosting'de PHP dashboard ayni dosyayi okumali; bu yuzden
+    bot kodunun bir ust dizinindeki data/ klasoru kullanilir
+    (public_html/data/bot_state.json).
+    """
+    env = os.getenv('BOT_STATE_FILE')
+    if env:
+        return env
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, 'data', 'bot_state.json')
+
+
 class DashboardState:
     """Botun paylaştığı global durum"""
 
@@ -73,8 +87,11 @@ class DashboardState:
     def _write_file(self):
         """State'i dosyaya yaz (ayri dashboard sureci okusun)"""
         try:
-            path = os.getenv('BOT_STATE_FILE', '/tmp/bot_state.json')
+            path = os.getenv('BOT_STATE_FILE') or _default_state_file()
             tmp = path + '.tmp'
+            d = os.path.dirname(path)
+            if d and not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(self.data, f, ensure_ascii=False, default=str)
             os.replace(tmp, path)
@@ -110,7 +127,7 @@ class DashboardState:
 
     def get(self):
         """Durumu al - once dosyadan oku (ayri dashboard sureci icin)"""
-        path = os.getenv('BOT_STATE_FILE', '/tmp/bot_state.json')
+        path = os.getenv('BOT_STATE_FILE') or _default_state_file()
         try:
             with open(path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -289,7 +306,7 @@ def start_dashboard(bot_ref=None, port=5000):
     import sys as _sys
 
     host = os.getenv('DASHBOARD_HOST', '0.0.0.0')
-    state_file = os.getenv('BOT_STATE_FILE', '/tmp/bot_state.json')
+    state_file = _default_state_file()
 
     # dashboard_server.py yolunu bul (repo kokunden)
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -1,114 +1,313 @@
 <?php
 /**
  * ============================================
- * BTC Trading Bot - Reverse Proxy
- * Flask dashboard (127.0.0.1:5000) -> public HTTP
+ * BTC Trading Bot - PHP Dashboard Gateway
+ * ============================================
+ * Hostinger shared hosting'de Python runtime'in loopback'i izole
+ * oldugu icin (bind OK ama connect refused) Python dashboard'a
+ * reverse proxy calismiyor. Bu yuzden dashboard tamamen PHP ile
+ * sunulur: bot state JSON dosyasini okur ve API olarak servis eder.
+ *
+ * Endpoint'ler:
+ *   /                 -> HTML dashboard
+ *   /static/app.js    -> frontend JS
+ *   /api/status       -> bot durumu (frontend bunu kullanir)
+ *   /api/health       -> saglik kontrolu
+ *   /api/state        -> tam state
+ *   /api/metrics      -> metrikler
+ *   /api/audit        -> audit kayitlari
+ *   /api/risk         -> risk durumu
+ *   /api/positions    -> pozisyonlar
+ *   /api/trades       -> islemler
+ *   /api/logs         -> loglar
+ *   /metrics          -> Prometheus metrik formati
+ *   /api/control/*    -> POST pause/resume/stop/emergency
  * ============================================
  */
 
-$target = 'http://127.0.0.1:5000';
-$path   = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-$query  = parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY);
-$method = $_SERVER['REQUEST_METHOD'];
+declare(strict_types=1);
 
-// Bot portu dinamik olabilir (.port dosyasindan oku)
-$portFile = __DIR__ . '/.port';
-if (is_readable($portFile)) {
-    $p = trim((string) @file_get_contents($portFile));
-    if ($p !== '' && ctype_digit($p) && (int) $p > 0) {
-        $target = 'http://127.0.0.1:' . (int) $p;
-    }
+// --- Yapilandirma ---
+const STATE_FILE = __DIR__ . '/data/bot_state.json';
+const CMD_FILE   = __DIR__ . '/data/bot_cmd.json';
+// Frontend dosyalari app/dashboard/ altinda tek kaynak olarak durur
+// (.htaccess web isteklerini engeller, PHP ic dosya okuyabilir)
+const WEB_DIR    = __DIR__ . '/app/dashboard';
+const MAX_AGE    = 15; // saniye (stale state toleransi)
+
+$path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+$path = '/' . trim(rawurldecode($path), '/');
+if ($path === '//') {
+    $path = '/';
 }
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 // --- Guvenlik: hassas dosyalari engelle ---
-$blocked = ['.env', '.git', 'credentials', 'secret', '/app', '/bot',
-            '/tools', '/deploy', '/docs', '/data', '/logs', '/venv'];
-foreach ($blocked as $b) {
-    $needle = $b;
-    if (strpos($b, '/') === 0) {
-        if (strpos($path, $b) === 0) {
-            http_response_code(404);
-            exit('Not Found');
-        }
-        continue;
-    }
+const BLOCKED_FILES = ['.env', '.git', 'credentials', 'secret', '.key', '.port', 'proxy.py'];
+foreach (BLOCKED_FILES as $needle) {
     if (stripos($path, $needle) !== false) {
         http_response_code(404);
         exit('Not Found');
     }
 }
-
-// --- Sadece izin verilen yollari proxy'le ---
-$allowed = ['/', '/api', '/metrics'];
-$ok = false;
-foreach ($allowed as $a) {
-    if ($path === $a || strpos($path, $a . '/') === 0) {
-        $ok = true;
-        break;
+const BLOCKED_DIRS = ['/app', '/bot', '/tools', '/deploy', '/docs', '/data',
+                      '/logs', '/venv', '/monitoring', '/__pycache__'];
+foreach (BLOCKED_DIRS as $dir) {
+    if (strpos($path, $dir) === 0) {
+        http_response_code(404);
+        exit('Not Found');
     }
 }
-if (!$ok) {
-    http_response_code(404);
-    exit('Not Found');
-}
 
-// --- Govdeyi hazirla ---
-$body = file_get_contents('php://input');
-$headers = [];
-foreach ($_SERVER as $k => $v) {
-    if (strpos($k, 'HTTP_') === 0) {
-        $name = str_replace(' ', '-', ucwords(strtolower(str_replace('_', ' ', substr($k, 5)))));
-        if (!in_array(strtolower($name), ['host', 'connection', 'content-length'])) {
-            $headers[] = $name . ': ' . $v;
+/**
+ * Bot state dosyasini oku (2 sn onbellek ile).
+ * @return array
+ */
+function read_state(): array
+{
+    static $cache = null;
+    static $cacheTime = 0;
+
+    $now = time();
+    if ($cache !== null && ($now - $cacheTime) < 2) {
+        return $cache;
+    }
+
+    $data = [];
+    if (is_readable(STATE_FILE)) {
+        $raw = @file_get_contents(STATE_FILE);
+        if ($raw !== false && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $data = $decoded;
+            }
         }
     }
-}
-if (!empty($body)) {
-    $headers[] = 'Content-Type: ' . ($_SERVER['CONTENT_TYPE'] ?? 'application/json');
-}
-if (isset($_SERVER['CONTENT_LENGTH'])) {
-    $headers[] = 'Content-Length: ' . $_SERVER['CONTENT_LENGTH'];
+    $cache = $data;
+    $cacheTime = $now;
+    return $data;
 }
 
-$url = $target . $path . ($query ? '?' . $query : '');
+/**
+ * JSON dondur.
+ */
+function json_out($payload, int $status = 200): void
+{
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
 
-$ctx = stream_context_create([
-    'http' => [
-        'method'        => $method,
-        'header'        => implode("\r\n", $headers),
-        'content'       => $body,
-        'timeout'       => 30,
-        'ignore_errors' => true,
-        'follow_location' => 0,
-    ],
-    'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
-]);
+/**
+ * State tazelik bilgisi.
+ */
+function state_meta(): array
+{
+    $state = read_state();
+    $updated = $state['updated_at'] ?? null;
+    $age = null;
+    if ($updated) {
+        try {
+            $ts = new DateTime($updated);
+            $age = time() - $ts->getTimestamp();
+        } catch (Throwable $e) {
+            $age = null;
+        }
+    }
+    $mtime = is_readable(STATE_FILE) ? @filemtime(STATE_FILE) : false;
 
-$resp = @file_get_contents($url, false, $ctx);
+    return [
+        'state'     => $state,
+        'age'      => $age,
+        'mtime'    => $mtime,
+        'exists'   => is_readable(STATE_FILE),
+        'file_age' => $mtime ? (time() - $mtime) : null,
+    ];
+}
 
-if ($resp === false) {
-    http_response_code(502);
+// ============================================================
+// API endpoint'leri
+// ============================================================
+
+// --- /api/health ---
+if ($path === '/api/health') {
+    $m = state_meta();
+    $s = $m['state'];
+    $running = !empty($s['running']);
+    $fresh = $m['file_age'] !== null && $m['file_age'] <= MAX_AGE * 4;
+    json_out([
+        'status'     => $running ? 'healthy' : 'starting',
+        'mode'       => $s['mode'] ?? 'unknown',
+        'watch_mode' => $s['watch_mode'] ?? true,
+        'price'      => $s['price'] ?? 0,
+        'balance'    => $s['balance'] ?? 0,
+        'profit'     => $s['profit'] ?? 0,
+        'updated_at' => $s['updated_at'] ?? null,
+        'uptime'     => $s['uptime'] ?? 0,
+        'state_age'  => $m['age'],
+        'fresh'      => $fresh,
+    ]);
+}
+
+// --- /api/status (frontend'in kullandigi endpoint) ---
+if ($path === '/api/status') {
+    $m = state_meta();
+    $s = $m['state'];
+    $defaults = [
+        'mode' => 'DEMO', 'running' => false, 'paused' => false,
+        'watch_mode' => true, 'price' => 0, 'balance' => 0,
+        'initial_balance' => 10000, 'profit' => 0, 'profit_pct' => 0,
+        'signal' => '', 'position' => null,
+        'grid' => ['lower' => 0, 'upper' => 0, 'levels' => []],
+        'trades' => [], 'logs' => [], 'price_history' => [], 'risk' => [],
+        'metrics' => [], 'updated_at' => null,
+    ];
+    $out = array_merge($defaults, $s);
+    $out['server_time'] = time();
+    $out['state_age'] = $m['age'];
+    json_out($out);
+}
+
+// --- /api/state ---
+if ($path === '/api/state') {
+    json_out(read_state());
+}
+
+// --- /api/metrics ---
+if ($path === '/api/metrics') {
+    $s = read_state();
+    json_out($s['metrics'] ?? []);
+}
+
+// --- /api/audit ---
+if ($path === '/api/audit') {
+    $s = read_state();
+    json_out($s['audit'] ?? []);
+}
+
+// --- /api/risk ---
+if ($path === '/api/risk') {
+    $s = read_state();
+    json_out($s['risk'] ?? []);
+}
+
+// --- /api/positions ---
+if ($path === '/api/positions') {
+    $s = read_state();
+    json_out($s['positions'] ?? []);
+}
+
+// --- /api/trades ---
+if ($path === '/api/trades') {
+    $s = read_state();
+    json_out($s['trades'] ?? []);
+}
+
+// --- /api/logs ---
+if ($path === '/api/logs') {
+    $s = read_state();
+    json_out($s['logs'] ?? []);
+}
+
+// --- /metrics (Prometheus) ---
+if ($path === '/metrics') {
+    $s = read_state();
+    $num = function ($key, $default = 0) {
+        $v = $s[$key] ?? $default;
+        return is_numeric($v) ? (float) $v : (float) $default;
+    };
+    $lines = [];
+    $lines[] = '# HELP bot_price_usdt Current BTC price in USDT';
+    $lines[] = '# TYPE bot_price_usdt gauge';
+    $lines[] = 'bot_price_usdt ' . $num('price');
+    $lines[] = '# HELP bot_balance_usdt Account balance in USDT';
+    $lines[] = '# TYPE bot_balance_usdt gauge';
+    $lines[] = 'bot_balance_usdt ' . $num('balance');
+    $lines[] = '# HELP bot_profit_usdt Total profit in USDT';
+    $lines[] = '# TYPE bot_profit_usdt gauge';
+    $lines[] = 'bot_profit_usdt ' . $num('profit');
+    $lines[] = '# HELP bot_running Bot running status';
+    $lines[] = '# TYPE bot_running gauge';
+    $lines[] = 'bot_running ' . (!empty($s['running']) ? 1 : 0);
+    $lines[] = '# HELP bot_watch_mode Watch mode active';
+    $lines[] = '# TYPE bot_watch_mode gauge';
+    $lines[] = 'bot_watch_mode ' . (!empty($s['watch_mode']) ? 1 : 0);
+    $metrics = $s['metrics'] ?? [];
+    if (is_array($metrics)) {
+        foreach ($metrics as $k => $v) {
+            if (is_numeric($v)) {
+                $lines[] = 'bot_' . $k . ' ' . $v;
+            }
+        }
+    }
+    http_response_code(200);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo implode("\n", $lines) . "\n";
+    exit;
+}
+
+// --- /api/control/<action> (POST) ---
+if (strpos($path, '/api/control/') === 0) {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $action = substr($path, strlen('/api/control/'));
+    $allowed = ['pause', 'resume', 'stop', 'start', 'emergency'];
+    if (!in_array($action, $allowed, true)) {
+        json_out(['error' => 'gecersiz komut'], 400);
+    }
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $payload = json_encode(['action' => $action, 'ts' => time()]);
+    if (@file_put_contents(CMD_FILE, $payload, LOCK_EX) === false) {
+        json_out(['error' => 'komut dosyasi yazilamadi'], 500);
+    }
+    json_out(['status' => $action, 'ok' => true]);
+}
+
+// ============================================================
+// Static dosyalar
+// ============================================================
+
+// --- /static/app.js ---
+if ($path === '/static/app.js') {
+    $file = WEB_DIR . '/static/app.js';
+    if (is_readable($file)) {
+        header('Content-Type: application/javascript; charset=utf-8');
+        header('Cache-Control: no-cache');
+        readfile($file);
+        exit;
+    }
+    http_response_code(404);
+    header('Content-Type: application/javascript; charset=utf-8');
+    echo '/* app.js bulunamadi */';
+    exit;
+}
+
+// --- / (HTML dashboard) ---
+if ($path === '/' || $path === '/index.html') {
+    $file = WEB_DIR . '/templates/index.html';
+    if (is_readable($file)) {
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-cache');
+        readfile($file);
+        exit;
+    }
+    http_response_code(503);
     header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html><head><meta charset="utf-8">'
-       . '<title>Bot Baslatiliyor</title></head><body style="font-family:sans-serif;'
-       . 'text-align:center;padding:60px;background:#0d1117;color:#c9d1d9">'
+       . '<title>BTC Trading Bot</title></head><body '
+       . 'style="font-family:sans-serif;background:#0d1117;color:#c9d1d9;padding:60px">'
        . '<h1>BTC Trading Bot</h1>'
-       . '<p>Bot sunucuda baslatiliyor, lutfen birkac saniye sonra yenileyin.</p>'
+       . '<p>Dashboard dosyalari bulunamadi (<code>app/dashboard/</code>).</p>'
        . '</body></html>';
     exit;
 }
 
-// --- Status kodunu ve header'lari aktar ---
-$status = 200;
-foreach ($http_response_header as $h) {
-    if (preg_match('#^HTTP/\S+\s+(\d{3})#', $h, $m)) {
-        $status = (int) $m[1];
-    }
-}
-http_response_code($status);
-foreach ($http_response_header as $h) {
-    if (preg_match('#^(Content-Type|Content-Length|X-.*|Cache-Control|Last-Modified)#i', $h)) {
-        header($h, true);
-    }
-}
-echo $resp;
+http_response_code(404);
+header('Content-Type: text/plain; charset=utf-8');
+echo 'Not Found';

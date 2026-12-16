@@ -1,13 +1,13 @@
 # ============================================
 # BTC Trading Bot - .htaccess
-# Dashboard reverse proxy + guvenlik
+# Dashboard (index.php) + guvenlik
 # ============================================
 
-# --- Tum istekleri index.php reverse proxy'ye yonlendir ---
 DirectoryIndex index.php
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
+    # Gercek dosya/dizin varsa dokunma (web/, vb.)
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^ index.php [L]
@@ -21,7 +21,7 @@ DirectoryIndex index.php
 </IfModule>
 
 # --- Gizli dosyalari engelle ---
-<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$">
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$|bot_state\.json$|bot_cmd\.json$">
     Require all denied
 </FilesMatch>
 

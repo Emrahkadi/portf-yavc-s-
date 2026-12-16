@@ -8,6 +8,7 @@ Modlar:
 import sys
 import os
 import time
+import json
 import argparse
 import threading
 from datetime import datetime
@@ -38,7 +39,12 @@ from bot.llm_analyzer import LLMAnalyzer
 from dashboard.server import state, start_dashboard, DashboardLogHandler
 
 # Dashboard ayri surecte calistigi icin state paylasim dosyasi
-os.environ.setdefault('BOT_STATE_FILE', '/tmp/bot_state.json')
+# Shared hosting'de PHP dashboard state dosyasini okur -> web kokune yakin
+# bir yol secilir (/tmp farkli namespace'te olabilir)
+_DEFAULT_STATE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'data', 'bot_state.json')
+os.environ.setdefault('BOT_STATE_FILE', _DEFAULT_STATE)
 
 
 class TradingBot:
@@ -331,6 +337,9 @@ class TradingBot:
 
         try:
             while self.running:
+                # Web dashboard kontrol komutlari (PHP -> data/bot_cmd.json)
+                self._check_control_commands()
+
                 if self.paused:
                     time.sleep(loop_delay)
                     continue
@@ -355,6 +364,51 @@ class TradingBot:
         finally:
             self._print_final_stats()
             state.update(running=False)
+
+    def _check_control_commands(self):
+        """Web dashboard'dan gelen kontrol komutlarini isle
+
+        PHP dashboard, data/bot_cmd.json dosyasina
+        {"action": "pause|resume|stop|emergency", "ts": ...} yazar.
+        """
+        cmd_file = os.environ.get('BOT_CMD_FILE')
+        if not cmd_file:
+            cmd_file = os.path.join(os.path.dirname(
+                os.path.dirname(os.path.abspath(__file__))),
+                'data', 'bot_cmd.json')
+        try:
+            with open(cmd_file, 'r', encoding='utf-8') as f:
+                cmd = json.load(f)
+        except (IOError, OSError, ValueError):
+            return
+
+        action = cmd.get('action')
+        if not action or action == cmd.get('_done'):
+            return
+
+        # Komutu isaretle (tekrar calismasin)
+        cmd['_done'] = action
+        try:
+            with open(cmd_file, 'w', encoding='utf-8') as f:
+                json.dump(cmd, f)
+        except (IOError, OSError):
+            pass
+
+        if action == 'pause' and not self.paused:
+            self.paused = True
+            state.update(paused=True, running=False)
+            log.warning("[CONTROL] Dashboard: bot duraklatildi")
+        elif action == 'resume' and self.paused:
+            self.paused = False
+            state.update(paused=False, running=True)
+            log.info("[CONTROL] Dashboard: bot devam ediyor")
+        elif action == 'stop':
+            log.warning("[CONTROL] Dashboard: bot durduruluyor")
+            self.running = False
+            state.update(running=False)
+        elif action == 'emergency':
+            log.warning("[CONTROL] Dashboard: ACIL DURDURMA")
+            self.emergency_stop()
 
     def _telegram_poll_loop(self, cmd_listener):
         """Telegram komut dinleme dongusu (ayri thread)"""

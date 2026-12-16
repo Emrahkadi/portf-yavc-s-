@@ -33,6 +33,10 @@ data/*.json
 *.sqlite
 *.sqlite3
 
+# Web dashboard dosyalari (public_html/web -> PHP dashboard)
+web/app.js
+web/index.html
+
 # ============================================
 # PYTHON
 # ============================================

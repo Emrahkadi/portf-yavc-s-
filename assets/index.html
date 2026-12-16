@@ -189,6 +189,84 @@
     @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
     }
+
+    /* ============================================
+       RESPONSIVE - PC / Tablet / Telefon
+       ============================================ */
+
+    /* Tablet (768px - 1024px) */
+    @media (max-width: 1024px) {
+        body { padding: 14px; }
+        .brand { font-size: 22px; }
+        h1 { font-size: 14px; }
+        .cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+        .cols { grid-template-columns: 1fr; }
+        .value { font-size: 22px; }
+        .card { padding: 13px; }
+        canvas { max-height: 280px; }
+        .scroll { max-height: 280px; }
+    }
+
+    /* Telefon buyuk (481px - 767px) */
+    @media (max-width: 767px) {
+        body { padding: 10px; }
+        .header { flex-direction: column; align-items: flex-start; gap: 10px; }
+        .brand { font-size: 20px; letter-spacing: 1px; }
+        h1 { font-size: 13px; gap: 6px; }
+        .badge { padding: 4px 9px; font-size: 10px; }
+        .cards { grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
+        .cols { grid-template-columns: 1fr; gap: 12px; }
+        .card { padding: 12px; border-radius: 12px; }
+        .card h3 { font-size: 10px; margin-bottom: 7px; }
+        .value { font-size: 19px; }
+        .muted { font-size: 11px; }
+        canvas { max-height: 240px; }
+        .scroll { max-height: 240px; }
+        .btn { padding: 7px 12px; font-size: 11px; margin-left: 3px; }
+        .tool-btn { padding: 4px 8px; font-size: 10.5px; }
+        table { font-size: 12px; }
+        th, td { padding: 6px 8px; }
+        .log-item { font-size: 10.5px; padding: 4px 6px; }
+        .toast { top: 10px; right: 10px; left: 10px; max-width: none; font-size: 12px; padding: 10px 14px; }
+        .learn-row { font-size: 11px; }
+        .learn-badge { font-size: 10px; padding: 2px 6px; }
+    }
+
+    /* Telefon kucuk (<= 480px) */
+    @media (max-width: 480px) {
+        body { padding: 8px; }
+        .brand { font-size: 18px; }
+        h1 { font-size: 12px; }
+        .cards { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+        .card { padding: 10px; border-radius: 10px; }
+        .card h3 { font-size: 9.5px; letter-spacing: .5px; }
+        .value { font-size: 17px; }
+        .muted { font-size: 10.5px; }
+        canvas { max-height: 200px; }
+        .scroll { max-height: 200px; }
+        .btn { padding: 6px 10px; font-size: 10.5px; margin-left: 2px; }
+        .tool-btn { padding: 3px 7px; font-size: 10px; }
+        table { font-size: 11px; }
+        th, td { padding: 5px 6px; }
+        .log-item { font-size: 10px; gap: 6px; }
+        .toast { font-size: 11px; padding: 8px 12px; }
+    }
+
+    /* Landscape telefon - yukseklik kisitli */
+    @media (max-height: 500px) and (orientation: landscape) {
+        body { padding: 8px; }
+        .header { margin-bottom: 10px; }
+        canvas { max-height: 180px; }
+        .scroll { max-height: 180px; }
+        .cards { margin-bottom: 10px; }
+    }
+
+    /* Hover yok (touch device) */
+    @media (hover: none) {
+        .card:hover { border-color: var(--border); transform: none; }
+        .btn:hover { filter: none; }
+        .tool-btn:hover { background: rgba(77,255,158,.08); }
+    }
 </style>
 </head>
 <body>

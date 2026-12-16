@@ -1084,6 +1084,25 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.addEventListener('visibilitychange', handleVisibility);
 
+    // --- Responsive: pencere boyutu degisince chart'i yeniden boyutlandir ---
+    let resizeTimer;
+    window.addEventListener('resize', function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+            if (priceChart) {
+                priceChart.resize();
+            }
+        }, 150);
+    });
+    // Orientation change (mobil dondurme)
+    window.addEventListener('orientationchange', function () {
+        setTimeout(function () {
+            if (priceChart) {
+                priceChart.resize();
+            }
+        }, 300);
+    });
+
     // --- Futures kontrolleri ---
     const futChk = document.getElementById('futEnabled');
     const futLev = document.getElementById('futLeverage');

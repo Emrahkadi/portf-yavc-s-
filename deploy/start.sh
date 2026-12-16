@@ -114,6 +114,7 @@ fi
 export WATCH_MODE="$WATCH_VALUE"
 export BOT_STATE_FILE="$STATE_FILE"
 export BOT_DASHBOARD=0
+export DASHBOARD_URL="https://emrahkadi.com"
 
 # --- Botu baslat ---
 cd "$CODE_DIR"

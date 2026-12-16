@@ -42,7 +42,8 @@ class TelegramNotifier:
     def _send_test(self):
         """Baslangic testi"""
         try:
-            self.send("BTC Trading Bot baslatildi!\n\nDashboard: http://127.0.0.1:5000\n\nKomutlar icin /yardim yazin.")
+            dashboard = os.getenv('DASHBOARD_URL', 'https://emrahkadi.com')
+            self.send("BTC Trading Bot baslatildi!\n\nDashboard: {0}\n\nKomutlar icin /yardim yazin.".format(dashboard))
         except Exception as e:
             log.warning("[TG] Test mesaji gonderilemedi: {0}".format(e))
 

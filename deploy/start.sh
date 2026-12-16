@@ -11,15 +11,17 @@
 APP_DIR="${BOT_APP_DIR:-/home/u795517233/btcbot}"
 REPO_URL="${BOT_REPO_URL:-https://github.com/Emrahkadi/portf-yavc-s-.git}"
 BRANCH="${BOT_BRANCH:-main}"
+PUBLIC_DIR="/home/u795517233/domains/emrahkadi.com/public_html"
 LOG_DIR="$APP_DIR/logs"
 DATA_DIR="$APP_DIR/data"
-PUBLIC_DIR="/home/u795517233/domains/emrahkadi.com/public_html"
-LOG="$LOG_DIR/start.log"
+LOG="$PUBLIC_DIR/logs/start.log"
 
+# Log dizini public_html'de (her zaman yazilabilir)
+mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
 mkdir -p "$LOG_DIR" "$DATA_DIR" "$DATA_DIR/audit" 2>/dev/null || true
 
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true
 }
 
 log "=== Baslatma kontrolu ==="
@@ -156,8 +158,8 @@ if [ -z "$PORT" ]; then
     exit 1
 fi
 log "Port: $PORT"
-echo "$PORT" > "$APP_DIR/.bot.port"
 echo "$PORT" > "$PUBLIC_DIR/.port" 2>/dev/null || true
+echo "$PORT" > "$APP_DIR/.bot.port" 2>/dev/null || true
 
 # --- 6) Botu baslat ---
 WATCH_VALUE=$(grep "^WATCH_MODE=" "$APP_DIR/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' \r' | head -1)
@@ -171,9 +173,10 @@ export WATCH_MODE="$WATCH_VALUE"
 
 cd "$APP_DIR"
 nohup $PY "$APP_DIR/run_bot.py" --mode live --port "$PORT" --yes $WATCH_FLAG \
-    > "$LOG_DIR/live_output.txt" 2>&1 &
+    > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 &
 BOT_PID=$!
-echo $BOT_PID > "$APP_DIR/.bot.pid"
+echo $BOT_PID > "$APP_DIR/.bot.pid" 2>/dev/null || true
+echo $BOT_PID > "$PUBLIC_DIR/logs/bot.pid" 2>/dev/null || true
 log "Bot PID: $BOT_PID (watch=$WATCH_VALUE)"
 
 sleep 12
@@ -189,8 +192,9 @@ done
 if [ -n "$PROXY_PORT" ] && [ -f "$PUBLIC_DIR/proxy.py" ]; then
     cd "$PUBLIC_DIR"
     nohup $PY "$PUBLIC_DIR/proxy.py" --port "$PROXY_PORT" --target "$PORT" \
-        > "$LOG_DIR/proxy.log" 2>&1 &
-    echo $! > "$APP_DIR/.proxy.pid"
+        > "$PUBLIC_DIR/logs/proxy.log" 2>&1 &
+    echo $! > "$APP_DIR/.proxy.pid" 2>/dev/null || true
+    echo $! > "$PUBLIC_DIR/logs/proxy.pid" 2>/dev/null || true
     echo "$PROXY_PORT" > "$PUBLIC_DIR/.proxyport" 2>/dev/null || true
     log "Proxy PID: $! (port $PROXY_PORT -> $PORT)"
 fi
@@ -208,12 +212,6 @@ except Exception:
     log "SAGLIK OK - dashboard http://127.0.0.1:$PORT"
 else
     log "HATA: Bot yanit vermiyor"
-    tail -20 "$LOG_DIR/live_output.txt" >> "$LOG" 2>/dev/null || true
+    tail -20 "$PUBLIC_DIR/logs/live_output.txt" >> "$LOG" 2>/dev/null || true
     exit 1
 fi
-
-# Loglari public_html'e kopyala (API ile okunabilir)
-mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
-cp "$LOG" "$PUBLIC_DIR/logs/start.log" 2>/dev/null || true
-cp "$LOG_DIR/live_output.txt" "$PUBLIC_DIR/logs/live_output.txt" 2>/dev/null || true
-cp "$LOG_DIR/proxy.log" "$PUBLIC_DIR/logs/proxy.log" 2>/dev/null || true

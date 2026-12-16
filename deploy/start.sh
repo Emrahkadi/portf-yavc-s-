@@ -24,18 +24,68 @@ log() {
 
 log "=== Baslatma kontrolu ==="
 
+# --- Python ---
+PY=""
+for p in python3.11 python3.10 python3.9 python3.8 python3 python; do
+    if command -v "$p" >/dev/null 2>&1; then
+        PY="$p"
+        break
+    fi
+done
+if [ -z "$PY" ]; then
+    log "HATA: Python bulunamadi"
+    exit 1
+fi
+
+USER_SITE=$($PY -c "import site; print(site.getusersitepackages())" 2>/dev/null)
+if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
+    export PYTHONPATH="$USER_SITE:$PYTHONPATH"
+fi
+
 # --- Bot zaten calisiyor mu? (/proc ile tara) ---
+# Sadece gercek python run_bot.py sureclerini say
 RUNNING=0
+RUNNING_PIDS=""
 for pid_dir in /proc/[0-9]*; do
-    CMD=$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)
+    PID="${pid_dir#/proc/}"
+    EXE=$(readlink "$pid_dir/exe" 2>/dev/null)
+    CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
     case "$CMD" in
-        *run_bot.py*) RUNNING=$((RUNNING + 1)) ;;
+        *python*run_bot.py*)
+            RUNNING=$((RUNNING + 1))
+            RUNNING_PIDS="$RUNNING_PIDS $PID"
+            ;;
     esac
 done
 
 if [ "$RUNNING" -gt 0 ]; then
-    log "Bot calisiyor ($RUNNING instance) - degisiklik yok, cikis"
-    exit 0
+    # Bot calisiyor ama dashboard sagligi kontrol edilsin
+    BOT_PORT=$(cat "$APP_DIR/.bot.port" 2>/dev/null || echo 5000)
+    if [ -f "$PUBLIC_DIR/.port" ]; then
+        BOT_PORT=$(cat "$PUBLIC_DIR/.port" 2>/dev/null || echo "$BOT_PORT")
+    fi
+    HEALTH_OK=$($PY -c "
+import urllib.request, sys
+try:
+    urllib.request.urlopen('http://127.0.0.1:$BOT_PORT/api/health', timeout=5).read()
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+" 2>/dev/null; echo $?)
+    if [ "$HEALTH_OK" = "0" ]; then
+        log "Bot saglikli (port $BOT_PORT) - degisiklik yok, cikis"
+        exit 0
+    fi
+    log "Bot calisiyor ama dashboard YANIT VERMIYOR - yeniden baslatilacak"
+    # Bozuk instance'i durdur
+    for pid in $RUNNING_PIDS; do
+        kill "$pid" 2>/dev/null || true
+    done
+    sleep 3
+    for pid in $RUNNING_PIDS; do
+        kill -9 "$pid" 2>/dev/null || true
+    done
+    sleep 2
 fi
 
 log "Bot calismiyor - kurulum basliyor"
@@ -78,25 +128,7 @@ elif [ -f "$APP_DIR/.env.example" ]; then
     log ".env.example -> .env"
 fi
 
-# --- 4) Python ortami ---
-PY=""
-for p in python3.11 python3.10 python3.9 python3.8 python3 python; do
-    if command -v "$p" >/dev/null 2>&1; then
-        PY="$p"
-        break
-    fi
-done
-if [ -z "$PY" ]; then
-    log "HATA: Python bulunamadi"
-    exit 1
-fi
-
-USER_SITE=$($PY -c "import site; print(site.getusersitepackages())" 2>/dev/null)
-if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
-    export PYTHONPATH="$USER_SITE:$PYTHONPATH"
-fi
-
-# Bagimliliklar (eksikse kur)
+# --- 4) Bagimliliklar (eksikse kur) ---
 if ! $PY -c "import ccxt, flask, numpy, pandas, dotenv" 2>/dev/null; then
     log "Bagimliliklar kuruluyor..."
     $PY -m pip install --user -r "$APP_DIR/requirements.txt" >> "$LOG" 2>&1

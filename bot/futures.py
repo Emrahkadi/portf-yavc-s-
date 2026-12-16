@@ -1,0 +1,466 @@
+"""
+Binance Futures - kaldiracli islem, funding rate, open interest
+SPOT'DAN AYRI: kaldirac, margin mode, liquidation riski.
+"""
+import time
+
+import ccxt
+
+from config import Config
+from bot.logger import log
+
+
+class FuturesExchange:
+    """
+    Binance USDT-M Futures baglantisi.
+    - Kaldirac ayari (cross / isolated)
+    - Funding rate takibi
+    - Open interest
+    - Liquidation guard
+    """
+
+    def __init__(self, symbol=None):
+        self.symbol = symbol or Config.FUTURES_SYMBOL
+        self.exchange = None
+        self.leverage = min(Config.LEVERAGE, Config.MAX_LEVERAGE)
+        self.margin_mode = Config.MARGIN_MODE
+        self.watch_mode = False
+        self._last_price = 0.0
+        self._funding_cache = None
+        self._oi_cache = None
+        self._cache_ts = 0
+
+    # ------------------------------------------------------------------
+    def connect(self):
+        """Futures'a baglan"""
+        try:
+            config = {
+                'apiKey': Config.API_KEY,
+                'secret': Config.SECRET,
+                'enableRateLimit': True,
+                'options': {
+                    'defaultType': 'future',
+                    'adjustForTimeDifference': True,
+                }
+            }
+
+            self.exchange = ccxt.binance(config)
+
+            if Config.USE_TESTNET:
+                self.exchange.urls['api']['public'] = 'https://demo-api.binance.com'
+                self.exchange.urls['api']['private'] = 'https://demo-api.binance.com'
+                self.exchange.urls['api']['fapi'] = 'https://demo-api.binance.com'
+                log.info("[FUTURES-DEMO] Demo Futures baglandi")
+            else:
+                log.warning("[FUTURES] GERCEK KALDIRACLI HESAP - dikkatli!")
+
+            self.exchange.load_markets()
+            self.set_leverage(self.leverage)
+            self.set_margin_mode(self.margin_mode)
+
+            log.info("[FUTURES] Baglandi: {0} | kaldirac {1}x | {2}".format(
+                self.symbol, self.leverage, self.margin_mode))
+            return True
+
+        except ccxt.AuthenticationError as e:
+            log.error("[FUTURES] API anahtari gecersiz: {0}".format(e))
+            raise
+        except Exception as e:
+            log.error("[FUTURES] Baglanti hatasi: {0}".format(e))
+            raise
+
+    # ------------------------------------------------------------------
+    def set_leverage(self, leverage):
+        """Kaldirac ayarla (limitler dahilinde)"""
+        leverage = max(1, min(int(leverage), Config.MAX_LEVERAGE))
+        try:
+            self.exchange.set_leverage(leverage, self.symbol)
+            self.leverage = leverage
+            log.info("[FUTURES] Kaldirac: {0}x".format(leverage))
+            return True
+        except Exception as e:
+            log.error("[FUTURES] Kaldirac ayarlanamadi: {0}".format(e))
+            return False
+
+    def set_margin_mode(self, mode):
+        """Margin modu ayarla (cross | isolated)"""
+        try:
+            self.exchange.set_margin_mode(mode, self.symbol)
+            self.margin_mode = mode
+            log.info("[FUTURES] Margin modu: {0}".format(mode))
+            return True
+        except Exception as e:
+            # "No need to change margin type" gibi hatalar normal
+            log.info("[FUTURES] Margin modu ayarlanamadi ({0}) - mevcut mod: {1}".format(
+                e, self.margin_mode))
+            return False
+
+    # ------------------------------------------------------------------
+    def get_balance(self):
+        """Futures bakiyesi"""
+        try:
+            bal = self.exchange.fetch_balance()
+            total = bal.get('total', {})
+            free = bal.get('free', {})
+
+            usdt_total = float(total.get('USDT', 0) or 0)
+            usdt_free = float(free.get('USDT', 0) or 0)
+
+            # Futures'ta unrealized P&L hariç
+            positions = self.get_positions()
+            unrealized = sum(abs(p.get('unrealized', 0)) for p in positions)
+
+            return {
+                'total': usdt_total,
+                'free': usdt_free,
+                'used': usdt_total - usdt_free,
+                'unrealized': round(unrealized, 4),
+                'equity': round(usdt_total + unrealized, 4),
+                'assets': total
+            }
+        except Exception as e:
+            log.error("[FUTURES] Bakiye hatasi: {0}".format(e))
+            return {'total': 0, 'free': 0, 'used': 0, 'unrealized': 0,
+                    'equity': 0, 'assets': {}}
+
+    def get_positions(self):
+        """Acik pozisyonlar"""
+        try:
+            positions = self.exchange.fetch_positions([self.symbol])
+            out = []
+            for p in positions:
+                contracts = float(p.get('contracts') or 0)
+                if contracts <= 0:
+                    continue
+                entry = float(p.get('entryPrice') or 0)
+                mark = float(p.get('markPrice') or 0)
+                out.append({
+                    'side': 'long' if p.get('side') == 'long' else 'short',
+                    'contracts': contracts,
+                    'entry_price': entry,
+                    'mark_price': mark,
+                    'unrealized': float(p.get('unrealizedPnl') or 0),
+                    'percentage': float(p.get('percentage') or 0),
+                    'leverage': int(p.get('leverage') or self.leverage),
+                    'liquidation_price': float(p.get('liquidationPrice') or 0),
+                    'margin_mode': p.get('marginMode', self.margin_mode)
+                })
+            return out
+        except Exception as e:
+            log.error("[FUTURES] Pozisyon hatasi: {0}".format(e))
+            return []
+
+    # ------------------------------------------------------------------
+    def get_ticker(self, symbol=None):
+        """Fiyat"""
+        symbol = symbol or self.symbol
+        try:
+            t = self.exchange.fetch_ticker(symbol)
+            return {
+                'bid': t.get('bid'),
+                'ask': t.get('ask'),
+                'last': t.get('last'),
+                'volume': t.get('quoteVolume', 0)
+            }
+        except Exception as e:
+            log.error("[FUTURES] Ticker hatasi: {0}".format(e))
+            return None
+
+    def get_ohlcv(self, symbol, timeframe='15m', limit=100):
+        """Mum verisi"""
+        try:
+            return self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+        except Exception as e:
+            log.error("[FUTURES] OHLCV hatasi: {0}".format(e))
+            return []
+
+    def fetch_order_book(self, symbol=None, limit=20):
+        """Emir defteri"""
+        symbol = symbol or self.symbol
+        try:
+            return self.exchange.fetch_order_book(symbol, limit=limit)
+        except Exception as e:
+            log.warning("[FUTURES] Order book hatasi: {0}".format(e))
+            return None
+
+    # ------------------------------------------------------------------
+    # Funding Rate & Open Interest
+    # ------------------------------------------------------------------
+    def get_funding_rate(self):
+        """
+        Guncel funding rate + gecmis.
+        Pozitif = long'lar odiyor (short'lar kazaniyor).
+        Returns: dict
+        """
+        try:
+            # Son kapanmis funding oranlari
+            rates = self.exchange.fetch_funding_rate_history(
+                self.symbol, limit=Config.FUNDING_LOOKBACK)
+
+            history = []
+            for r in rates or []:
+                rate = float(r.get('fundingRate') or 0)
+                history.append({
+                    'rate_pct': round(rate * 100, 6),
+                    'timestamp': r.get('timestamp'),
+                    'datetime': r.get('datetime')
+                })
+
+            if not history:
+                return {'current_pct': 0.0, 'history': [], 'extreme': False}
+
+            current = history[-1]['rate_pct']
+            avg = sum(h['rate_pct'] for h in history) / len(history)
+
+            # 8 saatlik funding: pozitif = long'lar odiyor
+            extreme = abs(current) >= Config.FUNDING_EXTREME_PCT
+
+            self._funding_cache = {
+                'current_pct': current,
+                'avg_pct': round(avg, 6),
+                'history': history,
+                'extreme': extreme,
+                'direction': 'long_pays' if current > 0 else (
+                    'short_pays' if current < 0 else 'neutral'),
+                'interpretation': self._interpret_funding(current, extreme),
+                'timestamp': time.time()
+            }
+            return self._funding_cache
+
+        except Exception as e:
+            log.warning("[FUTURES] Funding rate hatasi: {0}".format(e))
+            return {'current_pct': 0.0, 'history': [], 'extreme': False,
+                    'error': str(e)}
+
+    def _interpret_funding(self, rate_pct, extreme):
+        """Funding yorumu"""
+        if rate_pct >= Config.FUNDING_EXTREME_PCT:
+            return ("Cok pozitif: Long'lar odiyor, short tarafi cazip. "
+                    "Contrarian long faydali.")
+        if rate_pct <= -Config.FUNDING_EXTREME_PCT:
+            return ("Cok negatif: Short'lar odiyor, long tarafi cazip. "
+                    "Contrarian short faydali.")
+        if rate_pct > 0:
+            return 'Hafif pozitif - long tarafi bir miktar odiyor.'
+        if rate_pct < 0:
+            return 'Hafif negatif - short tarafi bir miktar odiyor.'
+        return 'Notr - funding dengede.'
+
+    def get_open_interest(self):
+        """
+        Open interest (acik pozisyon toplami).
+        Artan OI = yeni para giriyor (trend dogrulanir)
+        Dusen OI = para cikiyor
+        """
+        try:
+            oi = self.exchange.fetch_open_interest(self.symbol)
+
+            current = float(oi.get('openInterestAmount') or oi.get('openInterest') or 0)
+
+            # Basit trend: son 2 veriyi karsilastir
+            change_pct = 0.0
+            try:
+                oi_history = self.exchange.fetch_open_interest_history(
+                    self.symbol, limit=Config.FUNDING_LOOKBACK)
+                if oi_history and len(oi_history) >= 2:
+                    prev = float(oi_history[-2].get('openInterestAmount')
+                                  or oi_history[-2].get('openInterest') or 0)
+                    if prev > 0:
+                        change_pct = round((current - prev) / prev * 100, 3)
+            except Exception:
+                pass
+
+            self._oi_cache = {
+                'open_interest': round(current, 4),
+                'change_pct': change_pct,
+                'trend': 'rising' if change_pct > 1 else (
+                    'falling' if change_pct < -1 else 'stable'),
+                'interpretation': self._interpret_oi(change_pct),
+                'timestamp': time.time()
+            }
+            return self._oi_cache
+
+        except Exception as e:
+            log.warning("[FUTURES] Open interest hatasi: {0}".format(e))
+            return {'open_interest': 0, 'change_pct': 0, 'trend': 'unknown'}
+
+    def _interpret_oi(self, change_pct):
+        """Open interest yorumu"""
+        if change_pct > 3:
+            return ('OI belirgin artti - yeni para giriyor, trend dogrulanabilir.')
+        if change_pct < -3:
+            return ('OI belirgin azaldi - para cikiyor, hareket zayiflayabilir.')
+        return 'OI stabil - belirgin para akisi yok.'
+
+    # ------------------------------------------------------------------
+    # Liquidation Guard
+    # ------------------------------------------------------------------
+    def liquidation_distance(self, position=None):
+        """
+        Liquidation fiyatina kalan mesafe (%).
+        Returns: dict {distance_pct, liquidation_price, is_dangerous, entry, side}
+        """
+        if position is None:
+            positions = self.get_positions()
+            if not positions:
+                return {'distance_pct': 100, 'liquidation_price': 0,
+                        'is_dangerous': False, 'entry': 0, 'side': 'none'}
+            position = positions[0]
+
+        liq = position.get('liquidation_price', 0)
+        entry = position.get('entry_price', 0)
+        mark = position.get('mark_price', 0)
+
+        if not liq or not mark or mark <= 0:
+            return {'distance_pct': 100, 'liquidation_price': liq,
+                    'is_dangerous': False, 'entry': entry, 'side': position.get('side', 'none')}
+
+        distance = abs(mark - liq) / mark * 100
+        buffer = Config.LIQUIDATION_BUFFER_PCT
+
+        return {
+            'distance_pct': round(distance, 2),
+            'liquidation_price': round(liq, 2),
+            'entry_price': round(entry, 2),
+            'mark_price': round(mark, 2),
+            'side': position.get('side', 'none'),
+            'leverage': position.get('leverage', self.leverage),
+            'is_dangerous': distance < buffer,
+            'buffer_pct': buffer
+        }
+
+    def check_liquidation_risk(self, price=None):
+        """
+        Liquidation riski kontrolu.
+        Tehlikeliyse pozisyonu kapatmayi oner.
+        Returns: dict
+        """
+        liq_info = self.liquidation_distance()
+
+        result = {
+            'safe': True,
+            'reason': '',
+            'liquidation': liq_info,
+            'action': 'none'
+        }
+
+        if not liq_info or liq_info['distance_pct'] >= 100:
+            return result
+
+        if liq_info['is_dangerous']:
+            result['safe'] = False
+            result['reason'] = ('Liquidation fiyatina sadece {0}% mesafe '
+                                '(buffer {1}%)'.format(
+                                    liq_info['distance_pct'],
+                                    liq_info['buffer_pct']))
+            result['action'] = 'close_position'
+            log.error("[FUTURES] ⛔ {0} | {1}".format(
+                result['reason'], liq_info))
+        else:
+            result['reason'] = 'Liquidation mesafesi guvenli ({0}%)'.format(
+                liq_info['distance_pct'])
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Emirler
+    # ------------------------------------------------------------------
+    def create_order(self, symbol, side, amount, price=None, type='limit',
+                     params=None):
+        """Emir gonder"""
+        if self.watch_mode:
+            log.info("[FUTURES-WATCH] Emir gonderilmedi: {0} {1} {2}".format(
+                side, amount, symbol))
+            return {'id': 'watch', 'status': 'filled', 'price': price,
+                    'amount': amount, 'filled': amount}
+
+        params = params or {}
+        # reduceOnly varsayilan: grid'de pozisyon kapatma riski var
+        try:
+            order = self.exchange.create_order(symbol, side, amount, price,
+                                               type, params)
+            log.info("[FUTURES] Emir: {0} {1} {2} @ {3} -> {4}".format(
+                side, amount, symbol, price, order.get('status')))
+            return order
+        except Exception as e:
+            log.error("[FUTURES] Emir hatasi: {0}".format(e))
+            raise
+
+    def cancel_order(self, order_id, symbol=None):
+        """Emir iptal"""
+        if self.watch_mode:
+            return True
+        try:
+            return self.exchange.cancel_order(order_id, symbol or self.symbol)
+        except Exception as e:
+            log.warning("[FUTURES] Iptal hatasi: {0}".format(e))
+            return False
+
+    def cancel_all_orders(self, symbol=None):
+        """Tum emirleri iptal"""
+        if self.watch_mode:
+            return True
+        try:
+            return self.exchange.cancel_all_orders(symbol or self.symbol)
+        except Exception as e:
+            log.warning("[FUTURES] Toplu iptal hatasi: {0}".format(e))
+            return False
+
+    def set_watch_mode(self, enabled=True):
+        """Izleme modu"""
+        self.watch_mode = enabled
+        if enabled:
+            log.info("[FUTURES] Izleme modu - emir gonderilmeyecek")
+
+    # ------------------------------------------------------------------
+    def get_stats(self):
+        """Dashboard icin ozet"""
+        bal = self.get_balance()
+        liq = self.liquidation_distance()
+        funding = self._funding_cache or {}
+        oi = self._oi_cache or {}
+
+        return {
+            'total': bal['total'],
+            'free': bal['free'],
+            'equity': bal['equity'],
+            'unrealized': bal['unrealized'],
+            'leverage': self.leverage,
+            'margin_mode': self.margin_mode,
+            'symbol': self.symbol,
+            'positions': len(self.get_positions()),
+            'liquidation_distance_pct': liq.get('distance_pct', 100),
+            'liquidation_price': liq.get('liquidation_price', 0),
+            'funding_rate_pct': funding.get('current_pct', 0),
+            'funding_direction': funding.get('direction', 'neutral'),
+            'open_interest': oi.get('open_interest', 0),
+            'oi_change_pct': oi.get('change_pct', 0),
+            'oi_trend': oi.get('trend', 'unknown')
+        }
+
+    def get_status(self):
+        """Dashboard icin detayli durum"""
+        bal = self.get_balance()
+        positions = self.get_positions()
+        liq = self.liquidation_distance()
+        risk = self.check_liquidation_risk()
+
+        return {
+            'enabled': True,
+            'symbol': self.symbol,
+            'leverage': self.leverage,
+            'max_leverage': Config.MAX_LEVERAGE,
+            'margin_mode': self.margin_mode,
+            'isolated_margin_pct': Config.ISOLATED_MARGIN_PCT,
+            'balance': bal['total'],
+            'free': bal['free'],
+            'equity': bal['equity'],
+            'unrealized_pnl': bal['unrealized'],
+            'open_positions': len(positions),
+            'positions': positions,
+            'liquidation': liq,
+            'liquidation_risk': risk,
+            'funding': self._funding_cache or {},
+            'open_interest': self._oi_cache or {},
+            'watch_mode': self.watch_mode
+        }

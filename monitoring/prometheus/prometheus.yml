@@ -1,0 +1,23 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    app: btc-trading-bot
+    env: docker
+
+scrape_configs:
+  # Bot metrikleri
+  - job_name: 'btc-trading-bot'
+    metrics_path: /metrics
+    scrape_interval: 10s
+    scrape_timeout: 8s
+    static_configs:
+      - targets: ['bot:5000']
+        labels:
+          instance: bot
+          component: trading-bot
+
+  # Prometheus'un kendisi
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

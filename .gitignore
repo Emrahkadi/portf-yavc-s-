@@ -1,0 +1,80 @@
+# ============================================
+# GIZLI BILGILER - ASLA COMMIT ETME
+# ============================================
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+*.p12
+secrets/
+credentials.json
+
+# Sifreli anahtar dosyalari
+.encryption_key
+*.enc
+
+# ============================================
+# LOGLAR
+# ============================================
+logs/
+*.log
+
+# ============================================
+# VERI / STATE DOSYALARI
+# ============================================
+data/audit/
+data/*.json
+!data/.gitkeep
+*.db
+*.sqlite
+*.sqlite3
+
+# ============================================
+# PYTHON
+# ============================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+venv/
+.venv/
+env/
+ENV/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# ============================================
+# IDE
+# ============================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ============================================
+# OS
+# ============================================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ============================================
+# MONITORING
+# ============================================
+monitoring/prometheus/data/
+grafana_data/
+
+# Not: docker-compose.yml, Dockerfile, monitoring/ configs COMMIT EDILIR

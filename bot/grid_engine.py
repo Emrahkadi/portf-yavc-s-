@@ -1,0 +1,296 @@
+"""
+Multi-Level Grid Engine - GERCEK grid trading mantigi
+
+Sorun: Tek pozisyonlu bot, yatay piyasada calisir ama yatay olmayan
+piyasada (ozellikle yukselen trendde) surekli stop-loss yer.
+
+Cozum: Her grid seviyesinde BAGIMSIZ bir pozisyon tutulur.
+- Fiyat bir AL seviyesine indi  -> o seviyede ALIS ac
+- Fiyat bir ust seviyeye cikti  -> alis KAPAT (1 grid adimi kâr)
+- Fiyat bir SAT seviyesine cikti -> o seviyede SATIS ac (short)
+- Fiyat bir alt seviyeye indi   -> satis KAPAT (1 grid adimi kâr)
+
+Boylece her seviye bagimsiz kazandir: fiyat asagi inip tekrar yukselirse
+birden fazla seviye kapanir, toplam kar = seviye_sayisi x grid_adimi.
+"""
+import numpy as np
+
+from config import Config
+from bot.logger import log
+
+
+class GridLevel:
+    """Tek bir grid seviyesinin durumu"""
+
+    def __init__(self, index, price, side):
+        self.index = index
+        self.price = price
+        self.side = side              # 'buy' veya 'sell'
+        self.position = None          # acik pozisyon bilgisi
+        self.trades = 0
+        self.profit = 0.0
+
+    @property
+    def is_open(self):
+        return self.position is not None
+
+    def to_dict(self):
+        return {
+            'index': self.index,
+            'price': round(self.price, 2),
+            'side': self.side,
+            'open': self.is_open,
+            'trades': self.trades,
+            'profit': round(self.profit, 2),
+            'entry_price': round(self.position['price'], 2) if self.position else None,
+            'pnl_pct': round(self.position['pnl_pct'], 2) if self.position else None,
+            'opened_at': self.position['time'] if self.position else None
+        }
+
+
+class GridEngine:
+    """
+    Multi-level grid motoru.
+    Her seviye bagimsiz - fiyat seviyeye dokununca acar, ust seviyeye
+    cikinca kapanir (1 grid adimi kâr).
+    """
+
+    def __init__(self):
+        self.levels = []              # GridLevel listesi
+        self.lower = 0
+        self.upper = 0
+        self.step = 0
+        self.max_open_positions = int(getattr(Config, 'MAX_GRID_POSITIONS', 5))
+        self.order_amount = Config.ORDER_AMOUNT
+        # Komisyon payi (2 emir x %0.1). Kâr bunu asmali.
+        self.min_profit_pct = float(getattr(Config, 'GRID_MIN_PROFIT_PCT', 0.08))
+
+    def setup(self, lower, upper, level_count):
+        """
+        Grid seviyelerini kur.
+        ACIL pozisyonlar korunur - sadece yeni seviyeler eklenir/guncellenir.
+        """
+        new_step = (upper - lower) / max(1, level_count - 1)
+
+        # Cok buyuk degisiklikte tamamen yeniden kur
+        if self.levels and abs(new_step - self.step) / max(self.step, 1) > 0.25:
+            log.info("[GRID] Grid araligi buyuk degisti - yeniden kuruluyor")
+            self.levels = []
+            self.lower = lower
+            self.upper = upper
+            self.step = new_step
+            self._build_levels(level_count)
+            return
+
+        self.lower = lower
+        self.upper = upper
+        self.step = new_step
+
+        if not self.levels:
+            self._build_levels(level_count)
+        else:
+            # Mevcut acik pozisyonlari koru, fiyatlarini guncelle
+            self._rebuild_preserving_positions(level_count)
+
+    def _build_levels(self, level_count):
+        """Seviyeleri sifirdan olustur"""
+        prices = np.linspace(self.lower, self.upper, level_count)
+        midpoint = (self.lower + self.upper) / 2
+
+        self.levels = []
+        for i, price in enumerate(prices):
+            side = 'buy' if price < midpoint else 'sell'
+            self.levels.append(GridLevel(i, float(price), side))
+
+        log.info("[GRID] {0} seviye kuruldu: {1:.0f} - {2:.0f} (adim {3:.0f})".format(
+            level_count, self.lower, self.upper, self.step))
+
+    def _rebuild_preserving_positions(self, level_count):
+        """Acik pozisyonlari koruyarak seviyeleri yeniden sirala"""
+        open_levels = [lv for lv in self.levels if lv.is_open]
+
+        prices = np.linspace(self.lower, self.upper, level_count)
+        midpoint = (self.lower + self.upper) / 2
+
+        new_levels = []
+        for i, price in enumerate(prices):
+            side = 'buy' if price < midpoint else 'sell'
+            new_levels.append(GridLevel(i, float(price), side))
+
+        # Eski acik pozisyonlari yeni seviyelere eslestir (en yakin fiyata)
+        for old in open_levels:
+            best = None
+            best_dist = float('inf')
+            for new in new_levels:
+                if new.is_open:
+                    continue
+                dist = abs(new.price - old.price)
+                if dist < best_dist:
+                    best_dist = dist
+                    best = new
+            if best:
+                best.position = old.position
+                best.trades = old.trades
+                best.profit = old.profit
+                best.side = old.side
+
+        self.levels = new_levels
+
+    def update(self, current_price):
+        """
+        Fiyat degistiginde seviyeleri kontrol et.
+        Donus: {'to_open': [...], 'to_close': [...]}
+        """
+        if not self.levels or current_price <= 0:
+            return {'to_open': [], 'to_close': []}
+
+        to_open = []
+        to_close = []
+
+        for idx, level in enumerate(self.levels):
+            if level.is_open:
+                # Kapanma: fiyat bir ust seviyeye cikti (BUY) / alt seviyeye indi (SELL)
+                if level.side == 'buy':
+                    target = self.levels[idx + 1].price if idx + 1 < len(self.levels) else level.price + self.step
+                    if current_price >= target:
+                        to_close.append(level)
+                else:
+                    target = self.levels[idx - 1].price if idx - 1 >= 0 else level.price - self.step
+                    if current_price <= target:
+                        to_close.append(level)
+            else:
+                # Acilma: fiyat seviyeye dokundu
+                if level.side == 'buy':
+                    if current_price <= level.price:
+                        to_open.append(level)
+                else:
+                    if current_price >= level.price:
+                        to_open.append(level)
+
+        return {'to_open': to_open, 'to_close': to_close}
+
+    def can_open(self, level):
+        """Bu seviyede yeni pozisyon acilabilir mi?"""
+        if level.is_open:
+            return False
+
+        open_count = sum(1 for lv in self.levels if lv.is_open)
+        if open_count >= self.max_open_positions:
+            return False
+
+        return True
+
+    def open_position(self, level, price):
+        """Seviyede pozisyon ac"""
+        level.position = {
+            'price': price,
+            'amount': self.order_amount / price,
+            'time': None,
+            'pnl_pct': 0.0,
+            'trailing_stop': None,
+            'trail_activated': False
+        }
+        level.trades += 1
+
+    def close_position(self, level, price):
+        """Seviyede pozisyon kapat, kar hesapla"""
+        if not level.position:
+            return 0.0
+
+        entry = level.position['price']
+        amount = level.position['amount']
+
+        if level.side == 'buy':
+            profit = (price - entry) * amount
+        else:
+            profit = (entry - price) * amount
+
+        level.profit += profit
+        level.position = None
+
+        return profit
+
+    def update_trailing(self, level, current_price, trail_stop_pct=1.0,
+                        activation_pct=0.3):
+        """
+        Trailing stop guncelle.
+        Donus: {'stop_hit': bool, 'stop_price': float|None, 'unrealized_pct': float}
+        """
+        if not level.position:
+            return {'stop_hit': False, 'stop_price': None, 'unrealized_pct': 0.0}
+
+        entry = level.position['price']
+        amount = level.position['amount']
+
+        if level.side == 'buy':
+            favorable_pct = (current_price - entry) / entry * 100
+        else:
+            favorable_pct = (entry - current_price) / entry * 100
+
+        # Trail stop aktif mi?
+        if not level.position.get('trail_activated'):
+            if favorable_pct >= activation_pct:
+                level.position['trail_activated'] = True
+                if level.side == 'buy':
+                    level.position['trailing_stop'] = current_price * (1 - trail_stop_pct / 100)
+                else:
+                    level.position['trailing_stop'] = current_price * (1 + trail_stop_pct / 100)
+                level.position['highest'] = current_price
+        else:
+            # En iyi fiyati takip et
+            if level.side == 'buy':
+                if current_price > level.position.get('highest', current_price):
+                    level.position['highest'] = current_price
+                    new_stop = current_price * (1 - trail_stop_pct / 100)
+                    if new_stop > level.position['trailing_stop']:
+                        level.position['trailing_stop'] = new_stop
+            else:
+                if current_price < level.position.get('highest', current_price):
+                    level.position['highest'] = current_price
+                    new_stop = current_price * (1 + trail_stop_pct / 100)
+                    if new_stop < level.position['trailing_stop']:
+                        level.position['trailing_stop'] = new_stop
+
+        # Stop tetiklendi mi?
+        stop_hit = False
+        stop = level.position.get('trailing_stop')
+        if stop:
+            if level.side == 'buy':
+                stop_hit = current_price <= stop
+            else:
+                stop_hit = current_price >= stop
+
+        return {
+            'stop_hit': stop_hit,
+            'stop_price': round(stop, 2) if stop else None,
+            'unrealized_pct': round(favorable_pct, 3),
+            'activated': level.position.get('trail_activated', False)
+        }
+
+    def get_status(self):
+        """Dashboard icin durum"""
+        open_levels = [lv for lv in self.levels if lv.is_open]
+        total_profit = sum(lv.profit for lv in self.levels)
+        total_trades = sum(lv.trades for lv in self.levels)
+        winning = sum(1 for lv in self.levels if lv.profit > 0)
+
+        trailing_active = sum(1 for lv in open_levels
+                              if lv.position.get('trail_activated'))
+
+        return {
+            'lower': round(self.lower, 2),
+            'upper': round(self.upper, 2),
+            'step': round(self.step, 2),
+            'step_pct': round((self.step / self.lower * 100) if self.lower else 0, 3),
+            'levels': [lv.to_dict() for lv in self.levels],
+            'open_positions': len(open_levels),
+            'max_positions': self.max_open_positions,
+            'total_profit': round(total_profit, 2),
+            'total_trades': total_trades,
+            'profitable_levels': winning,
+            'trailing_active': trailing_active
+        }
+
+    def get_open_levels(self):
+        """Acik pozisyon seviyeleri"""
+        return [lv for lv in self.levels if lv.is_open]

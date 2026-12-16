@@ -3,7 +3,7 @@
 # Bot Update Scripti
 # GitHub'dan yeni kodu cek, degisiklik varsa yeniden baslat
 # ============================================
-APP_DIR="${BOT_APP_DIR:-/home/u795517233/btcbot}"
+APP_DIR="${BOT_APP_DIR:-/home/u795517233/domains/portfolioavcisi.com/public_html}"
 REPO_URL="${BOT_REPO_URL:-https://github.com/Emrahkadi/portf-yavc-s-.git}"
 BRANCH="${BOT_BRANCH:-main}"
 LOG_DIR="$APP_DIR/logs"
@@ -19,6 +19,19 @@ cd "$APP_DIR" 2>/dev/null || {
     log("HATA: $APP_DIR bulunamadi")
     exit 1
 }
+
+# Git yoksa kurulum degil, sadece uygulama guncellemesi yapamayiz
+if ! command -v git >/dev/null 2>&1; then
+    log("HATA: git bulunamadi")
+    exit 1
+fi
+
+# Repo yoksa ilk kurulumu tetikle
+if [ ! -d "$APP_DIR/.git" ]; then
+    log("Repo yok - ilk kurulum tetikleniyor")
+    bash "$APP_DIR/install.sh" 2>/dev/null || true
+    exit 0
+fi
 
 # --- .env korumasi (git pull .env'i silebilir) ---
 ENV_BACKUP=""

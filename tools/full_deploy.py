@@ -144,29 +144,41 @@ def upload_env():
 
 
 def setup_cron():
-    """Cron olustur: once unzip, sonra setup.sh"""
-    log('[4/5] Cron olusturuluyor...')
+    """Iki cron olustur:
+    1) install  -> tek seferlik kurulum (her 2 dk)
+    2) watchdog -> bot calismiyorsa yeniden baslat (her 5 dk)
+    """
+    log('[4/6] Cron olusturuluyor...')
 
     # Eski cron'lari sil
     rj = api('GET', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME))
-    jobs = rj.json() if isinstance(rj.json(), list) else rj.json().get('data', [])
+    d = rj.json()
+    jobs = d if isinstance(d, list) else d.get('data', [])
     for j in jobs:
         api('DELETE', '/hosting/v1/accounts/{0}/cron-jobs/{1}'.format(
             USERNAME, j.get('uid')))
         log('      Eski cron silindi: {0}'.format(j.get('uid')))
 
-    # setup.sh kendi icinde site.zip'i acar (python3 -m zipfile)
-    cmd = 'bash {0}/setup.sh'.format(PUBLIC_DIR)
-
+    # 1) INSTALL - tek seferlik kurulum
+    install_cmd = 'bash {0}/install.sh'.format(PUBLIC_DIR)
     r = api('POST', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME),
-            json={'time': '*/2 * * * *', 'command': cmd})
+            json={'time': '*/2 * * * *', 'command': install_cmd})
     if r.status_code not in (200, 201):
-        log('      HATA: {0} {1}'.format(r.status_code, r.text[:250]))
-        return None
-    uid = r.json().get('uid')
-    log('      Cron olusturuldu: {0}'.format(uid))
-    log('      Komut: {0}'.format(cmd))
-    return uid
+        log('      HATA install cron: {0} {1}'.format(r.status_code, r.text[:250]))
+        return None, None
+    install_uid = r.json().get('uid')
+    log('      install cron: {0}'.format(install_uid))
+
+    # 2) WATCHDOG - bot olurse yeniden baslat
+    watchdog_cmd = 'bash {0}/deploy/watchdog.sh'.format(PUBLIC_DIR)
+    r2 = api('POST', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME),
+             json={'time': '*/5 * * * *', 'command': watchdog_cmd})
+    watchdog_uid = r2.json().get('uid') if r2.status_code in (200, 201) else None
+    log('      watchdog cron: {0}'.format(watchdog_uid))
+    log('      install cmd : {0}'.format(install_cmd))
+    log('      watchdog cmd: {0}'.format(watchdog_cmd))
+
+    return install_uid, watchdog_uid
 
 
 def watch(uid, max_iter=20):
@@ -230,21 +242,31 @@ def main():
     if not upload_env():
         return 1
 
-    # setup.sh'i kok dizine ayri yukle (tavuk-yumurta sorunu: setup.sh
-    # ZIP'in icinde ama ZIP'i acan da o)
-    log('[4/6] setup.sh kok dizine yukleniyor...')
-    with open('deploy/setup.sh', 'rb') as f:
-        setup_script = f.read()
-    info = get_upload_info()
-    if not info:
-        return 1
-    if not tus_upload(info, 'setup.sh', setup_script):
-        return 1
+    # install.sh ve watchdog.sh'i kok dizine ayri yukle
+    # (tavuk-yumurta sorunu: scriptler ZIP'in icinde ama ZIP'i acan da o)
+    log('[4/6] Scriptler yukleniyor...')
+    scripts = [
+        ('deploy/install.sh', 'install.sh'),
+        ('deploy/watchdog.sh', 'watchdog.sh'),
+        ('deploy/update.sh', 'update.sh'),
+    ]
+    for src, dst in scripts:
+        try:
+            with open(src, 'rb') as f:
+                data = f.read()
+        except IOError:
+            log('      ATLANDI (yok): {0}'.format(src))
+            continue
+        info = get_upload_info()
+        if not info:
+            return 1
+        if not tus_upload(info, dst, data):
+            return 1
 
-    uid = setup_cron()
-    if not uid:
+    install_uid, watchdog_uid = setup_cron()
+    if not install_uid:
         return 1
-    watch(uid)
+    watch(install_uid)
     return 0
 
 

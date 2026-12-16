@@ -1210,12 +1210,26 @@ Ornekler:
         return
 
     # Watch modu - sadece izleme, emir gonderme
-    # --watch bayragi VEYA .env icinde WATCH_MODE=true
+    # Oncelik sirasi: --watch bayragi > WATCH_MODE env degiskeni > .env dosyasi
     watch_env = os.getenv('WATCH_MODE', '').strip().lower()
     if watch_env == 'true':
         args.watch = True
     elif watch_env == 'false':
         args.watch = False
+    else:
+        # .env dosyasini dogrudan oku (dotenv yuklenmemis olabilir)
+        try:
+            with open('.env', 'r', encoding='utf-8') as fh:
+                for line in fh:
+                    if line.strip().startswith('WATCH_MODE='):
+                        val = line.split('=', 1)[1].strip().strip('"').strip("'").lower()
+                        if val == 'true':
+                            args.watch = True
+                        elif val == 'false':
+                            args.watch = False
+                        break
+        except (IOError, OSError):
+            pass
 
     if args.watch:
         bot.watch_mode = True

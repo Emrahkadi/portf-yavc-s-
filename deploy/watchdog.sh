@@ -20,6 +20,14 @@ if pgrep -f "run_bot.py" > /dev/null 2>&1; then
     exit 0
 fi
 
+# Port 5000 baska bir surec tarafindan mi kullaniliyor?
+if command -v ss >/dev/null 2>&1; then
+    PORT_USER=$(ss -lptn 'sport = :5000' 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+    if [ -n "$PORT_USER" ]; then
+        log("UYARI: Port 5000 PID $PORT_USER tarafindan kullaniliyor ama run_bot.py degil")
+    fi
+fi
+
 log("Bot calismiyor - yeniden baslatiliyor...")
 
 cd "$APP_DIR" || exit 1
@@ -35,10 +43,14 @@ else
 fi
 
 # Watch modu belirle
-WATCH_FLAG="--watch"
-if grep -q "^WATCH_MODE=false" "$APP_DIR/.env" 2>/dev/null; then
+WATCH_VALUE=$(grep "^WATCH_MODE=" "$APP_DIR/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' \r' | head -1)
+if [ "$WATCH_VALUE" = "false" ]; then
     WATCH_FLAG=""
+else
+    WATCH_FLAG="--watch"
+    WATCH_VALUE="true"
 fi
+export WATCH_MODE="$WATCH_VALUE"
 
 nohup $PY "$APP_DIR/run_bot.py" --mode live --port 5000 --yes $WATCH_FLAG \
     > "$LOG_DIR/live_output.txt" 2>&1 &

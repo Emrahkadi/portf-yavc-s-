@@ -34,14 +34,23 @@ log("Bot calismiyor - yeniden baslatiliyor...")
 
 cd "$APP_DIR" || exit 1
 
-# Python yolu
+# Python yolu (sistem python - shared hosting'de vensurepip sorunlu)
 PY=""
-if [ -f "$APP_DIR/venv/bin/python" ]; then
-    PY="$APP_DIR/venv/bin/python"
-elif command -v python3 >/dev/null 2>&1; then
-    PY="python3"
-else
-    PY="python"
+for p in python3.11 python3.10 python3.9 python3.8 python3 python; do
+    if command -v "$p" >/dev/null 2>&1; then
+        PY="$p"
+        break
+    fi
+done
+if [ -z "$PY" ]; then
+    log("HATA: Python bulunamadi")
+    exit 1
+fi
+
+# User site-packages yolu
+USER_SITE=$($PY -c "import site; print(site.getusersitepackages())" 2>/dev/null)
+if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
+    export PYTHONPATH="$USER_SITE:$PYTHONPATH"
 fi
 
 # Watch modu belirle

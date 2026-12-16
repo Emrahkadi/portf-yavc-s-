@@ -90,49 +90,36 @@ if [ ! -f "$APP_DIR/.env" ] && [ -f "$APP_DIR/.env.example" ]; then
     echo "  .env.example kopyalandi"
 fi
 
-# --- Virtual environment ---
-echo "[4/7] Virtual environment..."
+# --- Python ortami ---
+# Shared hosting'de venv/ensurepip sorunlu. En guvenli yol:
+# sistem python + --user pip (paketler ~/.local'a kurulur, python bulur)
+echo "[4/7] Python ortami..."
 VENV_DIR="$APP_DIR/venv"
-if [ ! -x "$VENV_DIR/bin/python" ]; then
-    rm -rf "$VENV_DIR" 2>/dev/null || true
-    # ensurepip yoksa --without-pip ile dene
-    $PYTHON_BIN -m venv --copies "$VENV_DIR" 2>&1 | tail -2 || true
-    if [ ! -x "$VENV_DIR/bin/python" ]; then
-        rm -rf "$VENV_DIR" 2>/dev/null || true
-        $PYTHON_BIN -m venv --without-pip --copies "$VENV_DIR" 2>&1 | tail -2 || true
-    fi
+rm -rf "$VENV_DIR" 2>/dev/null || true
+
+PY="$PYTHON_BIN"
+PIP="$PYTHON_BIN -m pip"
+PIP_USER="--user"
+
+# User site-packages yolunu acikca belirt (shared hosting'de bazen otomatik eklenmez)
+USER_SITE="$($PY -c "import site; print(site.getusersitepackages())" 2>/dev/null)"
+if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
+    export PYTHONPATH="$USER_SITE:$PYTHONPATH"
+    echo "  PYTHONPATH: $USER_SITE"
 fi
 
-PIP_USER=""
-if [ -x "$VENV_DIR/bin/python" ] && [ -f "$VENV_DIR/bin/pip" ]; then
-    PIP="$VENV_DIR/bin/pip"
-    PY="$VENV_DIR/bin/python"
-    echo "  venv: $VENV_DIR"
-elif [ -x "$VENV_DIR/bin/python" ]; then
-    # venv var ama pip yok -> sistem pip ile venv'e kur
-    PIP="$PYTHON_BIN -m pip"
-    PY="$VENV_DIR/bin/python"
-    echo "  venv (pip sistemden): $VENV_DIR"
-else
-    rm -rf "$VENV_DIR" 2>/dev/null || true
-    PIP="$PYTHON_BIN -m pip"
-    PY="$PYTHON_BIN"
-    PIP_USER="--user"
-    echo "  sistem python kullanilacak (--user)"
-fi
+echo "  python: $PY ($($PY --version 2>&1))"
+echo "  pip   : $PIP"
 
 # --- Bagimliliklar ---
 echo "[5/7] Bagimliliklar..."
-echo "  pip: $PIP (user='$PIP_USER')"
-$PIP install $PIP_USER --upgrade pip 2>&1 | tail -3 || true
+$PIP install $PIP_USER --upgrade pip 2>&1 | tail -2 || true
 echo "  requirements.txt kuruluyor..."
-$PIP install $PIP_USER -r "$APP_DIR/requirements.txt" 2>&1 | tail -15 || true
+$PIP install $PIP_USER -r "$APP_DIR/requirements.txt" 2>&1 | tail -8 || true
 
-# Kurulum dogrulamasi
-echo "  dogrulama:"
+# Kurulum dogrulamasi - AYNI python ile import testi
+echo "  dogrulama ($PY):"
 $PY -c "import ccxt, flask, numpy, pandas, dotenv, requests; print('    OK ccxt', ccxt.__version__, '| flask', flask.__version__, '| numpy', numpy.__version__, '| pandas', pandas.__version__)" 2>&1 | tail -6
-echo "  pip freeze (ilk 20):"
-$PIP freeze 2>&1 | head -20
 
 # --- .env kontrolu ---
 MISSING=""

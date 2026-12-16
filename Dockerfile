@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
-# Calisma dizini
-WORKDIR /app
+# Calisma dizini (bot kodu app/ altinda)
+WORKDIR /app/app
 
 # Sistem bagimliliklari (numpy/pandas derlemesi icin)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -9,11 +9,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Python bagimliliklari
-COPY requirements.txt .
+COPY app/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Uygulama dosyalari
-COPY . .
+COPY app/ .
 
 # Veri dizinleri
 RUN mkdir -p /app/data/audit /app/logs

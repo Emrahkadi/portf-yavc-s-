@@ -22,6 +22,7 @@ logs/
 __pycache__/
 *.pyc
 openapi_cache.json
+.openapi_cache.json
 
 # ============================================
 # VERI / STATE DOSYALARI

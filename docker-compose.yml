@@ -17,6 +17,7 @@ services:
       - "5000:5000"
     volumes:
       # .env dosyasini mount et (degisiklikler aninda yansisin)
+      - ./.env:/app/app/.env:ro
       - ./data:/app/data
       - ./logs:/app/logs
     networks:

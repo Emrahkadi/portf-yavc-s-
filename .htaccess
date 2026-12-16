@@ -26,4 +26,8 @@ DirectoryIndex index.php
 </FilesMatch>
 
 # --- Hassas dizinleri engelle (bot kodu web'e acik olmamali) ---
-RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monitoring)/
+RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monitoring|inc)/
+
+# --- Giris sayfasi ve oturum kapatma ---
+RedirectMatch 301 ^/giris$ /login.php
+RedirectMatch 301 ^/cikis$ /logout.php

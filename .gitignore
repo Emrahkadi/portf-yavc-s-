@@ -14,6 +14,9 @@ credentials.json
 .encryption_key
 *.enc
 
+# Giris sistemi kimlik bilgileri (sunucuda start.sh uretir)
+inc/credentials.php
+
 # ============================================
 # LOGLAR
 # ============================================

@@ -27,6 +27,9 @@
 
 declare(strict_types=1);
 
+// --- Kimlik dogrulama ---
+require __DIR__ . '/inc/auth.php';
+
 // --- Yapilandirma ---
 const STATE_FILE = __DIR__ . '/data/bot_state.json';
 const CMD_FILE   = __DIR__ . '/data/bot_cmd.json';
@@ -51,13 +54,16 @@ foreach (BLOCKED_FILES as $needle) {
     }
 }
 const BLOCKED_DIRS = ['/app', '/bot', '/tools', '/deploy', '/docs', '/data',
-                      '/logs', '/venv', '/monitoring', '/__pycache__'];
+                      '/logs', '/venv', '/monitoring', '/__pycache__', '/inc'];
 foreach (BLOCKED_DIRS as $dir) {
     if (strpos($path, $dir) === 0) {
         http_response_code(404);
         exit('Not Found');
     }
 }
+
+// --- Giris kontrolu (API ve sayfa) ---
+auth_require_login();
 
 /**
  * Bot state dosyasini oku (2 sn onbellek ile).

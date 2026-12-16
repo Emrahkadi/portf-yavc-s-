@@ -17,6 +17,15 @@ credentials.json
 # Giris sistemi kimlik bilgileri (sunucuda start.sh uretir)
 inc/credentials.php
 
+# Hostinger Git integration: public_html/.git shallow klon sorunu yaratir
+# (fetch: shallow file has changed since we read it) -> git dizini yoksay
+/.git/
+
+# Gecici tani / bakim scriptleri (sunucuya yuklenip silinir)
+tools/diag_ls.php
+tools/diag_git.php
+tools/remove_git_dir.php
+
 # ============================================
 # LOGLAR
 # ============================================

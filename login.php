@@ -373,11 +373,32 @@ $brand = 'CONQUEROR';
 
     /* Kisa ekranlarda markayi ve alt bilgiyi gizle */
     @media (max-height: 620px) {
-        .brand { margin-bottom: 14px; }
-        .brand-mark { font-size: clamp(24px, 5vw, 34px); }
+        body { padding: clamp(10px, 2.5vh, 20px) 20px; }
+        .brand { margin-bottom: 10px; }
+        .brand-mark { font-size: clamp(22px, 5vw, 30px); }
         .brand-sub { display: none; }
+        .live-badge { display: none; }
         .foot { display: none; }
-        .card { padding: 20px; }
+        .card { padding: 18px; border-radius: 15px; }
+        .field { margin-bottom: 11px; }
+        .field label { margin-bottom: 5px; }
+        input[type="text"], input[type="password"] { padding: 10px 14px 10px 40px; }
+        .btn { margin-top: 2px; padding: 11px 16px; }
+        .meta { margin-top: 13px; padding-top: 11px; }
+        .alert { margin-bottom: 13px; padding: 10px 12px; }
+    }
+
+    /* Cok kisa ekranlar (yatay telefon, 400px ve alti) */
+    @media (max-height: 430px) {
+        body { padding: 8px 16px; }
+        .brand { margin-bottom: 7px; }
+        .brand-mark { font-size: 21px; letter-spacing: 1.5px; }
+        .card { padding: 14px; }
+        .field { margin-bottom: 8px; }
+        .field label { font-size: 10px; margin-bottom: 4px; }
+        input[type="text"], input[type="password"] { padding: 8px 12px 8px 38px; font-size: 13.5px; }
+        .btn { padding: 9px 14px; font-size: 13.5px; }
+        .meta { margin-top: 10px; padding-top: 9px; font-size: 11px; }
     }
 </style>
 </head>

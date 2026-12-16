@@ -32,7 +32,13 @@ DirectoryIndex index.php
 </IfModule>
 
 # --- Gizli dosyalari engelle ---
-<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$|bot_state\.json$|bot_cmd\.json$|\.restart$|composer\.(json|lock)$">
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$|bot_state\.json$|bot_cmd\.json$|\.restart$|composer\.(json|lock)$|diag_.*\.php$">
+    Require all denied
+</FilesMatch>
+
+# --- Geçici tani/bakım scriptleri (sunucuda silinir) ---
+# Web kokundeki tum PHP dosyalari engellenir, sadece beyaz liste ACIK kalir
+<FilesMatch "^(?!index\.php$|login\.php$|logout\.php$).*\.php$">
     Require all denied
 </FilesMatch>
 

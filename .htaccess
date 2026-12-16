@@ -51,6 +51,19 @@ RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monito
     Require all granted
 </FilesMatch>
 
+# --- Statik dosya cache kontrolu ---
+# JS/CSS her deploy'da degisebilir -> tarayici eski surumu cache'lemesin.
+# Medya (mp4/svg) ise cache'lenebilir (boyutlari buyuk).
+<IfModule mod_headers.c>
+    <FilesMatch "\.(js|css)$">
+        Header set Cache-Control "no-cache, must-revalidate"
+        Header set Pragma "no-cache"
+    </FilesMatch>
+    <FilesMatch "\.(mp4|webm|svg|png|jpe?g|webp|ico|woff2?)$">
+        Header set Cache-Control "public, max-age=604800"
+    </FilesMatch>
+</IfModule>
+
 # --- Apache limitleri (baglantı korumasi) ---
 <IfModule mod_limit_req.c>
     # Tek IP: 120 istek / 60 saniye

@@ -91,6 +91,10 @@ class TradingBot:
         self.futures = None
         self.last_equity = 0.0
         self.cycle_errors = 0
+        # Trading sembolu - futures modunda BTC/USDT:USDT olur
+        self.trading_symbol = Config.SYMBOL
+        # Funding bias: -1 (short bias) ... +1 (long bias)
+        self._funding_bias = 0.0
 
         # Futures baglantisi (opsiyonel)
         if Config.FUTURES_ENABLED:
@@ -127,6 +131,16 @@ class TradingBot:
             # Restart sonrasi mutabakat - acik emirleri temizle
             self.exchange.sync_position()
 
+            # Futures modu aktifse emirler futures exchange'e gider
+            if self.futures:
+                log.info("[SETUP] Futures modu: emirler {0} icine gidecek".format(
+                    Config.FUTURES_SYMBOL))
+                self.exchange = self.futures
+                self.analyzer.exchange = self.exchange
+                self.position_mgr.exchange = self.exchange
+                # Futures sembolunu kullan
+                self.trading_symbol = Config.FUTURES_SYMBOL
+
         else:
             raise ValueError("Gecersiz mod: {0}".format(self.mode))
 
@@ -148,7 +162,7 @@ class TradingBot:
                 return self.exchange.current_price
             if hasattr(self.exchange, 'get_current_price'):
                 return self.exchange.get_current_price()
-            ticker = self.exchange.get_ticker(Config.SYMBOL)
+            ticker = self.exchange.get_ticker(self.trading_symbol)
             return ticker['last'] if ticker else 0
         except Exception:
             return 0
@@ -437,7 +451,7 @@ class TradingBot:
     def _cycle(self):
         """Tek döngü"""
         # 1. Fiyat al
-        ticker = self.exchange.get_ticker(Config.SYMBOL)
+        ticker = self.exchange.get_ticker(self.trading_symbol)
         if not ticker:
             return
 
@@ -506,19 +520,19 @@ class TradingBot:
         if Config.ORDERBOOK_ENABLED:
             try:
                 self.last_orderbook = self.orderbook.analyze(
-                    self.exchange, Config.SYMBOL, price)
+                    self.exchange, self.trading_symbol, price)
             except Exception:
                 self.last_orderbook = None
 
         # 4e. WEBSOCKET - hizli fiyat (varsa)
         if Config.WEBSOCKET_ENABLED and self.ws_feed.connected:
-            ws_price = self.ws_feed.get_price(Config.SYMBOL)
+            ws_price = self.ws_feed.get_price(self.trading_symbol)
             if ws_price:
                 price = ws_price
 
         # 4f. INDIKATORLER - ATR/MACD/Bollinger/VWAP
         try:
-            ohlcv = self.exchange.get_ohlcv(Config.SYMBOL, Config.TRADING_TIMEFRAME, 100)
+            ohlcv = self.exchange.get_ohlcv(self.trading_symbol, Config.TRADING_TIMEFRAME, 100)
             self.indicators.calculate(ohlcv, price)
         except Exception as e:
             log.warning("[IND] Indikator hesaplanamadi: {0}".format(e))
@@ -527,7 +541,7 @@ class TradingBot:
         if Config.MTF_ENABLED:
             try:
                 mtf_result = self.mtf.analyze(
-                    self.exchange.get_ohlcv, Config.SYMBOL,
+                    self.exchange.get_ohlcv, self.trading_symbol,
                     self.analyzer.calculate_rsi, self._calc_trend)
                 new_conf, note = self.mtf.boost_confidence(
                     confidence if confidence is not None else 50, mtf_result)
@@ -567,6 +581,12 @@ class TradingBot:
                     return
 
                 futures_status = self.futures.get_status()
+                # Funding bias: pozitif = long'lar odiyor (short bias)
+                fund = futures_status.get('funding') or {}
+                fund_pct = float(fund.get('current_pct') or 0)
+                self._funding_bias = max(-1.0, min(
+                    1.0, fund_pct / max(Config.FUNDING_EXTREME_PCT, 0.0001)))
+                futures_status['funding_bias'] = round(self._funding_bias, 4)
             except Exception as e:
                 log.warning("[FUTURES] Dongu hatasi: {0}".format(e))
 
@@ -638,7 +658,7 @@ class TradingBot:
             futures=futures_status if self.futures else {'enabled': False},
             prometheus=self.prom.get_status(),
             equity=round(self.last_equity, 2),
-            symbol=Config.SYMBOL,
+            symbol=self.trading_symbol,
             grid=self.grid_info,
             grid_lower=self.grid_info.get('lower', 0),
             grid_upper=self.grid_info.get('upper', 0),
@@ -820,9 +840,23 @@ class TradingBot:
             if not self.risk.check_position_size(amount):
                 continue
 
+            # FUNDING BIAS - futures modunda funding'e karsi yonu engelle
+            if self.futures and Config.FUNDING_ENABLED:
+                bias = self._funding_bias
+                # Pozitif funding = long'lar odiyor -> long acmayi engelle
+                # Negatif funding = short'lar odiyor -> short acmayi engelle
+                if bias > 0.3 and level.side == 'buy':
+                    log.info("[FUNDING-BIAS] Seviye {0} ALIS engellendi "
+                            "(funding bias: {1:+.2f})".format(level.index, bias))
+                    continue
+                if bias < -0.3 and level.side == 'sell':
+                    log.info("[FUNDING-BIAS] Seviye {0} SATIS engellendi "
+                            "(funding bias: {1:+.2f})".format(level.index, bias))
+                    continue
+
             # SLIPPAGE / SPREAD - emir gonderilmeden once kontrol
             if Config.SLIPPAGE_ENABLED:
-                ticker = self.exchange.get_ticker(Config.SYMBOL)
+                ticker = self.exchange.get_ticker(self.trading_symbol)
                 ok, reason, sinfo = self.slippage.check_order(
                     ticker, intended_price=price, order_type='limit')
                 if not ok:
@@ -862,7 +896,19 @@ class TradingBot:
     def _execute_grid_open(self, level, price):
         """Grid seviyesinde pozisyon ac"""
         try:
-            amount = self.grid_engine.order_amount / price
+            # Futures modunda kaldiracli pozisyon boyutlandirmasi
+            leverage = 1
+            if self.futures:
+                leverage = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
+                # Margin = order_amount, notional = margin * kaldirac
+                notional = self.grid_engine.order_amount * leverage
+                amount = notional / price
+                log.info("[FUTURES] Seviye {0} {1} @ {2:.2f} | margin {3} x {4}x = {5} notional".format(
+                    level.index,
+                    'ALIS' if level.side == 'buy' else 'SATIS',
+                    price, self.grid_engine.order_amount, leverage, round(notional, 2)))
+            else:
+                amount = self.grid_engine.order_amount / price
 
             # Watch modu - sadece log, emir gonderme
             if self.watch_mode:
@@ -894,7 +940,7 @@ class TradingBot:
             # (gercek borsada limit emir de fiyat seviyeye gelince dolar,
             #  ama market emir slippage olmadan aninda gerceklesir)
             order = self.exchange.create_order(
-                Config.SYMBOL, level.side, amount, price, 'market')
+                self.trading_symbol, level.side, amount, price, 'market')
 
             if order and order['status'] == 'filled':
                 self.grid_engine.open_position(level, order['price'])
@@ -977,11 +1023,11 @@ class TradingBot:
                     success = self.exchange.close_short(amount, price)
                 if not success:
                     order = self.exchange.create_order(
-                        Config.SYMBOL, 'buy', amount, price, 'market')
+                        self.trading_symbol, 'buy', amount, price, 'market')
                     success = order and order['status'] == 'filled'
             else:
                 order = self.exchange.create_order(
-                    Config.SYMBOL, 'sell', amount, price, 'market')
+                    self.trading_symbol, 'sell', amount, price, 'market')
                 success = order and order['status'] == 'filled'
 
             if success:
@@ -1040,7 +1086,7 @@ class TradingBot:
         if not self.risk.check_balance(Config.ORDER_AMOUNT, balance['free']):
             return
 
-        order = self.exchange.create_order(Config.SYMBOL, side, amount, price, 'limit')
+        order = self.exchange.create_order(self.trading_symbol, side, amount, price, 'limit')
 
         if order and order['status'] == 'filled':
             self.position = {
@@ -1122,7 +1168,7 @@ class TradingBot:
                 state.update(position=None, risk=self.risk.get_status())
             return
 
-        order = self.exchange.create_order(Config.SYMBOL, close_side, amount, price, 'limit')
+        order = self.exchange.create_order(self.trading_symbol, close_side, amount, price, 'limit')
 
         if order and order['status'] == 'filled':
             if self.position['side'] == 'buy':

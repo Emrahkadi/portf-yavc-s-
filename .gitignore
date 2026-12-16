@@ -54,6 +54,10 @@ data/ratelimit/
 web/app.js
 web/index.html
 
+# Eski dashboard kopyalari - gercek dosyalar assets/ icinde
+app/dashboard/static/
+app/dashboard/templates/
+
 # ============================================
 # PYTHON
 # ============================================

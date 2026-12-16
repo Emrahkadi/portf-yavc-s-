@@ -308,6 +308,32 @@
         <div class="card">
             <h3>Futures &amp; Funding</h3>
             <div id="futBox" class="muted">Yükleniyor...</div>
+            <div id="futControls" style="margin-top:12px; padding-top:12px; border-top:1px solid rgba(120,150,180,.12);">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="checkbox" id="futEnabled" style="width:16px;height:16px;cursor:pointer;">
+                        <span style="font-size:12px;font-weight:600;">Açık</span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:6px;">
+                        <span style="font-size:11px;color:#8b98a9;">Kaldıraç:</span>
+                        <select id="futLeverage" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:4px 8px;font-size:12px;">
+                            <option value="1">1x</option>
+                            <option value="2">2x</option>
+                            <option value="3">3x</option>
+                            <option value="5">5x</option>
+                        </select>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:6px;">
+                        <span style="font-size:11px;color:#8b98a9;">Margin:</span>
+                        <select id="futMargin" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:4px 8px;font-size:12px;">
+                            <option value="isolated">Isolated</option>
+                            <option value="cross">Cross</option>
+                        </select>
+                    </label>
+                    <button id="futApply" style="background:linear-gradient(135deg,#4dff9e,#29c97e);color:#04120a;border:0;border-radius:6px;padding:6px 14px;font-size:12px;font-weight:700;cursor:pointer;">Uygula</button>
+                </div>
+                <div id="futMsg" style="margin-top:8px;font-size:11px;color:#8b98a9;"></div>
+            </div>
         </div>
         <div class="card">
             <h3>AI Piyasa Analizi</h3>

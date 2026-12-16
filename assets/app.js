@@ -12,6 +12,7 @@ let levelsHidden = {};      // tiklanan seviyelerin gizlenme durumu
 let fetchFailures = 0;
 let refreshTimer = null;
 let visibilityPaused = false;
+let futuresDirty = false;   // futures formunda kullanici degisikligi var mi
 
 // --- CSRF token'ini sayfa acilisinda al ---
 async function initCsrf() {
@@ -137,7 +138,7 @@ function initChart() {
                         // "Grid Seviyeleri" legendine tiklaninca gizle/goster
                         if (item.datasetIndex === 1) {
                             gridVisible = !gridVisible;
-                            updateChart();
+                            updateChart(window.__lastState || {});
                             showToast(gridVisible
                                 ? 'Grid seviyeleri gösteriliyor'
                                 : 'Grid seviyeleri gizlendi');
@@ -207,41 +208,91 @@ function initChart() {
  * Grafikte bir seviyeye tiklandiginda o seviyeyi gizler/gosterir.
  */
 function onChartClick(evt) {
-    const points = priceChart.getElementsAtEventForMode(evt, 'nearest', {
-        intersect: true
-    }, true);
-    if (!points.length) return;
-
-    const p = points[0];
     const grid = window.__conquerorGrid || [];
+    if (!grid.length) return;
 
-    // Grid seviyeleri dataseti (index 1)
-    if (p.datasetIndex === 1) {
-        const key = 'lvl' + p.index;
-        levelsHidden[key] = !levelsHidden[key];
-        updateChart();
-        const lvl = grid[p.index];
-        const name = lvl ? ('L' + (lvl.index !== undefined ? lvl.index + 1 : p.index + 1)) : 'seviye';
-        showToast(levelsHidden[key]
-            ? name + ' seviyesi gizlendi'
-            : name + ' seviyesi gösteriliyor');
-        return;
+    const canvas = priceChart.canvas;
+    const rect = canvas.getBoundingClientRect();
+    const clickY = (evt.touches && evt.touches[0])
+        ? evt.touches[0].clientY - rect.top
+        : evt.clientY - rect.top;
+
+    const area = priceChart.chartArea;
+    if (area && (clickY < area.top - 6 || clickY > area.bottom + 6)) return;
+
+    // Once alis/satis noktalarini kontrol et (son etikette dururlar)
+    const lastLabel = priceChart.data.labels.length
+        ? priceChart.data.labels[priceChart.data.labels.length - 1] : null;
+    if (lastLabel !== null) {
+        const px = priceChart.scales.x.getPixelForValue(lastLabel);
+        const clickX = (evt.touches && evt.touches[0])
+            ? evt.touches[0].clientX - rect.left
+            : evt.clientX - rect.left;
+        if (Math.abs(clickX - px) <= 12) {
+            for (const dsIndex of [2, 3]) {
+                const ds = priceChart.data.datasets[dsIndex];
+                for (let i = 0; i < ds.data.length; i++) {
+                    const pt = ds.data[i];
+                    if (!pt || pt.y === null || pt.y === undefined) continue;
+                    const py = priceChart.scales.y.getPixelForValue(pt.y);
+                    if (Math.abs(py - clickY) <= 8) {
+                        const key = 'pt' + i + '_' + dsIndex;
+                        levelsHidden[key] = !levelsHidden[key];
+                        updateChart(window.__lastState || {});
+                        showToast(levelsHidden[key] ? 'Nokta gizlendi' : 'Nokta gösteriliyor');
+                        return;
+                    }
+                }
+            }
+        }
     }
 
-    // Alış/satış noktalari
-    if (p.datasetIndex === 2 || p.datasetIndex === 3) {
-        const key = 'pt' + p.index + '_' + p.datasetIndex;
-        levelsHidden[key] = !levelsHidden[key];
-        updateChart();
-        showToast(levelsHidden[key] ? 'Nokta gizlendi' : 'Nokta gösteriliyor');
+    // Tiklanan y degerini fiyat degerine cevir, en yakin grid seviyesini bul.
+    // (Chart.js 'nearest' modu varsayilan hitRadius=1px oldugu icin
+    //  nokta merkezine cok yakin tiklamak gerekiyordu; bu yontem
+    //  cizginin uzerinde herhangi bir noktada calisir.)
+    const value = priceChart.scales.y.getValueForPixel(clickY);
+
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 0; i < grid.length; i++) {
+        const g = grid[i];
+        if (!g || g.price === null || g.price === undefined) continue;
+        const diff = Math.abs(g.price - value);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i;
+        }
     }
+    if (bestIdx < 0) return;
+
+    // Tolerance: y ekseni araliginin %1.5'inden fazla uzaklikta tiklama
+    // herhangi bir seviyeyi gizlemesin.
+    const yScale = priceChart.scales.y;
+    const tolerance = Math.max((yScale.max - yScale.min) * 0.015, 1);
+    if (bestDiff > tolerance) return;
+
+    const key = 'lvl' + bestIdx;
+    levelsHidden[key] = !levelsHidden[key];
+    updateChart(window.__lastState || {});
+    const info = grid[bestIdx];
+    const name = info
+        ? ('L' + (info.index !== undefined ? info.index + 1 : bestIdx + 1))
+        : 'seviye';
+    showToast(levelsHidden[key]
+        ? name + ' seviyesi gizlendi'
+        : name + ' seviyesi gösteriliyor');
 }
 
 /**
  * Grafik verisini gunceller.
+ * state verilmezse son bilinen durum kullanilir (buton/tiklama handler'lari).
  */
 function updateChart(state) {
     if (!priceChart) return;
+    if (!state || !Array.isArray(state.price_history)) {
+        state = window.__lastState || state || {};
+    }
 
     const history = (state && state.price_history) || [];
     if (history.length) {
@@ -714,24 +765,31 @@ async function update() {
             const fu = d.futures || {};
             if (!fu.enabled) {
                 fBox.innerHTML = '<div class="muted" style="font-size:12px">' +
-                    'Futures modu kapali. .env dosyasinda FUTURES_ENABLED=true yapip ' +
-                    'LEVERAGE ayarlayabilirsin.</div>';
+                    'Futures modu kapali. Aşağıdan açabilir, kaldıraç ve margin ' +
+                    'modunu ayarlayabilirsiniz.</div>';
             } else {
                 const liq = fu.liquidation || {};
                 const fund = fu.funding || {};
                 const oi = fu.open_interest || {};
+                const bal = fu.balance || {};
                 const liqCls = liq.is_dangerous ? 'loss' : 'profit';
+                const bias = fu.funding_bias || 0;
+                const biasTxt = bias > 0.15 ? 'Long bias'
+                    : (bias < -0.15 ? 'Short bias' : 'Notr');
+                const biasCls = bias > 0.15 ? 'loss' : (bias < -0.15 ? 'profit' : '');
                 fBox.innerHTML =
-                    '<div class="learn-row"><span>Sembol</span><span>' + (fu.symbol || '-') + '</span></div>' +
                     '<div class="learn-row"><span>Kaldıraç</span><span>' + fmt(fu.leverage, 0) +
-                    'x / ' + fmt(fu.max_leverage, 0) + 'x</span></div>' +
+                    'x</span></div>' +
                     '<div class="learn-row"><span>Margin</span><span>' + (fu.margin_mode || '-') + '</span></div>' +
-                    '<div class="learn-row"><span>Equity</span><span>$' + fmt(fu.equity, 2) + '</span></div>' +
-                    '<div class="learn-row"><span>Açık Pozisyon</span><span>' + (fu.open_positions || 0) + '</span></div>' +
+                    '<div class="learn-row"><span>Equity</span><span>$' + fmt(bal.equity, 2) + '</span></div>' +
+                    '<div class="learn-row"><span>Açık Pozisyon</span><span>' +
+                    ((fu.positions && fu.positions.length) ? fu.positions.length : 0) + '</span></div>' +
                     '<div class="learn-row" style="margin-top:6px"><span>Funding Rate</span><span class="' +
                     (fund.current_pct > 0 ? 'loss' : (fund.current_pct < 0 ? 'profit' : '')) + '">' +
                     fmt(fund.current_pct, 4) + '%</span></div>' +
                     '<div class="learn-row"><span>Funding Yön</span><span>' + (fund.direction || '-') + '</span></div>' +
+                    '<div class="learn-row"><span>Sinyal Bias</span><span class="' + biasCls + '">' +
+                    biasTxt + ' (' + fmt(bias, 2) + ')</span></div>' +
                     '<div class="learn-row"><span>Open Interest</span><span>' + fmt(oi.open_interest, 2) +
                     ' (' + (oi.trend || '-') + ')</span></div>' +
                     '<div class="learn-row"><span>Liq. Mesafe</span><span class="' + liqCls + '">' +
@@ -743,8 +801,15 @@ async function update() {
                 if (oi.interpretation) {
                     fBox.innerHTML += '<div style="font-size:11px;color:#8b949e">' + oi.interpretation + '</div>';
                 }
+                if (liq.is_dangerous) {
+                    fBox.innerHTML += '<div style="margin-top:6px;font-size:11px;color:#f85149">' +
+                        '⚠ Liquidation fiyatına yakın! Pozisyon kapatılabilir.</div>';
+                }
             }
         }
+
+        // Futures kontrollerini senkronla (kullanici degistirmedigi surece)
+        syncFuturesControls(fu);
 
         // LLM piyasa analizi
         const lBox = document.getElementById('llmBox');
@@ -920,6 +985,83 @@ function handleVisibility() {
 }
 
 /**
+ * Futures kontrollerini state ile senkronlar.
+ * Kullanici degistirmedigi surece (dirty=false) formu guncellemez.
+ */
+function syncFuturesControls(fu) {
+    if (!fu) return;
+    if (futuresDirty) return;
+
+    const chk = document.getElementById('futEnabled');
+    const lev = document.getElementById('futLeverage');
+    const mar = document.getElementById('futMargin');
+    if (!chk) return;
+
+    chk.checked = !!fu.enabled;
+    if (lev) lev.value = String(fu.leverage || 1);
+    if (mar) mar.value = fu.margin_mode || 'isolated';
+}
+
+/**
+ * Futures ayarlarini kaydeder (.env guncellenir, bot yeniden baslatilir).
+ */
+async function applyFuturesConfig(btn) {
+    const chk = document.getElementById('futEnabled');
+    const lev = document.getElementById('futLeverage');
+    const mar = document.getElementById('futMargin');
+    const msg = document.getElementById('futMsg');
+    if (!chk) return;
+
+    const enabled = chk.checked;
+    const leverage = parseInt(lev ? lev.value : '1', 10) || 1;
+    const margin = mar ? mar.value : 'isolated';
+
+    if (leverage < 1 || leverage > 5) {
+        showToast('Kaldıraç 1-5 aralığında olmalı', 'error');
+        return;
+    }
+
+    if (enabled && !confirm(
+        'Futures modu ACILACAK\n\n' +
+        '• Kaldıraç: ' + leverage + 'x\n' +
+        '• Margin: ' + margin + '\n' +
+        '• Bot yeniden başlatılacak\n\n' +
+        'Kaldıraçlı işlemler yüksek risklidir.\n' +
+        'Devam edilsin mi?')) {
+        chk.checked = !enabled;
+        return;
+    }
+
+    if (btn) setButtonState(btn, true);
+    if (msg) msg.textContent = 'Kaydediliyor...';
+
+    try {
+        const data = await postCSRF('/api/futures/config', {
+            enabled: enabled,
+            leverage: leverage,
+            margin_mode: margin
+        });
+
+        futuresDirty = false;
+        if (msg) {
+            msg.textContent = data.message || 'Ayarlar guncellendi.';
+            msg.style.color = '#4dff9e';
+        }
+        showToast('Futures ayarlari guncellendi - bot yeniden baslatilacak', 'success');
+        setTimeout(update, 500);
+    } catch (e) {
+        if (msg) {
+            msg.textContent = 'Hata: ' + e.message;
+            msg.style.color = '#f85149';
+        }
+        showToast('Hata: ' + e.message, 'error');
+        console.error(e);
+    } finally {
+        if (btn) setTimeout(function () { setButtonState(btn, false); }, 500);
+    }
+}
+
+/**
  * Sayfa acilisinda baslat.
  */
 document.addEventListener('DOMContentLoaded', function () {
@@ -941,4 +1083,21 @@ document.addEventListener('DOMContentLoaded', function () {
     scheduleUpdate();
 
     document.addEventListener('visibilitychange', handleVisibility);
+
+    // --- Futures kontrolleri ---
+    const futChk = document.getElementById('futEnabled');
+    const futLev = document.getElementById('futLeverage');
+    const futMar = document.getElementById('futMargin');
+    const futApply = document.getElementById('futApply');
+
+    [futChk, futLev, futMar].forEach(function (el) {
+        if (!el) return;
+        el.addEventListener('change', function () { futuresDirty = true; });
+    });
+
+    if (futApply) {
+        futApply.addEventListener('click', function () {
+            applyFuturesConfig(futApply);
+        });
+    }
 });

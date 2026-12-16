@@ -324,6 +324,96 @@ if ($path === '/api/restart') {
     json_out(['status' => 'restart', 'ok' => true]);
 }
 
+// --- /api/futures/state (GET) - futures canli durum ---
+if ($path === '/api/futures/state') {
+    $state = read_state();
+    $futures = isset($state['futures']) ? $state['futures'] : [];
+    json_out([
+        'enabled' => !empty($futures['enabled']),
+        'leverage' => isset($futures['leverage']) ? (int)$futures['leverage'] : 1,
+        'margin_mode' => isset($futures['margin_mode']) ? $futures['margin_mode'] : 'cross',
+        'funding' => isset($futures['funding']) ? $futures['funding'] : null,
+        'open_interest' => isset($futures['open_interest']) ? $futures['open_interest'] : null,
+        'positions' => isset($futures['positions']) ? $futures['positions'] : [],
+        'liquidation' => isset($futures['liquidation']) ? $futures['liquidation'] : null,
+        'balance' => isset($futures['balance']) ? $futures['balance'] : null,
+        'funding_bias' => isset($futures['funding_bias']) ? (float)$futures['funding_bias'] : 0,
+        'updated_at' => isset($futures['updated_at']) ? $futures['updated_at'] : null
+    ]);
+}
+
+// --- /api/futures/config (POST) - futures ayarlarini degistir ---
+if ($path === '/api/futures/config') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $body = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($body)) {
+        json_out(['error' => 'JSON body gerekli'], 400);
+    }
+
+    $enabled = isset($body['enabled']) ? (bool)$body['enabled'] : null;
+    $leverage = isset($body['leverage']) ? (int)$body['leverage'] : null;
+    $margin_mode = isset($body['margin_mode']) ? (string)$body['margin_mode'] : null;
+
+    // Dogrulama
+    if ($leverage !== null && ($leverage < 1 || $leverage > 5)) {
+        json_out(['error' => 'kaldirac 1-5 araliginda olmali'], 400);
+    }
+    if ($margin_mode !== null && !in_array($margin_mode, ['cross', 'isolated'], true)) {
+        json_out(['error' => 'margin_mode cross veya isolated olmali'], 400);
+    }
+
+    // .env dosyasini guncelle
+    $env_file = __DIR__ . '/.env';
+    if (!is_file($env_file)) {
+        json_out(['error' => '.env bulunamadi'], 500);
+    }
+    $env_content = file_get_contents($env_file);
+
+    if ($enabled !== null) {
+        $env_content = preg_replace(
+            '/^FUTURES_ENABLED=.*$/m',
+            'FUTURES_ENABLED=' . ($enabled ? 'true' : 'false'),
+            $env_content
+        );
+    }
+    if ($leverage !== null) {
+        $env_content = preg_replace(
+            '/^LEVERAGE=.*$/m',
+            'LEVERAGE=' . $leverage,
+            $env_content
+        );
+    }
+    if ($margin_mode !== null) {
+        $env_content = preg_replace(
+            '/^MARGIN_MODE=.*$/m',
+            'MARGIN_MODE=' . $margin_mode,
+            $env_content
+        );
+    }
+
+    if (@file_put_contents($env_file, $env_content, LOCK_EX) === false) {
+        json_out(['error' => '.env yazilamadi'], 500);
+    }
+
+    // Bot komut dosyasina restart sinyali yaz (yeni ayarlar aktif olsun)
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    @file_put_contents($dir . '/.restart', (string) time(), LOCK_EX);
+
+    json_out([
+        'ok' => true,
+        'enabled' => $enabled,
+        'leverage' => $leverage,
+        'margin_mode' => $margin_mode,
+        'restart_required' => true,
+        'message' => 'Ayarlar guncellendi. Bot yeniden baslatilacak.'
+    ]);
+}
+
 // ============================================================
 // Static dosyalar
 // ============================================================

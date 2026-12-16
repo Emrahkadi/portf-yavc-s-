@@ -11,7 +11,8 @@
 set -e
 
 PUBLIC_DIR="$(cd "$(dirname "$0")" && pwd)"
-ACCOUNT_HOME="$(dirname "$(dirname "$PUBLIC_DIR")")"   # /home/u795517233
+# .../domains/<domain>/public_html -> ... (3 seviye yukarı = /home/u795517233)
+ACCOUNT_HOME="$(dirname "$(dirname "$(dirname "$PUBLIC_DIR")")")"
 APP_DIR="$ACCOUNT_HOME/btcbot"
 LOG_DIR="$APP_DIR/logs"
 DATA_DIR="$APP_DIR/data"
@@ -94,7 +95,12 @@ echo "[4/7] Virtual environment..."
 VENV_DIR="$APP_DIR/venv"
 if [ ! -x "$VENV_DIR/bin/python" ]; then
     rm -rf "$VENV_DIR" 2>/dev/null || true
+    # ensurepip yoksa --without-pip ile dene
     $PYTHON_BIN -m venv --copies "$VENV_DIR" 2>&1 | tail -2 || true
+    if [ ! -x "$VENV_DIR/bin/python" ]; then
+        rm -rf "$VENV_DIR" 2>/dev/null || true
+        $PYTHON_BIN -m venv --without-pip --copies "$VENV_DIR" 2>&1 | tail -2 || true
+    fi
 fi
 
 PIP_USER=""
@@ -102,6 +108,11 @@ if [ -x "$VENV_DIR/bin/python" ] && [ -f "$VENV_DIR/bin/pip" ]; then
     PIP="$VENV_DIR/bin/pip"
     PY="$VENV_DIR/bin/python"
     echo "  venv: $VENV_DIR"
+elif [ -x "$VENV_DIR/bin/python" ]; then
+    # venv var ama pip yok -> sistem pip ile venv'e kur
+    PIP="$PYTHON_BIN -m pip"
+    PY="$VENV_DIR/bin/python"
+    echo "  venv (pip sistemden): $VENV_DIR"
 else
     rm -rf "$VENV_DIR" 2>/dev/null || true
     PIP="$PYTHON_BIN -m pip"
@@ -112,17 +123,16 @@ fi
 
 # --- Bagimliliklar ---
 echo "[5/7] Bagimliliklar..."
-$PIP install $PIP_USER --upgrade pip --quiet 2>&1 | tail -2 || true
-if ! $PIP install $PIP_USER -r "$APP_DIR/requirements.txt" --quiet 2>&1 | tail -5; then
-    echo "  Ana kurulum basarisiz, tek tek deneniyor..."
-    for pkg in ccxt python-dotenv colorama flask numpy pandas requests; do
-        $PIP install $PIP_USER "$pkg" --quiet 2>&1 | tail -1
-    done
-fi
+echo "  pip: $PIP (user='$PIP_USER')"
+$PIP install $PIP_USER --upgrade pip 2>&1 | tail -3 || true
+echo "  requirements.txt kuruluyor..."
+$PIP install $PIP_USER -r "$APP_DIR/requirements.txt" 2>&1 | tail -15 || true
 
 # Kurulum dogrulamasi
 echo "  dogrulama:"
-$PY -c "import ccxt, flask, numpy, pandas, dotenv, requests; print('    OK ccxt', ccxt.__version__, '| flask', flask.__version__, '| numpy', numpy.__version__, '| pandas', pandas.__version__)" 2>&1 | tail -3
+$PY -c "import ccxt, flask, numpy, pandas, dotenv, requests; print('    OK ccxt', ccxt.__version__, '| flask', flask.__version__, '| numpy', numpy.__version__, '| pandas', pandas.__version__)" 2>&1 | tail -6
+echo "  pip freeze (ilk 20):"
+$PIP freeze 2>&1 | head -20
 
 # --- .env kontrolu ---
 MISSING=""

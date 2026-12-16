@@ -8,20 +8,6 @@ DirectoryIndex index.php
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
-
-    # Python proxy varsa onu kullan (daha guvenilir)
-    RewriteCond %{HTTP_HOST} ^emrahkadi\.com$ [NC]
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule ^ http://127.0.0.1:8080%{REQUEST_URI} [P,L,NE]
-
-    # www subdomain
-    RewriteCond %{HTTP_HOST} ^www\.emrahkadi\.com$ [NC]
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule ^ http://127.0.0.1:8080%{REQUEST_URI} [P,L,NE]
-
-    # Diger durumlar: PHP proxy
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^ index.php [L]

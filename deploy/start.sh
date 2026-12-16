@@ -97,6 +97,18 @@ except Exception:
     sleep 5
 fi
 
+# Eski proxy sureclerini de temizle (port 8080+)
+for pid_dir in /proc/[0-9]*; do
+    PID="${pid_dir#/proc/}"
+    CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+    case "$CMD" in
+        *proxy.py*)
+            kill -9 "$PID" 2>/dev/null || true
+            ;;
+    esac
+done
+sleep 2
+
 log "Bot calismiyor - kurulum basliyor"
 
 # --- 1) Repo yoksa klonla ---

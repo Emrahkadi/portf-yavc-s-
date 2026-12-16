@@ -15,9 +15,10 @@ ACCOUNT_HOME="$(dirname "$(dirname "$PUBLIC_DIR")")"   # /home/u795517233
 APP_DIR="$ACCOUNT_HOME/btcbot"
 LOG_DIR="$APP_DIR/logs"
 DATA_DIR="$APP_DIR/data"
-SETUP_LOG="/tmp/bot_setup.log"
+PUBLIC_LOGS="$PUBLIC_DIR/logs"
+SETUP_LOG="$PUBLIC_LOGS/setup_run.log"
 
-mkdir -p "$APP_DIR" "$LOG_DIR" "$DATA_DIR" "$DATA_DIR/audit"
+mkdir -p "$APP_DIR" "$LOG_DIR" "$DATA_DIR" "$DATA_DIR/audit" "$PUBLIC_LOGS" 2>/dev/null || true
 
 # Tum cikti log'a (Hostinger cron'da redirection yasak)
 exec > "$SETUP_LOG" 2>&1
@@ -72,7 +73,7 @@ for item in "$PUBLIC_DIR"/* "$PUBLIC_DIR"/.[!.]*; do
     esac
     rm -rf "$item" 2>/dev/null || true
 done
-mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
+mkdir -p "$PUBLIC_LOGS" 2>/dev/null || true
 echo "  public_html: $(ls -A "$PUBLIC_DIR" 2>/dev/null | tr '\n' ' ')"
 
 # --- .env app dizinine tasin ---
@@ -96,6 +97,7 @@ if [ ! -x "$VENV_DIR/bin/python" ]; then
     $PYTHON_BIN -m venv --copies "$VENV_DIR" 2>&1 | tail -2 || true
 fi
 
+PIP_USER=""
 if [ -x "$VENV_DIR/bin/python" ] && [ -f "$VENV_DIR/bin/pip" ]; then
     PIP="$VENV_DIR/bin/pip"
     PY="$VENV_DIR/bin/python"
@@ -104,18 +106,23 @@ else
     rm -rf "$VENV_DIR" 2>/dev/null || true
     PIP="$PYTHON_BIN -m pip"
     PY="$PYTHON_BIN"
-    echo "  sistem python kullanilacak"
+    PIP_USER="--user"
+    echo "  sistem python kullanilacak (--user)"
 fi
 
 # --- Bagimliliklar ---
 echo "[5/7] Bagimliliklar..."
-$PIP install --user --upgrade pip --quiet 2>&1 | tail -2 || true
-$PIP install --user -r "$APP_DIR/requirements.txt" --quiet 2>&1 | tail -5 || {
+$PIP install $PIP_USER --upgrade pip --quiet 2>&1 | tail -2 || true
+if ! $PIP install $PIP_USER -r "$APP_DIR/requirements.txt" --quiet 2>&1 | tail -5; then
     echo "  Ana kurulum basarisiz, tek tek deneniyor..."
     for pkg in ccxt python-dotenv colorama flask numpy pandas requests; do
-        $PIP install --user "$pkg" --quiet 2>&1 | tail -1
+        $PIP install $PIP_USER "$pkg" --quiet 2>&1 | tail -1
     done
-}
+fi
+
+# Kurulum dogrulamasi
+echo "  dogrulama:"
+$PY -c "import ccxt, flask, numpy, pandas, dotenv, requests; print('    OK ccxt', ccxt.__version__, '| flask', flask.__version__, '| numpy', numpy.__version__, '| pandas', pandas.__version__)" 2>&1 | tail -3
 
 # --- .env kontrolu ---
 MISSING=""
@@ -192,6 +199,7 @@ if curl -s --max-time 10 http://127.0.0.1:5000/api/health > /dev/null 2>&1; then
 else
     echo "  Bot yanit vermiyor. Son loglar:"
     tail -40 "$LOG_DIR/live_output.txt" 2>/dev/null || echo "  (log yok)"
+    cp "$LOG_DIR/live_output.txt" "$PUBLIC_LOGS/live_output.txt" 2>/dev/null || true
     exit 1
 fi
 
@@ -200,7 +208,5 @@ echo "Kurulum tamamlandi  $(date '+%Y-%m-%d %H:%M:%S')"
 echo "=============================================="
 
 # Loglari public_html'e kopyala (API ile okunabilir olsun)
-mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
-cp "$SETUP_LOG" "$PUBLIC_DIR/logs/setup_run.log" 2>/dev/null || true
-cp "$LOG_DIR/live_output.txt" "$PUBLIC_DIR/logs/live_output.txt" 2>/dev/null || true
-cp "$LOG_DIR/watchdog.log" "$PUBLIC_DIR/logs/watchdog.log" 2>/dev/null || true
+cp "$LOG_DIR/live_output.txt" "$PUBLIC_LOGS/live_output.txt" 2>/dev/null || true
+cp "$LOG_DIR/watchdog.log" "$PUBLIC_LOGS/watchdog.log" 2>/dev/null || true

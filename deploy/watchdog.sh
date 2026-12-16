@@ -3,7 +3,7 @@
 # Bot Watchdog - bot calismiyorsa yeniden baslatir
 # Cron ile her 5 dakikada bir calisir
 # ============================================
-APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_DIR="${BOT_APP_DIR:-/home/u795517233/btcbot}"
 LOG_DIR="$APP_DIR/logs"
 PID_FILE="$APP_DIR/.bot.pid"
 WATCH_LOG="$LOG_DIR/watchdog.log"
@@ -14,9 +14,10 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$WATCH_LOG"
 }
 
-# Bot zaten calisiyor mu?
-if pgrep -f "run_bot.py" > /dev/null 2>&1; then
-    log("Bot calisiyor - bir sey yapmaya gerek yok")
+# Bot zaten calisiyor mu? (pgrep yoksa ps ile)
+RUNNING=$(ps -eo args 2>/dev/null | grep -c "[r]un_bot.py")
+if [ "$RUNNING" -gt 0 ]; then
+    log("Bot calisiyor ($RUNNING instance) - bir sey yapmaya gerek yok")
     exit 0
 fi
 
@@ -61,7 +62,7 @@ log("Yeni PID: $NEW_PID")
 
 sleep 10
 
-if pgrep -f "run_bot.py" > /dev/null 2>&1; then
+if [ "$(ps -eo args 2>/dev/null | grep -c "[r]un_bot.py")" -gt 0 ]; then
     log("Bot basarili ile yeniden baslatildi")
 else
     log("HATA: Bot baslatilamadi!")

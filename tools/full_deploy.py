@@ -38,7 +38,7 @@ def log(msg):
 
 # ----------------------------------------------------------------------
 def build_zip():
-    """Repo'yu indir, setup.sh'i kok dizine koy, ZIP'le"""
+    """Repo'yu indir, public_html dosyalarini + setup.sh'i yerlestir, ZIP'le"""
     log('[1/5] Repo indiriliyor...')
     r = requests.get(REPO_ZIP, timeout=180)
     r.raise_for_status()
@@ -53,14 +53,17 @@ def build_zip():
             if not name:
                 continue
             root = name.split('/')[0]
-            if root in ('__pycache__', '.git', 'logs', 'data', 'monitoring/prometheus/data'):
+            if root in ('__pycache__', '.git', 'logs', 'data',
+                        'monitoring/prometheus/data', 'public_html'):
                 continue
             out.writestr(name, src.read(item))
 
-        # setup.sh'i kok dizine de koy (kolay erisim)
-        setup = src.read([n for n in src.namelist()
-                          if n.endswith('deploy/setup.sh')][0])
-        out.writestr('setup.sh', setup)
+        # public_html dosyalari (index.php + .htaccess) ayri yukleniyor,
+        # ZIP'te olsa da public_html icinde tutalim
+        for name in src.namelist():
+            if name.endswith('public_html/index.php') or \
+               name.endswith('public_html/.htaccess'):
+                out.writestr(name.split('public_html/', 1)[1], src.read(name))
 
     src.close()
     data = buf.getvalue()
@@ -159,7 +162,7 @@ def setup_cron():
             USERNAME, j.get('uid')))
         log('      Eski cron silindi: {0}'.format(j.get('uid')))
 
-    # 1) INSTALL - tek seferlik kurulum
+    # 1) INSTALL - tek seferlik kurulum (kodu /btcbot'a tasir)
     install_cmd = 'bash {0}/install.sh'.format(PUBLIC_DIR)
     r = api('POST', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME),
             json={'time': '*/2 * * * *', 'command': install_cmd})
@@ -242,13 +245,15 @@ def main():
     if not upload_env():
         return 1
 
-    # install.sh ve watchdog.sh'i kok dizine ayri yukle
+    # install.sh ve watchdog.sh'i public_html'e ayri yukle
     # (tavuk-yumurta sorunu: scriptler ZIP'in icinde ama ZIP'i acan da o)
     log('[4/6] Scriptler yukleniyor...')
     scripts = [
         ('deploy/install.sh', 'install.sh'),
         ('deploy/watchdog.sh', 'watchdog.sh'),
         ('deploy/update.sh', 'update.sh'),
+        ('public_html/index.php', 'index.php'),
+        ('public_html/.htaccess', '.htaccess'),
     ]
     for src, dst in scripts:
         try:

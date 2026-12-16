@@ -39,6 +39,27 @@ if [ -z "$PYTHON_BIN" ]; then
     exit 1
 fi
 
+# --- Arsiv ac (site.zip GitHub'dan yuklenen kod) ---
+if [ -f "$APP_DIR/site.zip" ]; then
+    echo ""
+    echo "[1b/6] site.zip aciliyor..."
+    $PYTHON_BIN -c "
+import zipfile, os, sys
+target = '$APP_DIR'
+try:
+    with zipfile.ZipFile(os.path.join(target, 'site.zip')) as z:
+        z.extractall(target)
+    print('  acildi')
+except Exception as e:
+    print('  HATA:', e)
+    sys.exit(1)
+"
+    chmod +x "$APP_DIR"/deploy/*.sh 2>/dev/null || true
+    chmod +x "$APP_DIR"/setup.sh 2>/dev/null || true
+else
+    echo "  site.zip yok - kod zaten yerinde"
+fi
+
 # --- Virtual environment ---
 echo ""
 echo "[2/6] Virtual environment..."

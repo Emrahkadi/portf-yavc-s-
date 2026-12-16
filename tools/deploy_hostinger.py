@@ -127,33 +127,94 @@ def upload_files(zip_bytes):
     # Yanıt yapısını esnek çöz
     upload_url = None
     auth = None
+    rest_key = None
     if isinstance(d, dict):
-        if 'data' in d:
+        if 'data' in d and isinstance(d['data'], dict):
             d = d['data']
         upload_url = (d.get('url') or d.get('upload_url')
                       or d.get('uploadUrl'))
         auth = (d.get('authorization') or d.get('Authorization')
-                or d.get('auth'))
-        if not upload_url and d.get('data'):
-            upload_url = d['data'].get('url')
+                or d.get('auth') or d.get('auth_key')
+                or d.get('authKey') or d.get('token'))
+        rest_key = d.get('rest_auth_key')
     elif isinstance(d, list) and d:
         upload_url = d[0].get('url')
+        auth = d[0].get('auth_key')
+        rest_key = d[0].get('rest_auth_key')
 
     if not upload_url:
         raise RuntimeError('Upload URL bulunamadi: {0}'.format(json.dumps(d)[:300]))
 
-    # Multipart upload
-    files = {'file': ('site.zip', zip_bytes, 'application/zip')}
-    hdrs = {}
-    if auth:
-        hdrs['Authorization'] = auth
+    # TUS 1.0.0 protocol
+    # Header'lar: X-Auth (JWT) + X-Auth-Rest (rest key)
+    # Adres: {url}/{relative_path}?override=true
+    tgt = '{0}/{1}?override=true'.format(upload_url.rstrip('/'), 'site.zip')
 
+    hdrs = {
+        'X-Auth': auth.strip() if auth else '',
+        'X-Auth-Rest': rest_key.strip() if rest_key else '',
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': str(len(zip_bytes)),
+        'Upload-Offset': '0',
+    }
+
+    log('Upload URL: {0}'.format(tgt))
     log('Dosyalar yukleniyor ({0} byte)...'.format(len(zip_bytes)))
-    up = requests.post(upload_url, files=files, headers=hdrs, timeout=300)
-    log('Upload: HTTP {0}'.format(up.status_code))
-    if up.status_code >= 400:
+
+    # 1) Upload olustur
+    try:
+        up = requests.post(tgt, headers=hdrs, timeout=300)
+    except Exception as e:
+        log('Upload istegi hatasi: {0}'.format(e), 'ERROR')
+        return False
+
+    log('TUS create: HTTP {0}'.format(up.status_code))
+
+    if up.status_code not in (200, 201, 204):
         log(up.text[:300], 'ERROR')
         return False
+
+    location = up.headers.get('Location') or tgt
+    # Location bazen relative gelir ("/rest/...") -> mutlak URL yap
+    if location.startswith('/'):
+        from urllib.parse import urlparse
+        base = '{0}://{1}'.format(urlparse(tgt).scheme, urlparse(tgt).netloc)
+        location = base + location
+    log('Upload location: {0}'.format(location[:120]))
+    offset = int(up.headers.get('Upload-Offset', 0))
+
+    # 2) Parcalari gonder (PATCH)
+    CHUNK = 1024 * 512
+    pos = 0
+    while pos < len(zip_bytes):
+        chunk = zip_bytes[pos:pos + CHUNK]
+        ph = {
+            'X-Auth': hdrs['X-Auth'],
+            'X-Auth-Rest': hdrs['X-Auth-Rest'],
+            'Tus-Resumable': '1.0.0',
+            'Upload-Offset': str(pos),
+            'Content-Type': 'application/offset+octet-stream',
+        }
+        try:
+            r = requests.patch(location, headers=ph, data=chunk, timeout=300)
+        except Exception as e:
+            log('Chunk hatasi @{0}: {1}'.format(pos, e), 'ERROR')
+            return False
+
+        if r.status_code not in (200, 204):
+            log('Chunk @{0} HTTP {1}: {2}'.format(
+                pos, r.status_code, r.text[:150]), 'ERROR')
+            return False
+
+        pos += len(chunk)
+        new_off = r.headers.get('Upload-Offset')
+        if new_off:
+            pos = int(new_off)
+        if pos % (CHUNK * 5) == 0 or pos >= len(zip_bytes):
+            log('  {0}/{1} byte ({2}%)'.format(
+                pos, len(zip_bytes), int(pos * 100 / len(zip_bytes))))
+
+    log('Upload TAMAMLANDI: {0} byte'.format(pos))
     return True
 
 
@@ -177,7 +238,9 @@ def list_cron_jobs():
     if r.status_code != 200:
         return []
     d = r.json()
-    return d.get('data', d if isinstance(d, list) else [])
+    if isinstance(d, list):
+        return d
+    return d.get('data', []) or []
 
 
 # ----------------------------------------------------------------------
@@ -209,10 +272,12 @@ def create_subdomain(sub):
 def list_subdomains():
     path = '/hosting/v1/accounts/{0}/websites/{1}/subdomains'.format(USERNAME, DOMAIN)
     r = api('GET', path)
-    if r.status_code == 200:
-        d = r.json()
-        return d.get('data', d if isinstance(d, list) else [])
-    return []
+    if r.status_code != 200:
+        return []
+    d = r.json()
+    if isinstance(d, list):
+        return d
+    return d.get('data', []) or []
 
 
 def deploy_static_archive(archive_path):

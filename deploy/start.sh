@@ -83,31 +83,47 @@ except Exception:
         kill -9 "$pid" 2>/dev/null || true
     done
     sleep 5
-
-    # Portu tutan tum surecleri de oldur (Flask thread'i ayri olabilir)
-    for pid_dir in /proc/[0-9]*; do
-        PID="${pid_dir#/proc/}"
-        CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
-        case "$CMD" in
-            *run_bot.py*|*dashboard.server*)
-                kill -9 "$PID" 2>/dev/null || true
-                ;;
-        esac
-    done
-    sleep 5
 fi
 
-# Eski proxy sureclerini de temizle (port 8080+)
+# Tum python sureclerini oldur (run_bot.py + dashboard.server + proxy.py)
+# Flask thread'i ayri PID'de olabilir
 for pid_dir in /proc/[0-9]*; do
     PID="${pid_dir#/proc/}"
     CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
     case "$CMD" in
-        *proxy.py*)
+        *run_bot.py*|*dashboard.server*|*proxy.py*)
             kill -9 "$PID" 2>/dev/null || true
             ;;
     esac
 done
-sleep 2
+sleep 5
+
+# Portu tutan surecleri bul ve oldur (5000-5090, 8080-8090)
+for port in 5000 5001 5002 5003 5004 5005 5010 5020 5030 5040 5050 5060 5070 5080 5090 8080 8081 8082 8090; do
+    hexp=$(printf '%04X' "$port")
+    # /proc/net/tcp'den bu portu dinleyen PID'leri bul
+    for pid_dir in /proc/[0-9]*; do
+        PID="${pid_dir#/proc/}"
+        # PID'nin fd'leri arasinda bu socket var mi?
+        for fd in "$pid_dir"/fd/*; do
+            if [ -L "$fd" ]; then
+                target=$(readlink "$fd" 2>/dev/null)
+                case "$target" in
+                    socket:*)
+                        # Inode numarasini al
+                        inode="${target#socket:[}"
+                        inode="${inode%]}"
+                        # /proc/net/tcp'de bu inode'u ara
+                        if grep -q ":$hexp .* $inode " /proc/net/tcp 2>/dev/null; then
+                            kill -9 "$PID" 2>/dev/null || true
+                        fi
+                        ;;
+                esac
+            fi
+        done
+    done
+done
+sleep 3
 
 log "Bot calismiyor - kurulum basliyor"
 
@@ -199,12 +215,38 @@ fi
 export WATCH_MODE="$WATCH_VALUE"
 
 cd "$APP_DIR"
+# BOT_DASHBOARD=0 -> dashboard ayri surecte start.sh tarafindan baslatilir
+export BOT_STATE_FILE="/tmp/bot_state.json"
+export BOT_DASHBOARD=0
 nohup $PY "$APP_DIR/run_bot.py" --mode live --port "$PORT" --yes $WATCH_FLAG \
     > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 &
 BOT_PID=$!
 echo $BOT_PID > "$APP_DIR/.bot.pid" 2>/dev/null || true
 echo $BOT_PID > "$PUBLIC_DIR/logs/bot.pid" 2>/dev/null || true
 log "Bot PID: $BOT_PID (watch=$WATCH_VALUE)"
+
+# --- 6b) Dashboard (ayri surec) ---
+sleep 8
+if [ -f "$APP_DIR/dashboard_server.py" ]; then
+    # Eski dashboard sureclerini oldur
+    for pid_dir in /proc/[0-9]*; do
+        PID="${pid_dir#/proc/}"
+        CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+        case "$CMD" in
+            *dashboard_server.py*) kill -9 "$PID" 2>/dev/null || true ;;
+        esac
+    done
+    sleep 1
+    cd "$APP_DIR"
+    DASHBOARD_PORT="$PORT" BOT_STATE_FILE="/tmp/bot_state.json" \
+        DASHBOARD_HOST="0.0.0.0" \
+        nohup $PY "$APP_DIR/dashboard_server.py" \
+        > "$PUBLIC_DIR/logs/dashboard.log" 2>&1 &
+    DASH_PID=$!
+    echo $DASH_PID > "$PUBLIC_DIR/logs/dashboard.pid" 2>/dev/null || true
+    log "Dashboard PID: $DASH_PID (port $PORT)"
+    sleep 4
+fi
 
 sleep 12
 

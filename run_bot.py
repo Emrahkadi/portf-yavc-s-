@@ -37,6 +37,9 @@ from bot.futures import FuturesExchange
 from bot.llm_analyzer import LLMAnalyzer
 from dashboard.server import state, start_dashboard, DashboardLogHandler
 
+# Dashboard ayri surecte calistigi icin state paylasim dosyasi
+os.environ.setdefault('BOT_STATE_FILE', '/tmp/bot_state.json')
+
 
 class TradingBot:
     """Gelişmiş trading botu"""
@@ -1258,7 +1261,11 @@ Ornekler:
         return
 
     if not args.no_dashboard and Config.DASHBOARD_ENABLED:
-        start_dashboard(bot, port=args.port)
+        # BOT_DASHBOARD=0 -> dashboard ayri surecte (start.sh) baslatilir
+        if os.getenv('BOT_DASHBOARD', '1').strip() == '0':
+            print("\n[*] Dashboard ayri surecte yonetiliyor (BOT_DASHBOARD=0)\n")
+        else:
+            start_dashboard(bot, port=args.port)
         log.addHandler(DashboardLogHandler())
         print("\n[*] Dashboard ac: http://127.0.0.1:{args.port}\n")
 

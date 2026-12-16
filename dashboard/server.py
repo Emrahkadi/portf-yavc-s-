@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+import urllib.request
 from datetime import datetime
 
 try:
@@ -67,12 +68,25 @@ class DashboardState:
         with self.lock:
             self.data.update(kwargs)
             self.data['updated_at'] = datetime.now().isoformat()
+            self._write_file()
+
+    def _write_file(self):
+        """State'i dosyaya yaz (ayri dashboard sureci okusun)"""
+        try:
+            path = os.getenv('BOT_STATE_FILE', '/tmp/bot_state.json')
+            tmp = path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.data, f, ensure_ascii=False, default=str)
+            os.replace(tmp, path)
+        except (IOError, OSError, TypeError, ValueError):
+            pass
 
     def add_trade(self, trade):
         """İşlem ekle"""
         with self.lock:
             self.data['trades'].insert(0, trade)
             self.data['trades'] = self.data['trades'][:50]
+            self._write_file()
 
     def add_log(self, message, level='INFO'):
         """Log ekle"""
@@ -92,11 +106,20 @@ class DashboardState:
                 'price': round(price, 2)
             })
             self.data['price_history'] = self.data['price_history'][-120:]
+            self._write_file()
 
     def get(self):
-        """Durumu al"""
-        with self.lock:
-            return json.loads(json.dumps(self.data))
+        """Durumu al - once dosyadan oku (ayri dashboard sureci icin)"""
+        path = os.getenv('BOT_STATE_FILE', '/tmp/bot_state.json')
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            with self.lock:
+                self.data.update(data)
+                return json.loads(json.dumps(self.data))
+        except (IOError, OSError, ValueError):
+            with self.lock:
+                return json.loads(json.dumps(self.data))
 
 
 class DashboardLogHandler(logging.Handler):
@@ -252,61 +275,107 @@ def create_app(bot_ref=None):
 
 
 def start_dashboard(bot_ref=None, port=5000):
-    """Dashboard'u ayrı thread'de başlat"""
+    """Dashboard'u ayrı SUREC olarak baslat
+
+    Shared hosting'de thread'ler olur (bot calisirken dashboard olur).
+    Bu yuzden dashboard_server.py ayri process olarak calistirilir.
+    State paylasimi /tmp/bot_state.json dosyasi ile yapilir.
+    """
     if not FLASK_AVAILABLE:
         print("[UYARI] Flask yok - dashboard devre disi")
         return None
 
-    app = create_app(bot_ref)
+    import subprocess
+    import sys as _sys
 
-    # Eski instance varsa portu bosaltmaya calis
-    # (shared hosting'de onceki surec port 5000'i tutuyor olabilir)
     host = os.getenv('DASHBOARD_HOST', '0.0.0.0')
+    state_file = os.getenv('BOT_STATE_FILE', '/tmp/bot_state.json')
 
-    def run():
+    # dashboard_server.py yolunu bul (repo kokunden)
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = os.path.join(base_dir, 'dashboard_server.py')
+    if not os.path.isfile(script):
+        script = os.path.join(os.getcwd(), 'dashboard_server.py')
+    if not os.path.isfile(script):
+        # Geri dus: thread modu
+        log.warning("[DASHBOARD] dashboard_server.py bulunamadi - thread modu")
+        return _start_dashboard_thread(bot_ref, port, host)
+
+    # Eski dashboard sureclerini oldur
+    for pid_dir in os.listdir('/proc'):
+        if not pid_dir.isdigit():
+            continue
         try:
-            app.run(host=host, port=port, debug=False, use_reloader=False,
-                    threaded=True)
-            try:
-                with open('.port', 'w') as fh:
-                    fh.write(str(port))
-            except (IOError, OSError):
-                pass
-        except OSError as e:
-            log.error("[DASHBOARD] Port %s kullanilamiyor: %s", port, e)
-            for alt in (port + 1, port + 2, port + 10, 5050, 5060, 5070,
-                        5080, 5090, 8081):
-                try:
-                    log.warning("[DASHBOARD] Alternatif port deneniyor: %s", alt)
-                    app.run(host=host, port=alt, debug=False,
-                            use_reloader=False, threaded=True)
-                    try:
-                        with open('.port', 'w') as fh:
-                            fh.write(str(alt))
-                    except (IOError, OSError):
-                        pass
-                    return
-                except OSError:
-                    continue
-            log.error("[DASHBOARD] Hicbir port kullanilamadi")
-        except Exception as e:
-            log.error("[DASHBOARD] Beklenmeyen hata: %s", e)
+            with open('/proc/{0}/cmdline'.format(pid_dir), 'rb') as f:
+                cmd = f.read().decode('utf-8', errors='ignore')
+            if 'dashboard_server.py' in cmd:
+                os.kill(int(pid_dir), 9)
+        except (IOError, OSError, ValueError):
+            pass
 
-    thread = threading.Thread(target=run, daemon=True, name='dashboard')
-    thread.start()
+    # Yeni dashboard surecini baslat
+    env = os.environ.copy()
+    env['DASHBOARD_PORT'] = str(port)
+    env['DASHBOARD_HOST'] = host
+    env['BOT_STATE_FILE'] = state_file
 
-    # Dashboard'in ayağa kalkmasini bekle (max 8 sn)
-    for _ in range(40):
-        time.sleep(0.2)
+    log_dir = os.path.join(os.getcwd(), 'logs')
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+    except OSError:
+        log_dir = '/tmp'
+    log_file = os.path.join(log_dir, 'dashboard.log')
+
+    try:
+        logf = open(log_file, 'a')
+        proc = subprocess.Popen(
+            [_sys.executable, script],
+            env=env,
+            stdout=logf,
+            stderr=logf,
+            start_new_session=True,
+        )
+        logf.close()
+    except (IOError, OSError) as e:
+        log.error("[DASHBOARD] Surec baslatilamadi: %s", e)
+        return _start_dashboard_thread(bot_ref, port, host)
+
+    # Port dosyasina yaz
+    try:
+        with open('.port', 'w') as fh:
+            fh.write(str(port))
+    except (IOError, OSError):
+        pass
+
+    # Ayağa kalkmasini bekle
+    for _ in range(60):
+        time.sleep(0.25)
         try:
-            import urllib.request
             urllib.request.urlopen(
                 'http://127.0.0.1:{0}/api/health'.format(port), timeout=1)
             break
         except Exception:
             continue
 
-    print(f"[*] Dashboard: http://127.0.0.1:{port}")
+    print("[*] Dashboard: http://127.0.0.1:{0} (PID {1})".format(port, proc.pid))
+    return None  # app baska surecte
+
+
+def _start_dashboard_thread(bot_ref, port, host):
+    """Yedek: dashboard'u thread icinde baslat"""
+    app = create_app(bot_ref)
+
+    def run():
+        try:
+            app.run(host=host, port=port, debug=False, use_reloader=False,
+                    threaded=True)
+        except OSError as e:
+            log.error("[DASHBOARD] Baslatilamadi: %s", e)
+
+    thread = threading.Thread(target=run, daemon=True, name='dashboard')
+    thread.start()
+    time.sleep(1)
+    print("[*] Dashboard: http://127.0.0.1:{0}".format(port))
     return app
 
 

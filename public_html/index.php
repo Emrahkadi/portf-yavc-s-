@@ -20,6 +20,16 @@ if (is_readable($portFile)) {
     }
 }
 
+// Python proxy portu (.proxyport) - once onu dene
+$proxyPort = 8080;
+$ppFile = __DIR__ . '/.proxyport';
+if (is_readable($ppFile)) {
+    $pp = trim((string) @file_get_contents($ppFile));
+    if ($pp !== '' && ctype_digit($pp) && (int) $pp > 0) {
+        $proxyPort = (int) $pp;
+    }
+}
+
 // --- Guvenlik: hassas dosyalari engelle ---
 $blocked = ['.env', '.git', 'credentials', 'secret'];
 foreach ($blocked as $b) {

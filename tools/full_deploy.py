@@ -38,7 +38,7 @@ def log(msg):
 
 # ----------------------------------------------------------------------
 def build_zip():
-    """Repo'yu indir, public_html dosyalarini + setup.sh'i yerlestir, ZIP'le"""
+    """Repo'yu indir ve ZIP'le (bot kodu + deploy scriptleri)"""
     log('[1/5] Repo indiriliyor...')
     r = requests.get(REPO_ZIP, timeout=180)
     r.raise_for_status()
@@ -54,16 +54,10 @@ def build_zip():
                 continue
             root = name.split('/')[0]
             if root in ('__pycache__', '.git', 'logs', 'data',
-                        'monitoring/prometheus/data', 'public_html'):
+                        'monitoring/prometheus/data', 'public_html',
+                        'tools', 'docs', '.github'):
                 continue
             out.writestr(name, src.read(item))
-
-        # public_html dosyalari (index.php + .htaccess) ayri yukleniyor,
-        # ZIP'te olsa da public_html icinde tutalim
-        for name in src.namelist():
-            if name.endswith('public_html/index.php') or \
-               name.endswith('public_html/.htaccess'):
-                out.writestr(name.split('public_html/', 1)[1], src.read(name))
 
     src.close()
     data = buf.getvalue()
@@ -147,9 +141,9 @@ def upload_env():
 
 
 def setup_cron():
-    """Iki cron olustur:
-    1) install  -> tek seferlik kurulum (her 2 dk)
-    2) watchdog -> bot calismiyorsa yeniden baslat (her 5 dk)
+    """Tek cron olustur: start.sh
+    GitHub'dan kodu cek -> bagimliliklari kur -> botu baslat
+    (bot zaten calisiyorsa hicbir sey yapmaz)
     """
     log('[4/6] Cron olusturuluyor...')
 
@@ -162,27 +156,16 @@ def setup_cron():
             USERNAME, j.get('uid')))
         log('      Eski cron silindi: {0}'.format(j.get('uid')))
 
-    # 1) INSTALL - tek seferlik kurulum (kodu /btcbot'a tasir)
-    install_cmd = 'bash {0}/install.sh'.format(PUBLIC_DIR)
+    cmd = 'bash {0}/start.sh'.format(PUBLIC_DIR)
     r = api('POST', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME),
-            json={'time': '*/2 * * * *', 'command': install_cmd})
+            json={'time': '*/3 * * * *', 'command': cmd})
     if r.status_code not in (200, 201):
-        log('      HATA install cron: {0} {1}'.format(r.status_code, r.text[:250]))
-        return None, None
-    install_uid = r.json().get('uid')
-    log('      install cron: {0}'.format(install_uid))
-
-    # 2) WATCHDOG - bot olurse yeniden baslat
-    # Kod /btcbot'a tasindigi icin watchdog da orada
-    watchdog_cmd = 'bash /home/{0}/btcbot/deploy/watchdog.sh'.format(USERNAME)
-    r2 = api('POST', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME),
-             json={'time': '*/5 * * * *', 'command': watchdog_cmd})
-    watchdog_uid = r2.json().get('uid') if r2.status_code in (200, 201) else None
-    log('      watchdog cron: {0}'.format(watchdog_uid))
-    log('      install cmd : {0}'.format(install_cmd))
-    log('      watchdog cmd: {0}'.format(watchdog_cmd))
-
-    return install_uid, watchdog_uid
+        log('      HATA cron: {0} {1}'.format(r.status_code, r.text[:250]))
+        return None
+    uid = r.json().get('uid')
+    log('      cron: {0}'.format(uid))
+    log('      komut: {0}'.format(cmd))
+    return uid
 
 
 def watch(uid, max_iter=20):
@@ -237,7 +220,7 @@ def watch(uid, max_iter=20):
 
 def main():
     log('=' * 68)
-    log('TAM DEPLOY - {0}'.format(DOMAIN))
+    log('DEPLOY - {0}'.format(DOMAIN))
     log('=' * 68)
 
     z = build_zip()
@@ -246,13 +229,10 @@ def main():
     if not upload_env():
         return 1
 
-    # install.sh ve watchdog.sh'i public_html'e ayri yukle
-    # (tavuk-yumurta sorunu: scriptler ZIP'in icinde ama ZIP'i acan da o)
+    # Scriptler public_html'e yukle
     log('[4/6] Scriptler yukleniyor...')
     scripts = [
-        ('deploy/install.sh', 'install.sh'),
-        ('deploy/watchdog.sh', 'watchdog.sh'),
-        ('deploy/update.sh', 'update.sh'),
+        ('deploy/start.sh', 'start.sh'),
         ('public_html/index.php', 'index.php'),
         ('public_html/.htaccess', '.htaccess'),
         ('public_html/proxy.py', 'proxy.py'),
@@ -270,10 +250,10 @@ def main():
         if not tus_upload(info, dst, data):
             return 1
 
-    install_uid, watchdog_uid = setup_cron()
-    if not install_uid:
+    uid = setup_cron()
+    if not uid:
         return 1
-    watch(install_uid)
+    watch(uid)
     return 0
 
 

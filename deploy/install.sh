@@ -180,20 +180,30 @@ done
 sleep 3
 echo "  Durdurulan surec: $STOPPED"
 
-# Port 5000 musait mi?
-PORT=5000
-if command -v ss >/dev/null 2>&1; then
-    if ss -ltn 2>/dev/null | grep -q ':5000'; then
-        echo "  UYARI: Port 5000 kullaniliyor - alternatif port deneniyor"
-        PORT=5050
+# --- Bos port bul (5000-5099) ---
+# Eski instance portu tutuyor olabilir. Ilk bos portu sec.
+port_busy() {
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | grep -q ":$1 "
+        return $?
     fi
-elif [ -e /proc/net/tcp ]; then
-    # ss yoksa /proc/net/tcp'den 5000 (0x1388) portunu ara
-    if grep -qi ':1388' /proc/net/tcp 2>/dev/null; then
-        echo "  UYARI: Port 5000 kullaniliyor - alternatif port deneniyor"
-        PORT=5050
+    # /proc/net/tcp: port hex karsiligi
+    local hexp=$(printf '%04X' "$1")
+    grep -qi ":$hexp " /proc/net/tcp 2>/dev/null
+}
+
+PORT=""
+for p in 5000 5001 5002 5010 5020 5030 5040 5050 5060 5070 5080 5090; do
+    if ! port_busy "$p"; then
+        PORT="$p"
+        break
     fi
+done
+if [ -z "$PORT" ]; then
+    echo "  HATA: Bos port bulunamadi (5000-5090)"
+    exit 1
 fi
+echo "  Secilen port: $PORT"
 
 # Watch modu
 WATCH_VALUE=$(grep "^WATCH_MODE=" "$APP_DIR/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' \r' | head -1)
@@ -216,13 +226,19 @@ nohup $PY "$APP_DIR/run_bot.py" --mode live --port "$PORT" --yes $WATCH_FLAG \
 BOT_PID=$!
 echo $BOT_PID > "$APP_DIR/.bot.pid"
 echo "$PORT" > "$APP_DIR/.bot.port"
-echo "$PORT" > "$PUBLIC_DIR/.port"
+echo "$PORT" > "$PUBLIC_LOGS/../.port"
 echo "  PID: $BOT_PID"
 
 # --- Reverse proxy (Python) ---
 # Shared hosting'de mod_proxy ve PHP allow_url_fopen kapali olabilir.
 # Bu yuzden Python proxy'yi de calistiririz.
 PROXY_PORT=8080
+for p in 8080 8081 8082 8090; do
+    if ! port_busy "$p"; then
+        PROXY_PORT="$p"
+        break
+    fi
+done
 PROXY_PID_FILE="$APP_DIR/.proxy.pid"
 if [ -f "$PROXY_PID_FILE" ]; then
     OLD_PROXY=$(cat "$PROXY_PID_FILE" 2>/dev/null)
@@ -235,6 +251,7 @@ nohup $PY "$PUBLIC_DIR/proxy.py" --port "$PROXY_PORT" --target "$PORT" \
     > "$LOG_DIR/proxy.log" 2>&1 &
 PROXY_PID=$!
 echo $PROXY_PID > "$PROXY_PID_FILE"
+echo "$PROXY_PORT" > "$PUBLIC_DIR/.proxyport"
 sleep 2
 echo "  Proxy: 0.0.0.0:$PROXY_PORT -> 127.0.0.1:$PORT (PID $PROXY_PID)"
 

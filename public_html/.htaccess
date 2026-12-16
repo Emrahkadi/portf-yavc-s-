@@ -15,6 +15,12 @@ DirectoryIndex index.php
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^ http://127.0.0.1:8080%{REQUEST_URI} [P,L,NE]
 
+    # www subdomain
+    RewriteCond %{HTTP_HOST} ^www\.emrahkadi\.com$ [NC]
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^ http://127.0.0.1:8080%{REQUEST_URI} [P,L,NE]
+
     # Diger durumlar: PHP proxy
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
@@ -29,7 +35,7 @@ DirectoryIndex index.php
 </IfModule>
 
 # --- Gizli dosyalari engelle ---
-<FilesMatch "^\.env|\.git|credentials|secret|\.key$|site\.zip$|^\.port$|proxy\.py$">
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$|site\.zip$|^\.port$|^\.proxyport$|proxy\.py$">
     Require all denied
 </FilesMatch>
 

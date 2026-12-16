@@ -1,0 +1,187 @@
+#!/bin/bash
+# ============================================
+# BTC Trading Bot - Tek Komut Baslatma
+#
+# GitHub'dan kodu cek, kur, baslat.
+# Cron ile her 5 dakikada bir calisir (watchdog).
+#
+# Kullanim:  bash start.sh
+# ============================================
+
+APP_DIR="${BOT_APP_DIR:-/home/u795517233/btcbot}"
+REPO_URL="${BOT_REPO_URL:-https://github.com/Emrahkadi/portf-yavc-s-.git}"
+BRANCH="${BOT_BRANCH:-main}"
+LOG_DIR="$APP_DIR/logs"
+DATA_DIR="$APP_DIR/data"
+PUBLIC_DIR="/home/u795517233/domains/emrahkadi.com/public_html"
+LOG="$LOG_DIR/start.log"
+
+mkdir -p "$LOG_DIR" "$DATA_DIR" "$DATA_DIR/audit" 2>/dev/null || true
+
+log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG"
+}
+
+log "=== Baslatma kontrolu ==="
+
+# --- Bot zaten calisiyor mu? (/proc ile tara) ---
+RUNNING=0
+for pid_dir in /proc/[0-9]*; do
+    CMD=$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)
+    case "$CMD" in
+        *run_bot.py*) RUNNING=$((RUNNING + 1)) ;;
+    esac
+done
+
+if [ "$RUNNING" -gt 0 ]; then
+    log "Bot calisiyor ($RUNNING instance) - degisiklik yok, cikis"
+    exit 0
+fi
+
+log "Bot calismiyor - kurulum basliyor"
+
+# --- 1) Repo yoksa klonla ---
+if [ ! -d "$APP_DIR/.git" ]; then
+    log "Repo klonlaniyor: $REPO_URL"
+    rm -rf "$APP_DIR" 2>/dev/null || true
+    mkdir -p "$APP_DIR" 2>/dev/null || true
+    cd "$APP_DIR" || exit 1
+    git clone --depth 1 --branch "$BRANCH" "$REPO_URL" . >> "$LOG" 2>&1 || {
+        log "HATA: git clone basarisiz"
+        exit 1
+    }
+    log "Repo klonlandi"
+fi
+
+# --- 2) Kodu guncelle ---
+cd "$APP_DIR" || exit 1
+git fetch origin "$BRANCH" --quiet >> "$LOG" 2>&1
+BEFORE=$(git rev-parse HEAD 2>/dev/null)
+git reset --hard "origin/$BRANCH" >> "$LOG" 2>&1
+AFTER=$(git rev-parse HEAD 2>/dev/null)
+log "Kod: ${BEFORE:0:8} -> ${AFTER:0:8}"
+
+# --- 3) .env korumasi (git reset .env'i silebilir) ---
+ENV_HAD=0
+if [ -f "$APP_DIR/.env" ]; then
+    cp "$APP_DIR/.env" "$APP_DIR/.env.bak" 2>/dev/null || true
+    ENV_HAD=1
+fi
+git checkout -- .env 2>/dev/null || true
+if [ "$ENV_HAD" = "1" ]; then
+    mv -f "$APP_DIR/.env.bak" "$APP_DIR/.env" 2>/dev/null || true
+    chmod 600 "$APP_DIR/.env" 2>/dev/null || true
+    log ".env korundu"
+elif [ -f "$APP_DIR/.env.example" ]; then
+    cp "$APP_DIR/.env.example" "$APP_DIR/.env"
+    chmod 600 "$APP_DIR/.env" 2>/dev/null || true
+    log ".env.example -> .env"
+fi
+
+# --- 4) Python ortami ---
+PY=""
+for p in python3.11 python3.10 python3.9 python3.8 python3 python; do
+    if command -v "$p" >/dev/null 2>&1; then
+        PY="$p"
+        break
+    fi
+done
+if [ -z "$PY" ]; then
+    log "HATA: Python bulunamadi"
+    exit 1
+fi
+
+USER_SITE=$($PY -c "import site; print(site.getusersitepackages())" 2>/dev/null)
+if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
+    export PYTHONPATH="$USER_SITE:$PYTHONPATH"
+fi
+
+# Bagimliliklar (eksikse kur)
+if ! $PY -c "import ccxt, flask, numpy, pandas, dotenv" 2>/dev/null; then
+    log "Bagimliliklar kuruluyor..."
+    $PY -m pip install --user -r "$APP_DIR/requirements.txt" >> "$LOG" 2>&1
+fi
+
+# --- 5) Bos port bul ---
+port_busy() {
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | grep -q ":$1 "
+        return $?
+    fi
+    local hexp=$(printf '%04X' "$1")
+    grep -qi ":$hexp " /proc/net/tcp 2>/dev/null
+}
+
+PORT=""
+for p in 5000 5001 5002 5010 5020 5030 5040 5050 5060 5070 5080 5090; do
+    if ! port_busy "$p"; then
+        PORT="$p"
+        break
+    fi
+done
+if [ -z "$PORT" ]; then
+    log "HATA: Bos port yok"
+    exit 1
+fi
+log "Port: $PORT"
+echo "$PORT" > "$APP_DIR/.bot.port"
+echo "$PORT" > "$PUBLIC_DIR/.port" 2>/dev/null || true
+
+# --- 6) Botu baslat ---
+WATCH_VALUE=$(grep "^WATCH_MODE=" "$APP_DIR/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' \r' | head -1)
+if [ "$WATCH_VALUE" = "false" ]; then
+    WATCH_FLAG=""
+else
+    WATCH_FLAG="--watch"
+    WATCH_VALUE="true"
+fi
+export WATCH_MODE="$WATCH_VALUE"
+
+cd "$APP_DIR"
+nohup $PY "$APP_DIR/run_bot.py" --mode live --port "$PORT" --yes $WATCH_FLAG \
+    > "$LOG_DIR/live_output.txt" 2>&1 &
+BOT_PID=$!
+echo $BOT_PID > "$APP_DIR/.bot.pid"
+log "Bot PID: $BOT_PID (watch=$WATCH_VALUE)"
+
+sleep 12
+
+# --- 7) Proxy ---
+PROXY_PORT=""
+for p in 8080 8081 8082 8090; do
+    if ! port_busy "$p"; then
+        PROXY_PORT="$p"
+        break
+    fi
+done
+if [ -n "$PROXY_PORT" ] && [ -f "$PUBLIC_DIR/proxy.py" ]; then
+    cd "$PUBLIC_DIR"
+    nohup $PY "$PUBLIC_DIR/proxy.py" --port "$PROXY_PORT" --target "$PORT" \
+        > "$LOG_DIR/proxy.log" 2>&1 &
+    echo $! > "$APP_DIR/.proxy.pid"
+    echo "$PROXY_PORT" > "$PUBLIC_DIR/.proxyport" 2>/dev/null || true
+    log "Proxy PID: $! (port $PROXY_PORT -> $PORT)"
+fi
+
+# --- 8) Saglik kontrolu ---
+HEALTH="http://127.0.0.1:$PORT/api/health"
+if $PY -c "
+import urllib.request, sys
+try:
+    urllib.request.urlopen('$HEALTH', timeout=10).read()
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+" 2>/dev/null; then
+    log "SAGLIK OK - dashboard http://127.0.0.1:$PORT"
+else
+    log "HATA: Bot yanit vermiyor"
+    tail -20 "$LOG_DIR/live_output.txt" >> "$LOG" 2>/dev/null || true
+    exit 1
+fi
+
+# Loglari public_html'e kopyala (API ile okunabilir)
+mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
+cp "$LOG" "$PUBLIC_DIR/logs/start.log" 2>/dev/null || true
+cp "$LOG_DIR/live_output.txt" "$PUBLIC_DIR/logs/live_output.txt" 2>/dev/null || true
+cp "$LOG_DIR/proxy.log" "$PUBLIC_DIR/logs/proxy.log" 2>/dev/null || true

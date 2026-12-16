@@ -117,6 +117,14 @@ def main():
             TARGET_PORT = int(open(port_file).read().strip())
         except (IOError, ValueError):
             pass
+    else:
+        # /btcbot/.bot.port
+        alt = '/home/u795517233/btcbot/.bot.port'
+        if os.path.isfile(alt):
+            try:
+                TARGET_PORT = int(open(alt).read().strip())
+            except (IOError, ValueError):
+                pass
 
     srv = ThreadingHTTPServer(('0.0.0.0', args.port), ProxyHandler)
     print('[proxy] {0} -> 127.0.0.1:{1}'.format(args.port, TARGET_PORT))

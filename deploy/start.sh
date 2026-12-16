@@ -113,21 +113,19 @@ git reset --hard "origin/$BRANCH" >> "$LOG" 2>&1
 AFTER=$(git rev-parse HEAD 2>/dev/null)
 log "Kod: ${BEFORE:0:8} -> ${AFTER:0:8}"
 
-# --- 3) .env korumasi (git reset .env'i silebilir) ---
-ENV_HAD=0
-if [ -f "$APP_DIR/.env" ]; then
-    cp "$APP_DIR/.env" "$APP_DIR/.env.bak" 2>/dev/null || true
-    ENV_HAD=1
-fi
-git checkout -- .env 2>/dev/null || true
-if [ "$ENV_HAD" = "1" ]; then
-    mv -f "$APP_DIR/.env.bak" "$APP_DIR/.env" 2>/dev/null || true
+# --- 3) .env yonetimi ---
+# public_html/.env deploy sirasinda yuklenir (gizli anahtarlar)
+# GitHub'da .env yok (gitignore), o yuzden public_html'den kopyalanir
+if [ -f "$PUBLIC_DIR/.env" ]; then
+    cp "$PUBLIC_DIR/.env" "$APP_DIR/.env" 2>/dev/null || true
     chmod 600 "$APP_DIR/.env" 2>/dev/null || true
-    log ".env korundu"
+    log ".env public_html'den kopyalandi"
+elif [ -f "$APP_DIR/.env" ]; then
+    log ".env mevcut (korundu)"
 elif [ -f "$APP_DIR/.env.example" ]; then
     cp "$APP_DIR/.env.example" "$APP_DIR/.env"
     chmod 600 "$APP_DIR/.env" 2>/dev/null || true
-    log ".env.example -> .env"
+    log "UYARI: .env.example kullanildi - API anahtarlari eksik!"
 fi
 
 # --- 4) Bagimliliklar (eksikse kur) ---

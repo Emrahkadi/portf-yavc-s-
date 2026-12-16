@@ -26,6 +26,9 @@ tools/diag_ls.php
 tools/diag_git.php
 tools/remove_git_dir.php
 
+# Yerel gelistirme araclari (sunucuya deploy edilmez)
+/tools/
+
 # ============================================
 # LOGLAR
 # ============================================

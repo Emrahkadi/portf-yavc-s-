@@ -44,7 +44,7 @@ DirectoryIndex index.php
 
 # --- Hassas dizinleri engelle (bot kodu web'e acik olmamali) ---
 # NOT: /assets web erisimi acik olan statik dosya klasorudur (beyaz liste)
-RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monitoring|inc|ratelimit)/
+RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monitoring|inc|ratelimit|\.github)/
 
 # --- Sadece izin verilen dosya turleri (statik medya) ---
 <FilesMatch "\.(mp4|webm|svg|js|css|woff2?|png|jpe?g|webp|ico)$">

@@ -5,6 +5,8 @@ Flask ile basit REST API + HTML arayüz
 import threading
 import json
 import logging
+import os
+import time
 from datetime import datetime
 
 try:
@@ -12,6 +14,11 @@ try:
     FLASK_AVAILABLE = True
 except ImportError:
     FLASK_AVAILABLE = False
+
+try:
+    from bot.logger import log
+except ImportError:  # pragma: no cover
+    log = logging.getLogger('dashboard')
 
 
 class DashboardState:
@@ -252,11 +259,42 @@ def start_dashboard(bot_ref=None, port=5000):
 
     app = create_app(bot_ref)
 
-    def run():
-        app.run(host='127.0.0.1', port=port, debug=False, use_reloader=False)
+    # Eski instance varsa portu bosaltmaya calis
+    # (shared hosting'de onceki surec port 5000'i tutuyor olabilir)
+    host = os.getenv('DASHBOARD_HOST', '0.0.0.0')
 
-    thread = threading.Thread(target=run, daemon=True)
+    def run():
+        try:
+            app.run(host=host, port=port, debug=False, use_reloader=False,
+                    threaded=True)
+        except OSError as e:
+            log.error("[DASHBOARD] Baslatilamadi (port %s): %s", port, e)
+            # Alternatif port dene
+            for alt in (port + 1, port + 10, 5050, 8081):
+                try:
+                    log.warning("[DASHBOARD] Alternatif port deneniyor: %s", alt)
+                    app.run(host=host, port=alt, debug=False,
+                            use_reloader=False, threaded=True)
+                    return
+                except OSError:
+                    continue
+            log.error("[DASHBOARD] Hicbir port kullanilamadi")
+        except Exception as e:
+            log.error("[DASHBOARD] Beklenmeyen hata: %s", e)
+
+    thread = threading.Thread(target=run, daemon=True, name='dashboard')
     thread.start()
+
+    # Dashboard'in ayağa kalkmasini bekle (max 8 sn)
+    for _ in range(40):
+        time.sleep(0.2)
+        try:
+            import urllib.request
+            urllib.request.urlopen(
+                'http://127.0.0.1:{0}/api/health'.format(port), timeout=1)
+            break
+        except Exception:
+            continue
 
     print(f"[*] Dashboard: http://127.0.0.1:{port}")
     return app

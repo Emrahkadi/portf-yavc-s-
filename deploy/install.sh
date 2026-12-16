@@ -154,6 +154,7 @@ if [ -f "$APP_DIR/.bot.pid" ]; then
 fi
 
 # Tum run_bot.py sureclerini durdur (ps her olmayabilir, /proc ile tara)
+STOPPED=0
 for pid_dir in /proc/[0-9]*; do
     PID="${pid_dir#/proc/}"
     CMD=$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)
@@ -161,6 +162,7 @@ for pid_dir in /proc/[0-9]*; do
         *run_bot.py*)
             echo "  PID $PID durduruluyor..."
             kill "$PID" 2>/dev/null || true
+            STOPPED=$((STOPPED + 1))
             ;;
     esac
 done
@@ -169,21 +171,28 @@ for pid_dir in /proc/[0-9]*; do
     PID="${pid_dir#/proc/}"
     CMD=$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)
     case "$CMD" in
-        *run_bot.py*) kill -9 "$PID" 2>/dev/null || true ;;
+        *run_bot.py*)
+            echo "  PID $PID zorla durduruluyor..."
+            kill -9 "$PID" 2>/dev/null || true
+            ;;
     esac
 done
-sleep 2
+sleep 3
+echo "  Durdurulan surec: $STOPPED"
 
 # Port 5000 musait mi?
+PORT=5000
 if command -v ss >/dev/null 2>&1; then
     if ss -ltn 2>/dev/null | grep -q ':5000'; then
-        echo "  UYARI: Port 5000 hala kullaniliyor - farkli port deneniyor"
+        echo "  UYARI: Port 5000 kullaniliyor - alternatif port deneniyor"
         PORT=5050
-    else
-        PORT=5000
     fi
-else
-    PORT=5000
+elif [ -e /proc/net/tcp ]; then
+    # ss yoksa /proc/net/tcp'den 5000 (0x1388) portunu ara
+    if grep -qi ':1388' /proc/net/tcp 2>/dev/null; then
+        echo "  UYARI: Port 5000 kullaniliyor - alternatif port deneniyor"
+        PORT=5050
+    fi
 fi
 
 # Watch modu

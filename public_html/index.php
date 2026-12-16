@@ -11,6 +11,15 @@ $path   = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $query  = parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY);
 $method = $_SERVER['REQUEST_METHOD'];
 
+// Bot portu dinamik olabilir (.port dosyasindan oku)
+$portFile = __DIR__ . '/.port';
+if (is_readable($portFile)) {
+    $p = trim((string) @file_get_contents($portFile));
+    if ($p !== '' && ctype_digit($p) && (int) $p > 0) {
+        $target = 'http://127.0.0.1:' . (int) $p;
+    }
+}
+
 // --- Guvenlik: hassas dosyalari engelle ---
 $blocked = ['.env', '.git', 'credentials', 'secret'];
 foreach ($blocked as $b) {

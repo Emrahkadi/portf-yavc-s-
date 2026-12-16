@@ -21,7 +21,7 @@ DirectoryIndex index.php
 </IfModule>
 
 # --- Gizli dosyalari engelle ---
-<FilesMatch "^\.env|\.git|credentials|secret|\.key$|site\.zip$">
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$|site\.zip$|^\.port$">
     Require all denied
 </FilesMatch>
 

@@ -142,6 +142,7 @@ chmod 600 "$APP_DIR/.env" 2>/dev/null || true
 
 # --- Eski surecleri durdur ---
 echo "[6/7] Bot baslatiliyor..."
+# PID dosyasindan
 if [ -f "$APP_DIR/.bot.pid" ]; then
     OLD_PID=$(cat "$APP_DIR/.bot.pid" 2>/dev/null)
     if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
@@ -151,15 +152,39 @@ if [ -f "$APP_DIR/.bot.pid" ]; then
         kill -9 "$OLD_PID" 2>/dev/null || true
     fi
 fi
-for pid in $(ps -eo pid,args 2>/dev/null | grep "[r]un_bot.py" | awk '{print $1}'); do
-    echo "  PID $pid durduruluyor..."
-    kill "$pid" 2>/dev/null || true
+
+# Tum run_bot.py sureclerini durdur (ps her olmayabilir, /proc ile tara)
+for pid_dir in /proc/[0-9]*; do
+    PID="${pid_dir#/proc/}"
+    CMD=$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)
+    case "$CMD" in
+        *run_bot.py*)
+            echo "  PID $PID durduruluyor..."
+            kill "$PID" 2>/dev/null || true
+            ;;
+    esac
 done
 sleep 3
-for pid in $(ps -eo pid,args 2>/dev/null | grep "[r]un_bot.py" | awk '{print $1}'); do
-    kill -9 "$pid" 2>/dev/null || true
+for pid_dir in /proc/[0-9]*; do
+    PID="${pid_dir#/proc/}"
+    CMD=$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)
+    case "$CMD" in
+        *run_bot.py*) kill -9 "$PID" 2>/dev/null || true ;;
+    esac
 done
 sleep 2
+
+# Port 5000 musait mi?
+if command -v ss >/dev/null 2>&1; then
+    if ss -ltn 2>/dev/null | grep -q ':5000'; then
+        echo "  UYARI: Port 5000 hala kullaniliyor - farkli port deneniyor"
+        PORT=5050
+    else
+        PORT=5000
+    fi
+else
+    PORT=5000
+fi
 
 # Watch modu
 WATCH_VALUE=$(grep "^WATCH_MODE=" "$APP_DIR/.env" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' \r' | head -1)
@@ -172,14 +197,17 @@ fi
 export WATCH_MODE="$WATCH_VALUE"
 
 echo "  WATCH_MODE=$WATCH_VALUE  bayrak=${WATCH_FLAG:-yok}"
+echo "  Port: $PORT"
 echo "  Log: $LOG_DIR/live_output.txt"
 
 cd "$APP_DIR"
-nohup $PY "$APP_DIR/run_bot.py" --mode live --port 5000 --yes $WATCH_FLAG \
+nohup $PY "$APP_DIR/run_bot.py" --mode live --port "$PORT" --yes $WATCH_FLAG \
     > "$LOG_DIR/live_output.txt" 2>&1 &
 
 BOT_PID=$!
 echo $BOT_PID > "$APP_DIR/.bot.pid"
+echo "$PORT" > "$APP_DIR/.bot.port"
+echo "$PORT" > "$PUBLIC_DIR/.port"
 echo "  PID: $BOT_PID"
 
 sleep 15
@@ -187,9 +215,9 @@ sleep 15
 # --- Saglik kontrolu ---
 echo ""
 echo "[7/7] Saglik kontrolu..."
-if curl -s --max-time 10 http://127.0.0.1:5000/api/health > /dev/null 2>&1; then
-    echo "  Dashboard: http://127.0.0.1:5000"
-    curl -s --max-time 10 http://127.0.0.1:5000/api/health | head -c 500
+if curl -s --max-time 10 "http://127.0.0.1:$PORT/api/health" > /dev/null 2>&1; then
+    echo "  Dashboard: http://127.0.0.1:$PORT"
+    curl -s --max-time 10 "http://127.0.0.1:$PORT/api/health" | head -c 500
     echo ""
     echo ""
     echo "BASARILI!"

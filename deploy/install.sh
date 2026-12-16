@@ -210,15 +210,59 @@ echo "$PORT" > "$APP_DIR/.bot.port"
 echo "$PORT" > "$PUBLIC_DIR/.port"
 echo "  PID: $BOT_PID"
 
+# --- Reverse proxy (Python) ---
+# Shared hosting'de mod_proxy ve PHP allow_url_fopen kapali olabilir.
+# Bu yuzden Python proxy'yi de calistiririz.
+PROXY_PORT=8080
+PROXY_PID_FILE="$APP_DIR/.proxy.pid"
+if [ -f "$PROXY_PID_FILE" ]; then
+    OLD_PROXY=$(cat "$PROXY_PID_FILE" 2>/dev/null)
+    if [ -n "$OLD_PROXY" ] && kill -0 "$OLD_PROXY" 2>/dev/null; then
+        kill -9 "$OLD_PROXY" 2>/dev/null || true
+    fi
+fi
+cd "$PUBLIC_DIR"
+nohup $PY "$PUBLIC_DIR/proxy.py" --port "$PROXY_PORT" --target "$PORT" \
+    > "$LOG_DIR/proxy.log" 2>&1 &
+PROXY_PID=$!
+echo $PROXY_PID > "$PROXY_PID_FILE"
+sleep 2
+echo "  Proxy: 0.0.0.0:$PROXY_PORT -> 127.0.0.1:$PORT (PID $PROXY_PID)"
+
 sleep 15
 
 # --- Saglik kontrolu ---
 echo ""
 echo "[7/7] Saglik kontrolu..."
-if curl -s --max-time 10 "http://127.0.0.1:$PORT/api/health" > /dev/null 2>&1; then
+HEALTH_URL="http://127.0.0.1:$PORT/api/health"
+
+# curl yoksa python ile kontrol et
+if command -v curl >/dev/null 2>&1; then
+    HEALTH_OK=0
+    curl -s --max-time 10 "$HEALTH_URL" > /dev/null 2>&1 && HEALTH_OK=1
+    HEALTH_BODY=$(curl -s --max-time 10 "$HEALTH_URL" 2>/dev/null | head -c 500)
+else
+    echo "  curl yok - python ile kontrol ediliyor"
+    HEALTH_OK=$($PY -c "
+import urllib.request, sys
+try:
+    urllib.request.urlopen('$HEALTH_URL', timeout=10).read()
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+" 2>/dev/null; echo $?)
+    HEALTH_BODY=$($PY -c "
+import urllib.request
+try:
+    print(urllib.request.urlopen('$HEALTH_URL', timeout=10).read().decode()[:500])
+except Exception as e:
+    print('HATA:', e)
+" 2>/dev/null)
+fi
+
+if [ "$HEALTH_OK" = "1" ]; then
     echo "  Dashboard: http://127.0.0.1:$PORT"
-    curl -s --max-time 10 "http://127.0.0.1:$PORT/api/health" | head -c 500
-    echo ""
+    echo "  Health: $HEALTH_BODY"
     echo ""
     echo "BASARILI!"
 else

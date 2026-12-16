@@ -255,6 +255,7 @@ def main():
         ('deploy/update.sh', 'update.sh'),
         ('public_html/index.php', 'index.php'),
         ('public_html/.htaccess', '.htaccess'),
+        ('public_html/proxy.py', 'proxy.py'),
     ]
     for src, dst in scripts:
         try:

@@ -83,3 +83,22 @@ fi
 mkdir -p "$PUBLIC_LOGS" 2>/dev/null || true
 cp "$WATCH_LOG" "$PUBLIC_LOGS/watchdog.log" 2>/dev/null || true
 cp "$LOG_DIR/live_output.txt" "$PUBLIC_LOGS/live_output.txt" 2>/dev/null || true
+
+# Proxy de calismiyorsa yeniden baslat
+PROXY_PID_FILE="$APP_DIR/.proxy.pid"
+PROXY_RUNNING=0
+if [ -f "$PROXY_PID_FILE" ]; then
+    PPID_VALUE=$(cat "$PROXY_PID_FILE" 2>/dev/null)
+    if [ -n "$PPID_VALUE" ] && kill -0 "$PPID_VALUE" 2>/dev/null; then
+        PROXY_RUNNING=1
+    fi
+fi
+if [ "$PROXY_RUNNING" = "0" ]; then
+    log("Proxy calismiyor - yeniden baslatiliyor")
+    PORT=$(cat "$APP_DIR/.bot.port" 2>/dev/null || echo 5000)
+    cd /home/u795517233/domains/emrahkadi.com/public_html 2>/dev/null || true
+    nohup $PY proxy.py --port 8080 --target "$PORT" \
+        > "$LOG_DIR/proxy.log" 2>&1 &
+    echo $! > "$PROXY_PID_FILE"
+    log("Proxy PID: $!")
+fi

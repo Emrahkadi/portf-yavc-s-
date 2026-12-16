@@ -38,34 +38,76 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 // --- Kullanici bilgileri ---
-const AUTH_CREDENTIALS_FILE = __DIR__ . '/credentials.php';
+// Kaynak: public_html/.env (gitignored, sadece sunucuda)
+// Not: .env dosyasi .htaccess ile web erisimine kapalidir,
+// ancak PHP sunucu tarafi dosya okuyabilir.
+const AUTH_ENV_FILE = __DIR__ . '/../.env';
+
+/**
+ * .env dosyasindan belirtilen anahtari okur.
+ * parse_ini_file() kullanilmaz; sifre gibi karakterlerde hata verir.
+ * @return string
+ */
+function auth_env_value(string $key): string
+{
+    static $values = null;
+
+    if ($values === null) {
+        $values = [];
+        if (is_readable(AUTH_ENV_FILE)) {
+            $fh = @fopen(AUTH_ENV_FILE, 'r');
+            if ($fh) {
+                while (($line = fgets($fh)) !== false) {
+                    $line = trim($line);
+                    if ($line === '' || $line[0] === '#') {
+                        continue;
+                    }
+                    $pos = strpos($line, '=');
+                    if ($pos === false) {
+                        continue;
+                    }
+                    $k = trim(substr($line, 0, $pos));
+                    $v = trim(substr($line, $pos + 1));
+                    // Tırnak temizleme
+                    if (strlen($v) >= 2) {
+                        $first = $v[0];
+                        $last = $v[strlen($v) - 1];
+                        if (($first === '"' && $last === '"') || ($first === "'" && $last === "'")) {
+                            $v = substr($v, 1, -1);
+                        }
+                    }
+                    $values[$k] = $v;
+                }
+                fclose($fh);
+            }
+        }
+    }
+
+    return isset($values[$key]) ? (string) $values[$key] : '';
+}
 
 /**
  * Kullanici bilgilerini yukler.
- * @return array{username:string, password_hash:string}|null
+ * @return array{username:string, password:string}|null
  */
 function auth_load_credentials(): ?array
 {
-    static $cache = null;
-    static $loaded = false;
+    $username = auth_env_value('DASHBOARD_USER');
+    $password = auth_env_value('DASHBOARD_PASS');
 
-    if ($loaded) {
-        return $cache;
-    }
-    $loaded = true;
-
-    if (!is_readable(AUTH_CREDENTIALS_FILE)) {
+    if ($username === '' || $password === '') {
         return null;
     }
-    /** @noinspection PhpIncludeInspection */
-    $data = require AUTH_CREDENTIALS_FILE;
-    if (is_array($data) && isset($data['username'], $data['password_hash'])) {
-        $cache = [
-            'username'      => (string) $data['username'],
-            'password_hash' => (string) $data['password_hash'],
-        ];
-    }
-    return $cache;
+    return ['username' => $username, 'password' => $password];
+}
+
+/**
+ * Sifreyi bcrypt hash'ine cevirir (salt rastgele - her cagirmada farkli
+ * olabilir, password_verify yine dogru sonucu verir).
+ */
+function auth_password_hash(string $password): string
+{
+    return password_hash($password, PASSWORD_BCRYPT);
 }
 
 /**
@@ -133,8 +175,8 @@ function auth_login(string $username, string $password): bool
     // Kullanici adi karsilastirmasi (sabit zaman icin once hash'le)
     $userOk = hash_equals($creds['username'], $username);
 
-    // Sifre dogrulama (sifre dogru olsa bile hash dogrulanir)
-    $passOk = password_verify($password, $creds['password_hash']);
+    // Sifre dogrulama - hash'le karsilastir (sabit zaman, timing attack korumasi)
+    $passOk = hash_equals(auth_password_hash($password), auth_password_hash($creds['password']));
 
     if ($userOk && $passOk) {
         // Oturumu yenile (session fixation korumasi)

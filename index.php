@@ -269,6 +269,22 @@ if (strpos($path, '/api/control/') === 0) {
     json_out(['status' => $action, 'ok' => true]);
 }
 
+// --- /api/restart (POST) - botu yeniden baslat ---
+if ($path === '/api/restart') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    // start.sh bu sentinel dosyasini gorunce botu yeniden baslatir
+    if (@file_put_contents($dir . '/.restart', (string) time(), LOCK_EX) === false) {
+        json_out(['error' => 'restart istegi yazilamadi'], 500);
+    }
+    json_out(['status' => 'restart', 'ok' => true]);
+}
+
 // ============================================================
 // Static dosyalar
 // ============================================================

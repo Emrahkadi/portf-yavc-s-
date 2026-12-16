@@ -58,8 +58,15 @@ for pid_dir in /proc/[0-9]*; do
 done
 
 if [ "$BOT_RUNNING" = "1" ]; then
+    # Zorla yeniden baslatma istegi (data/.restart sentinel dosyasi)
+    FORCE_RESTART=0
+    if [ -f "$PUBLIC_DIR/data/.restart" ]; then
+        FORCE_RESTART=1
+        log "Zorla yeniden baslatma istegi algilandi"
+    fi
+
     # State dosyasi taze mi? (bot yaziyor mu = saglikli)
-    if [ -f "$STATE_FILE" ]; then
+    if [ "$FORCE_RESTART" = "0" ] && [ -f "$STATE_FILE" ]; then
         MTIME=$(stat -c %Y "$STATE_FILE" 2>/dev/null || echo 0)
         NOW=$(date +%s)
         AGE=$((NOW - MTIME))
@@ -69,7 +76,7 @@ if [ "$BOT_RUNNING" = "1" ]; then
         fi
         log "Bot var ama state bayat (${AGE}s) - yeniden baslatiliyor"
     else
-        log "Bot var ama state dosyasi yok - yeniden baslatiliyor"
+        log "Bot var ama yeniden baslatma tetiklendi - yeniden baslatiliyor"
     fi
 
     # Eski surecleri temizle
@@ -84,6 +91,9 @@ if [ "$BOT_RUNNING" = "1" ]; then
     done
     sleep 5
 fi
+
+# --- Sentinel dosyasini temizle ---
+rm -f "$PUBLIC_DIR/data/.restart" 2>/dev/null || true
 
 log "Bot baslatiliyor"
 

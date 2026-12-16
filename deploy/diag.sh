@@ -94,4 +94,50 @@ echo "--- public_html listesi ---"
 ls -1 "$P" 2>/dev/null | head -60
 echo "--- app listesi ---"
 ls -1 "$P/app" 2>/dev/null | head -40
+echo "--- GERCEK dashboard_server.py testi ---"
+cd "$P/app" 2>/dev/null || true
+DASHBOARD_PORT=5099 BOT_STATE_FILE=/tmp/bot_state.json DASHBOARD_HOST=127.0.0.1 \
+  nohup python3.9 "$P/app/dashboard_server.py" > /tmp/dash_test.log 2>&1 &
+DPID=$!
+echo "test dashboard pid=$DPID"
+sleep 8
+echo "-- dash_test.log --"
+cat /tmp/dash_test.log 2>/dev/null | head -20
+echo "-- LISTEN 5099? --"
+python3.9 - <<'PY'
+for f in ('/proc/net/tcp', '/proc/net/tcp6'):
+    try:
+        for line in open(f).readlines()[1:]:
+            p = line.split()
+            if p[3] == '0A' and int(p[1].split(':')[1], 16) == 5099:
+                print('   5099 LISTEN', f)
+    except Exception as e:
+        print('   ERR', e)
+PY
+echo "-- 127.0.0.1:5099 fetch --"
+python3.9 - <<'PY'
+import urllib.request
+try:
+    r = urllib.request.urlopen('http://127.0.0.1:5099/api/health', timeout=8)
+    print('OK', r.status, r.read()[:200])
+except Exception as e:
+    print('FAIL', type(e).__name__, e)
+PY
+echo "-- surec hâlâ yasiyor mu --"
+if [ -d "/proc/$DPID" ]; then echo "PID $DPID AYAKTA"; else echo "PID $DPID OLDU"; fi
+echo "-- 0.0.0.0 ile dene --"
+DASHBOARD_PORT=5098 BOT_STATE_FILE=/tmp/bot_state.json DASHBOARD_HOST=0.0.0.0 \
+  nohup python3.9 "$P/app/dashboard_server.py" > /tmp/dash_test2.log 2>&1 &
+DPID2=$!
+sleep 8
+cat /tmp/dash_test2.log 2>/dev/null | head -15
+python3.9 - <<'PY'
+import urllib.request
+try:
+    r = urllib.request.urlopen('http://127.0.0.1:5098/api/health', timeout=8)
+    print('0.0.0.0 testi OK', r.status, r.read()[:200])
+except Exception as e:
+    print('0.0.0.0 testi FAIL', type(e).__name__, e)
+PY
+if [ -d "/proc/$DPID2" ]; then echo "PID $DPID2 AYAKTA"; else echo "PID $DPID2 OLDU"; fi
 echo "===== DIAG BITTI ====="

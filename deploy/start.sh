@@ -161,7 +161,8 @@ port_busy() {
 }
 
 PORT=""
-for p in 5000 5001 5002 5003 5004 5005 5010 5020 5030 5040 5050 5060 5070 5080 5090; do
+# 5000'i atla (eski Flask thread'leri TIME_WAIT'te tutar)
+for p in 5001 5002 5003 5004 5005 5010 5020 5030 5040 5050 5060 5070 5080 5090; do
     if ! port_busy "$p"; then
         PORT="$p"
         break

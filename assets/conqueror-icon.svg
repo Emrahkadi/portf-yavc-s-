@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Conqueror">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#080a24"/>
+      <stop offset="100%" stop-color="#03040f"/>
+    </linearGradient>
+    <linearGradient id="horn" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#4dff9e"/>
+      <stop offset="100%" stop-color="#22b872"/>
+    </linearGradient>
+    <linearGradient id="head" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#4dff9e"/>
+      <stop offset="100%" stop-color="#1a8a5a"/>
+    </linearGradient>
+  </defs>
+  <!-- Arka plan daire -->
+  <circle cx="32" cy="32" r="30" fill="url(#bg)" stroke="#4dff9e" stroke-width="1.5" opacity="0.95"/>
+  <!-- Boynuzlar -->
+  <path d="M 18 22 L 14 12 L 20 18 Z" fill="url(#horn)"/>
+  <path d="M 46 22 L 50 12 L 44 18 Z" fill="url(#horn)"/>
+  <!-- Kafa -->
+  <ellipse cx="32" cy="36" rx="16" ry="14" fill="url(#head)"/>
+  <!-- Gozler -->
+  <circle cx="26" cy="34" r="2" fill="#0a1a14"/>
+  <circle cx="38" cy="34" r="2" fill="#0a1a14"/>
+  <circle cx="26.5" cy="33.5" r="0.6" fill="#4dff9e"/>
+  <circle cx="38.5" cy="33.5" r="0.6" fill="#4dff9e"/>
+  <!-- Burun delikleri -->
+  <ellipse cx="29" cy="42" rx="1.2" ry="1.8" fill="#0a1a14"/>
+  <ellipse cx="35" cy="42" rx="1.2" ry="1.8" fill="#0a1a14"/>
+</svg>

@@ -45,13 +45,12 @@ if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
 fi
 
 # --- Bot zaten calisiyor mu? (/proc ile tara) ---
-# Sadece gercek python run_bot.py sureclerini say
 RUNNING=0
 RUNNING_PIDS=""
 for pid_dir in /proc/[0-9]*; do
     PID="${pid_dir#/proc/}"
-    EXE=$(readlink "$pid_dir/exe" 2>/dev/null)
     CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+    # Gercek python + run_bot.py
     case "$CMD" in
         *python*run_bot.py*)
             RUNNING=$((RUNNING + 1))
@@ -62,10 +61,7 @@ done
 
 if [ "$RUNNING" -gt 0 ]; then
     # Bot calisiyor ama dashboard sagligi kontrol edilsin
-    BOT_PORT=$(cat "$APP_DIR/.bot.port" 2>/dev/null || echo 5000)
-    if [ -f "$PUBLIC_DIR/.port" ]; then
-        BOT_PORT=$(cat "$PUBLIC_DIR/.port" 2>/dev/null || echo "$BOT_PORT")
-    fi
+    BOT_PORT=$(cat "$PUBLIC_DIR/.port" 2>/dev/null || echo 5000)
     HEALTH_OK=$($PY -c "
 import urllib.request, sys
 try:
@@ -78,8 +74,7 @@ except Exception:
         log "Bot saglikli (port $BOT_PORT) - degisiklik yok, cikis"
         exit 0
     fi
-    log "Bot calisiyor ama dashboard YANIT VERMIYOR - yeniden baslatilacak"
-    # Bozuk instance'i durdur
+    log "Bot calisiyor ama dashboard YANIT VERMIYOR (PID:$RUNNING_PIDS) - yeniden baslatilacak"
     for pid in $RUNNING_PIDS; do
         kill "$pid" 2>/dev/null || true
     done
@@ -135,17 +130,26 @@ if ! $PY -c "import ccxt, flask, numpy, pandas, dotenv" 2>/dev/null; then
 fi
 
 # --- 5) Bos port bul ---
+# /proc/net/tcp + /proc/net/tcp6 hex port kontrolu
 port_busy() {
+    local hexp
+    hexp=$(printf '%04X' "$1")
+    # LISTEN durumu 0A
+    if grep -qi ":$hexp .* 0A " /proc/net/tcp 2>/dev/null; then
+        return 0
+    fi
+    if grep -qi ":$hexp .* 0A " /proc/net/tcp6 2>/dev/null; then
+        return 0
+    fi
     if command -v ss >/dev/null 2>&1; then
-        ss -ltn 2>/dev/null | grep -q ":$1 "
+        ss -ltn 2>/dev/null | grep -q ":$1[[:space:]]"
         return $?
     fi
-    local hexp=$(printf '%04X' "$1")
-    grep -qi ":$hexp " /proc/net/tcp 2>/dev/null
+    return 1
 }
 
 PORT=""
-for p in 5000 5001 5002 5010 5020 5030 5040 5050 5060 5070 5080 5090; do
+for p in 5000 5001 5002 5003 5004 5005 5010 5020 5030 5040 5050 5060 5070 5080 5090; do
     if ! port_busy "$p"; then
         PORT="$p"
         break

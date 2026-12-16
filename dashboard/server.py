@@ -268,13 +268,20 @@ def start_dashboard(bot_ref=None, port=5000):
             app.run(host=host, port=port, debug=False, use_reloader=False,
                     threaded=True)
         except OSError as e:
-            log.error("[DASHBOARD] Baslatilamadi (port %s): %s", port, e)
-            # Alternatif port dene
-            for alt in (port + 1, port + 10, 5050, 8081):
+            log.error("[DASHBOARD] Port %s kullanilamiyor: %s", port, e)
+            # Alternatif portlar dene
+            for alt in (port + 1, port + 2, port + 10, 5050, 5060, 5070,
+                        5080, 5090, 8081):
                 try:
                     log.warning("[DASHBOARD] Alternatif port deneniyor: %s", alt)
                     app.run(host=host, port=alt, debug=False,
                             use_reloader=False, threaded=True)
+                    # Kullanilan portu dosyaya yaz (proxy okur)
+                    try:
+                        with open('.port', 'w') as fh:
+                            fh.write(str(alt))
+                    except (IOError, OSError):
+                        pass
                     return
                 except OSError:
                     continue

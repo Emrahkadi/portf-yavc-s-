@@ -172,11 +172,11 @@ function auth_login(string $username, string $password): bool
         return false;
     }
 
-    // Kullanici adi karsilastirmasi (sabit zaman icin once hash'le)
+    // Kullanici adi karsilastirmasi (sabit zamanli)
     $userOk = hash_equals($creds['username'], $username);
 
-    // Sifre dogrulama - hash'le karsilastir (sabit zaman, timing attack korumasi)
-    $passOk = hash_equals(auth_password_hash($password), auth_password_hash($creds['password']));
+    // Sifre karsilastirmasi (sabit zamanli)
+    $passOk = hash_equals($creds['password'], $password);
 
     if ($userOk && $passOk) {
         // Oturumu yenile (session fixation korumasi)

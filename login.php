@@ -83,9 +83,12 @@ $brand = 'CONQUEROR';
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 20px;
+        /* Yukseklik kisitli ekranlarda marka ustte kalmasin diye
+           esnek ortalama yerine ustten baslayip ortalamaya esit bosluk */
+        padding: clamp(16px, 4vh, 40px) 20px;
         overflow-x: hidden;
         position: relative;
+        min-height: 100vh;
     }
 
     /* ---------------- arka plan video ---------------- */
@@ -190,6 +193,7 @@ $brand = 'CONQUEROR';
         max-width: 404px;
         position: relative;
         z-index: 1;
+        margin: auto 0;
         animation: rise .6s cubic-bezier(.16,.84,.44,1) both;
     }
 
@@ -365,6 +369,15 @@ $brand = 'CONQUEROR';
 
     @media (max-width: 480px) {
         .card { padding: 22px; }
+    }
+
+    /* Kisa ekranlarda markayi ve alt bilgiyi gizle */
+    @media (max-height: 620px) {
+        .brand { margin-bottom: 14px; }
+        .brand-mark { font-size: clamp(24px, 5vw, 34px); }
+        .brand-sub { display: none; }
+        .foot { display: none; }
+        .card { padding: 20px; }
     }
 </style>
 </head>

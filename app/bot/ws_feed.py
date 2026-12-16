@@ -9,6 +9,7 @@ ccxt.pro gerektirir (asenkron). Kurulu degilse REST'e duser.
 """
 import time
 import threading
+import asyncio
 
 from bot.logger import log
 

@@ -761,8 +761,8 @@ async function update() {
 
         // Futures & Funding
         const fBox = document.getElementById('futBox');
+        const fu = d.futures || {};
         if (fBox) {
-            const fu = d.futures || {};
             if (!fu.enabled) {
                 fBox.innerHTML = '<div class="muted" style="font-size:12px">' +
                     'Futures modu kapali. Aşağıdan açabilir, kaldıraç ve margin ' +

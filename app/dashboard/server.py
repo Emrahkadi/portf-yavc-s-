@@ -6,6 +6,7 @@ import threading
 import json
 import logging
 import os
+import sys
 import time
 import urllib.request
 from datetime import datetime
@@ -318,16 +319,20 @@ def start_dashboard(bot_ref=None, port=5000):
         log.warning("[DASHBOARD] dashboard_server.py bulunamadi - thread modu")
         return _start_dashboard_thread(bot_ref, port, host)
 
-    # Eski dashboard sureclerini oldur
-    for pid_dir in os.listdir('/proc'):
-        if not pid_dir.isdigit():
-            continue
+    # Eski dashboard sureclerini oldur (sadece Linux'ta /proc vardir)
+    if sys.platform != 'win32':
         try:
-            with open('/proc/{0}/cmdline'.format(pid_dir), 'rb') as f:
-                cmd = f.read().decode('utf-8', errors='ignore')
-            if 'dashboard_server.py' in cmd:
-                os.kill(int(pid_dir), 9)
-        except (IOError, OSError, ValueError):
+            for pid_dir in os.listdir('/proc'):
+                if not pid_dir.isdigit():
+                    continue
+                try:
+                    with open('/proc/{0}/cmdline'.format(pid_dir), 'rb') as f:
+                        cmd = f.read().decode('utf-8', errors='ignore')
+                    if 'dashboard_server.py' in cmd:
+                        os.kill(int(pid_dir), 9)
+                except (IOError, OSError, ValueError):
+                    pass
+        except (FileNotFoundError, OSError):
             pass
 
     # Yeni dashboard surecini baslat

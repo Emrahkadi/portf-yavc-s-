@@ -62,8 +62,13 @@ foreach (BLOCKED_DIRS as $dir) {
     }
 }
 
-// --- Giris kontrolu (API ve sayfa) ---
-auth_require_login();
+// --- Giris kontrolu ---
+// API istekleri JSON 401 doner, sayfa istekleri login sayfasina gider
+if (strpos($path, '/api/') === 0 || $path === '/metrics') {
+    auth_require_api();
+} else {
+    auth_require_login();
+}
 
 /**
  * Bot state dosyasini oku (2 sn onbellek ile).

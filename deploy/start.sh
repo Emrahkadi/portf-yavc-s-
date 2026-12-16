@@ -59,11 +59,34 @@ for pid_dir in /proc/[0-9]*; do
 done
 
 if [ "$BOT_RUNNING" = "1" ]; then
-    log "Bot zaten calisiyor - cikis"
-    exit 0
+    # Dashboard sagligi kontrol et
+    CUR_PORT=$(cat "$PUBLIC_DIR/.port" 2>/dev/null || echo 5001)
+    if $PY -c "
+import urllib.request, sys
+try:
+    urllib.request.urlopen('http://127.0.0.1:$CUR_PORT/api/health', timeout=8).read()
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+" 2>/dev/null; then
+        log "Bot saglikli (port $CUR_PORT) - cikis"
+        exit 0
+    fi
+    log "Bot var ama dashboard sagliksiz - temizleniyor"
+    # Tum bot/proxy/dashboard sureclerini oldur
+    for pid_dir in /proc/[0-9]*; do
+        PID="${pid_dir#/proc/}"
+        CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+        case "$CMD" in
+            *run_bot.py*|*dashboard_server.py*|*proxy.py*)
+                kill -9 "$PID" 2>/dev/null || true
+                ;;
+        esac
+    done
+    sleep 5
 fi
 
-log "Bot calismiyor - baslatiliyor"
+log "Bot baslatiliyor"
 
 # --- .env ---
 if [ -f "$PUBLIC_DIR/.env" ]; then

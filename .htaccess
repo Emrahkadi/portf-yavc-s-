@@ -7,7 +7,7 @@ DirectoryIndex index.php
 
 <IfModule mod_rewrite.c>
     RewriteEngine On
-    # Gercek dosya/dizin varsa dokunma (web/, vb.)
+    # Gercek dosya/dizin varsa dokunma
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^ index.php [L]
@@ -16,17 +16,42 @@ DirectoryIndex index.php
 # --- Guvenlik basliklari ---
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
-    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set X-Frame-Options "DENY"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()"
+    Header always set Cross-Origin-Resource-Policy "same-origin"
+    Header unset X-Powered-By
+    Header always unset Server
+</IfModule>
+
+# --- HTTP -> HTTPS (yoksay host, shared hosting zaten yonlendiriyor) ---
+<IfModule mod_rewrite.c>
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
 </IfModule>
 
 # --- Gizli dosyalari engelle ---
-<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$|bot_state\.json$|bot_cmd\.json$">
+<FilesMatch "^\.env|\.git|credentials|secret|\.key$|^\.port$|proxy\.py$|bot_state\.json$|bot_cmd\.json$|\.restart$|composer\.(json|lock)$">
     Require all denied
 </FilesMatch>
 
 # --- Hassas dizinleri engelle (bot kodu web'e acik olmamali) ---
 RedirectMatch 404 ^/(app|data|logs|venv|__pycache__|bot|tools|deploy|docs|monitoring|inc)/
+
+# --- Sadece izin verilen dosya turleri (statik medya) ---
+<FilesMatch "\.(mp4|webm|svg|js|css|woff2?|png|jpe?g|webp|ico)$">
+    Require all granted
+</FilesMatch>
+
+# --- Apache limitleri (baglantı korumasi) ---
+<IfModule mod_limit_req.c>
+    # Tek IP: 120 istek / 60 saniye
+    LimitReqBodySize 1048576
+</IfModule>
+
+# --- Dizin listelemesini kapat ---
+Options -Indexes
 
 # --- Giris sayfasi ve oturum kapatma ---
 RedirectMatch 301 ^/giris$ /login.php

@@ -4,62 +4,140 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BTC Trading Bot - Dashboard</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
-<script src="/static/app.js"></script>
+<title>CONQUEROR - BTC Trading Bot</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#050519">
+<link rel="icon" href="/static/conqueror.svg">
+<script src="/static/chart.umd.min.js"></script>
+<script src="/static/app.js" defer></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+        --bg: #070a1c;
+        --bg-2: #0b1024;
+        --card: rgba(14, 19, 40, .78);
+        --card-solid: #0e1328;
+        --border: rgba(77, 255, 158, .14);
+        --border-strong: rgba(77, 255, 158, .3);
+        --text: #e8fff4;
+        --muted: #8496ab;
+        --neon: #4dff9e;
+        --neon-soft: #7effc0;
+        --red: #ff5f56;
+        --green: #3fb950;
+        --amber: #d29922;
+        --blue: #1f6feb;
+    }
     body {
         font-family: 'Segoe UI', system-ui, sans-serif;
-        background: #0d1117; color: #e6edf3; padding: 20px;
+        background:
+            radial-gradient(ellipse 60% 45% at 15% -5%, rgba(77,255,158,.09), transparent),
+            radial-gradient(ellipse 50% 40% at 90% 0%, rgba(31,111,235,.08), transparent),
+            linear-gradient(170deg, var(--bg-2) 0%, var(--bg) 60%, #04060f 100%);
+        background-attachment: fixed;
+        color: var(--text); padding: 18px;
+        min-height: 100vh;
     }
     .header {
         display: flex; justify-content: space-between; align-items: center;
-        margin-bottom: 20px; flex-wrap: wrap; gap: 10px;
+        margin-bottom: 18px; flex-wrap: wrap; gap: 12px;
     }
-    h1 { font-size: 22px; }
+    .brand {
+        font-family: 'Segoe UI Black', 'Arial Black', Impact, sans-serif;
+        font-size: 26px; font-weight: 900; font-style: italic; letter-spacing: 1.5px;
+        background: linear-gradient(100deg, var(--neon) 0%, var(--neon-soft) 45%, #22b872 100%);
+        -webkit-background-clip: text; background-clip: text; color: transparent;
+        filter: drop-shadow(0 0 14px rgba(77,255,158,.32));
+        margin-right: 12px;
+    }
+    h1 { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .badge {
-        padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: bold;
-        background: #238636; color: white;
+        padding: 5px 12px; border-radius: 20px; font-size: 11px; font-weight: 700;
+        background: var(--green); color: #04120a;
+        border: 1px solid rgba(255,255,255,.08);
+        letter-spacing: .3px;
     }
-    .badge.stopped { background: #6e7681; }
-    .mode { background: #1f6feb; }
-    .grid { display: grid; gap: 15px; }
-    .cards { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 15px; }
+    .badge.stopped { background: #4a5568; color: #cbd5e0; }
+    .mode { background: var(--blue); color: white; }
+    .mode-live { background: var(--red); color: white; }
+    .mode-paper { background: var(--amber); color: white; }
+    #watchBadge { background: rgba(247,147,26,.16); color: var(--amber); border: 1px solid rgba(247,147,26,.35); }
+    .grid { display: grid; gap: 14px; }
+    .cards { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); margin-bottom: 14px; }
     .cols { grid-template-columns: 2fr 1fr; }
-    @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+    @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
     .card {
-        background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 15px;
+        background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+        padding: 15px; backdrop-filter: blur(8px);
+        box-shadow: 0 8px 26px rgba(0,0,0,.35);
+        transition: border-color .25s, transform .25s, box-shadow .25s;
     }
+    .card:hover { border-color: var(--border-strong); }
     .card h3 {
-        font-size: 11px; text-transform: uppercase; color: #8b949e;
-        margin-bottom: 8px; letter-spacing: 0.5px;
+        font-size: 10.5px; text-transform: uppercase; color: var(--muted);
+        margin-bottom: 9px; letter-spacing: 1px; font-weight: 700;
+        display: flex; align-items: center; justify-content: space-between;
     }
-    .value { font-size: 24px; font-weight: bold; }
-    .profit { color: #3fb950; }
-    .loss { color: #f85149; }
-    .muted { color: #8b949e; font-size: 12px; }
-    canvas { max-height: 300px; }
+    .value {
+        font-size: 25px; font-weight: 700; letter-spacing: -.5px;
+        font-variant-numeric: tabular-nums;
+    }
+    .profit { color: var(--green); }
+    .loss { color: var(--red); }
+    .muted { color: var(--muted); font-size: 12px; }
+    canvas { max-height: 320px; }
+    .chart-head {
+        display: flex; align-items: center; justify-content: space-between;
+        flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+    }
+    .chart-head h3 { margin: 0; }
+    .chart-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tool-btn {
+        padding: 4px 10px; font-size: 11px; font-weight: 600;
+        background: rgba(77,255,158,.08); color: var(--neon-soft);
+        border: 1px solid var(--border); border-radius: 7px; cursor: pointer;
+        transition: background .16s, border-color .16s, color .16s;
+    }
+    .tool-btn:hover { background: rgba(77,255,158,.16); border-color: var(--border-strong); }
+    .tool-btn.active { background: rgba(247,147,26,.16); color: var(--amber); border-color: rgba(247,147,26,.4); }
+    .chart-hint {
+        font-size: 10.5px; color: var(--muted); opacity: .8;
+        margin-top: 8px; display: flex; align-items: center; gap: 6px;
+    }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid #21262d; }
-    th { color: #8b949e; font-size: 11px; text-transform: uppercase; }
+    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid rgba(77,255,158,.08); }
+    th { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; }
+    tbody tr { transition: background .15s; }
+    tbody tr:hover { background: rgba(77,255,158,.04); }
     .scroll { max-height: 320px; overflow-y: auto; }
+    .scroll::-webkit-scrollbar { width: 7px; }
+    .scroll::-webkit-scrollbar-track { background: rgba(255,255,255,.03); }
+    .scroll::-webkit-scrollbar-thumb { background: rgba(77,255,158,.25); border-radius: 4px; }
     .log-item {
-        display: flex; gap: 10px; padding: 5px 8px; border-left: 2px solid #30363d;
-        font-size: 12px; font-family: 'Consolas', monospace;
+        display: flex; gap: 10px; padding: 5px 8px; border-left: 2px solid rgba(77,255,158,.4);
+        font-size: 11.5px; font-family: 'Consolas', monospace;
+        animation: fadeIn .3s ease;
     }
-    .log-ERROR { border-color: #f85149; }
-    .log-WARNING { border-color: #d29922; }
-    .log-info { border-color: #3fb950; }
-    .log-time { color: #6e7681; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; } }
+    .log-ERROR { border-color: var(--red); }
+    .log-WARNING { border-color: var(--amber); }
+    .log-info { border-color: var(--green); }
+    .log-time { color: var(--muted); flex-shrink: 0; }
     .btn {
-        padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer;
-        font-size: 13px; font-weight: bold; color: white; margin-left: 5px;
+        padding: 8px 15px; border: none; border-radius: 8px; cursor: pointer;
+        font-size: 12px; font-weight: 700; color: white; margin-left: 4px;
+        transition: transform .12s, filter .18s, opacity .18s;
+        border: 1px solid rgba(255,255,255,.08);
     }
-    .btn-start { background: #238636; }
-    .btn-stop { background: #da3633; }
-    .btn-pause { background: #9e6a03; }
+    .btn:hover { filter: brightness(1.12); }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-start { background: var(--green); color: #04120a; }
+    .btn-stop { background: var(--red); }
+    .btn-pause { background: var(--amber); color: #1c1206; }
     .btn-emergency { background: #6e2b8b; }
+    .btn-outline { background: transparent; color: var(--muted); border-color: var(--border); }
+    .btn-outline:hover { color: var(--neon); border-color: var(--border-strong); }
     .learn-row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
     .learn-badge { padding: 2px 8px; border-radius: 10px; font-size: 11px; background: #1f6feb; color: white; }
     .learn-badge.active { background: #238636; }
@@ -70,36 +148,66 @@
     .conf-bar.danger div { background: #f85149; }
     .toast {
         position: fixed; top: 20px; right: 20px; padding: 12px 20px;
-        border-radius: 6px; color: white; font-weight: bold; z-index: 9999;
-        opacity: 0; transform: translateX(100px); transition: all 0.3s;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+        border-radius: 10px; color: white; font-weight: 700; font-size: 13px; z-index: 9999;
+        opacity: 0; transform: translateX(100px); transition: all .3s cubic-bezier(.2,.9,.3,1);
+        box-shadow: 0 8px 26px rgba(0,0,0,.5);
+        border: 1px solid rgba(255,255,255,.1);
+        max-width: 340px;
     }
     .toast.show { opacity: 1; transform: translateX(0); }
-    .toast-success { background: #238636; }
-    .toast-error { background: #da3633; }
-    .toast-info { background: #1f6feb; }
+    .toast-success { background: linear-gradient(135deg, #2ea043, #238636); }
+    .toast-error { background: linear-gradient(135deg, #f85149, #da3633); }
+    .toast-info { background: linear-gradient(135deg, #1f6feb, #1158c7); }
 
-    .mode-paper { background: #9e6a03; }
-    .mode-live { background: #da3633; }
-    .signal-buy { color: #3fb950; }
-    .signal-sell { color: #f85149; }
-    .signal-hold { color: #8b949e; }
-    .progress { height: 6px; background: #21262d; border-radius: 3px; overflow: hidden; margin-top: 6px; }
-    .progress div { height: 100%; background: #3fb950; }
-    .progress.warn div { background: #d29922; }
-    .progress.danger div { background: #f85149; }
+    .mode-paper { background: var(--amber); color: #1c1206; }
+    .mode-live { background: var(--red); }
+    .signal-buy { color: var(--green); }
+    .signal-sell { color: var(--red); }
+    .signal-hold { color: var(--muted); }
+    .progress { height: 6px; background: rgba(255,255,255,.07); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+    .progress div { height: 100%; background: var(--green); transition: width .4s ease; }
+    .progress.warn div { background: var(--amber); }
+    .progress.danger div { background: var(--red); }
+    .conf-bar { background: rgba(255,255,255,.07); }
+    .learn-badge { background: var(--blue); }
+    .learn-badge.active { background: var(--green); color: #04120a; }
+    .learn-badge.dim { background: rgba(255,255,255,.08); color: var(--muted); }
+    .conn-dot {
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: 11px; color: var(--muted);
+    }
+    .conn-dot i {
+        width: 7px; height: 7px; border-radius: 50%;
+        background: var(--neon); display: inline-block;
+        animation: pulseDot 2s ease-in-out infinite;
+    }
+    .conn-dot.off i { background: var(--red); animation: none; }
+    @keyframes pulseDot {
+        0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(77,255,158,.5); }
+        50% { opacity: .5; box-shadow: 0 0 0 5px rgba(77,255,158,0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
 </style>
 </head>
 <body>
 <div class="header">
-    <h1>BTC Trading Bot <span class="badge mode" id="mode">DEMO</span> <span class="badge" id="watchBadge" style="display:none">👁 İZLEME MODU</span></h1>
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <span class="brand">CONQUEROR</span>
+        <h1>
+            <span class="badge mode" id="mode">DEMO</span>
+            <span class="badge" id="watchBadge" style="display:none">👁 İZLEME MODU</span>
+            <span class="conn-dot" id="connDot"><i></i><span id="connText">Bağlanıyor...</span></span>
+        </h1>
+    </div>
     <div>
         <span class="badge" id="status">Başlatılıyor...</span>
         <button class="btn btn-start" onclick="control('start')">▶ Başlat</button>
         <button class="btn btn-pause" onclick="control('pause')">⏸ Duraklat</button>
         <button class="btn btn-stop" onclick="control('stop')">⏹ Durdur</button>
         <button class="btn btn-emergency" onclick="emergency()">🚨 ACİL DURDUR</button>
-        <a href="/logout.php" class="btn btn-stop" style="text-decoration:none">⎋ Çıkış</a>
+        <a href="/logout.php" class="btn btn-outline" style="text-decoration:none">⎋ Çıkış</a>
     </div>
 </div>
 
@@ -139,8 +247,19 @@
 <div class="grid cols">
     <div class="grid">
         <div class="card">
-            <h3>Fiyat Grafiği</h3>
+            <div class="chart-head">
+                <h3>Fiyat Grafiği &amp; Grid Seviyeleri</h3>
+                <div class="chart-tools">
+                    <button class="tool-btn active" id="btnGrid" onclick="toggleGridLevels()">Grid Seviyeleri</button>
+                    <button class="tool-btn" id="btnBuy" onclick="togglePoints('buy')">Alış</button>
+                    <button class="tool-btn" id="btnSell" onclick="togglePoints('sell')">Satış</button>
+                    <button class="tool-btn" onclick="resetChart()">Sıfırla</button>
+                </div>
+            </div>
             <canvas id="priceChart"></canvas>
+            <div class="chart-hint">
+                💡 Grafikteki turuncu çizgiye tıklayarak o grid seviyesini gizleyebilir / gösterebilirsiniz
+            </div>
         </div>
         <div class="card">
             <h3>İşlem Geçmişi</h3>

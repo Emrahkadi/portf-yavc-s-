@@ -54,7 +54,8 @@ foreach (BLOCKED_FILES as $needle) {
     }
 }
 const BLOCKED_DIRS = ['/app', '/bot', '/tools', '/deploy', '/docs', '/data',
-                      '/logs', '/venv', '/monitoring', '/__pycache__', '/inc'];
+                      '/logs', '/venv', '/monitoring', '/__pycache__', '/inc',
+                      '/ratelimit'];
 foreach (BLOCKED_DIRS as $dir) {
     if (strpos($path, $dir) === 0) {
         http_response_code(404);
@@ -65,9 +66,30 @@ foreach (BLOCKED_DIRS as $dir) {
 // --- Giris kontrolu ---
 // API istekleri JSON 401 doner, sayfa istekleri login sayfasina gider
 if (strpos($path, '/api/') === 0 || $path === '/metrics') {
+    // Genel istek hiz sinirlama (IP bazli)
+    if (auth_rate_check('api', AUTH_MAX_REQ, AUTH_REQ_WINDOW)) {
+        http_response_code(429);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Retry-After: 60');
+        echo json_encode(['error' => 'Cok fazla istek - biraz bekleyin']);
+        exit;
+    }
     auth_require_api();
 } else {
     auth_require_login();
+}
+
+// --- Yazma istekleri icin CSRF korumasi ---
+$isWrite = ($method === 'POST' || $method === 'PUT' || $method === 'DELETE'
+            || $method === 'PATCH');
+if ($isWrite && strpos($path, '/api/') === 0) {
+    $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf'] ?? null);
+    if (!auth_verify_csrf(is_string($token) ? $token : null)) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['error' => 'Guvenlik dogrulama basarisiz - sayfayi yenileyin']);
+        exit;
+    }
 }
 
 /**
@@ -160,6 +182,11 @@ if ($path === '/api/health') {
         'state_age'  => $m['age'],
         'fresh'      => $fresh,
     ]);
+}
+
+// --- /api/csrf (POST korumasi icin token) ---
+if ($path === '/api/csrf') {
+    json_out(['token' => auth_csrf_token()]);
 }
 
 // --- /api/status (frontend'in kullandigi endpoint) ---
@@ -312,6 +339,67 @@ if ($path === '/static/app.js') {
     http_response_code(404);
     header('Content-Type: application/javascript; charset=utf-8');
     echo '/* app.js bulunamadi */';
+    exit;
+}
+
+// --- /static/chart.umd.min.js (yerel Chart.js) ---
+if ($path === '/static/chart.umd.min.js') {
+    $file = WEB_DIR . '/static/chart.umd.min.js';
+    if (is_readable($file)) {
+        header('Content-Type: application/javascript; charset=utf-8');
+        header('Cache-Control: public, max-age=604800');
+        readfile($file);
+        exit;
+    }
+    http_response_code(404);
+    exit;
+}
+
+// --- /static/conqueror.svg (poster / fallback) ---
+if ($path === '/static/conqueror.svg') {
+    $file = WEB_DIR . '/static/conqueror.svg';
+    if (is_readable($file)) {
+        header('Content-Type: image/svg+xml; charset=utf-8');
+        header('Cache-Control: public, max-age=604800');
+        readfile($file);
+        exit;
+    }
+    http_response_code(404);
+    exit;
+}
+
+// --- /static/media/* (video vb) ---
+if (strpos($path, '/static/media/') === 0) {
+    $rel = substr($path, strlen('/static/media/'));
+    // Path traversal engeli
+    if ($rel === '' || strpos($rel, '..') !== false || strpos($rel, '/') !== false) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+    $file = WEB_DIR . '/static/media/' . $rel;
+    if (!is_readable($file)) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+    $types = [
+        'mp4'  => 'video/mp4',
+        'webm' => 'video/webm',
+        'ogv'  => 'video/ogg',
+        'jpg'  => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png'  => 'image/png',
+        'webp' => 'image/webp',
+    ];
+    if (!isset($types[$ext])) {
+        http_response_code(404);
+        exit('Not Found');
+    }
+    header('Content-Type: ' . $types[$ext]);
+    header('Content-Length: ' . filesize($file));
+    header('Accept-Ranges: bytes');
+    header('Cache-Control: public, max-age=604800');
+    readfile($file);
     exit;
 }
 

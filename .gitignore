@@ -32,6 +32,7 @@ openapi_cache.json
 # ============================================
 data/audit/
 data/*.json
+data/ratelimit/
 !data/.gitkeep
 *.db
 *.sqlite

@@ -1,7 +1,10 @@
 <?php
 /**
  * ============================================
- * BTC Trading Bot - Giris Sayfasi
+ * CONQUEROR - BTC Trading Bot Giris Ekrani
+ * ============================================
+ * Arka planda animasyonlu Conqueror videosu, marka ismi ve
+ * sifreli giris formu.
  * ============================================
  */
 declare(strict_types=1);
@@ -21,17 +24,13 @@ if ($next === '' || $next[0] !== '/' || strpos($next, '//') === 0) {
     $next = '/';
 }
 
-$lockout = auth_lockout_seconds();
-if ($lockout > 0) {
-    $error = 'Cok fazla basarisiz deneme. Lutfen ' . $lockout . ' saniye bekleyin.';
-}
-
 // POST - giris islemi
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (!auth_verify_csrf($_POST['csrf'] ?? null)) {
+    // IP bazli hiz sinirlama
+    if (auth_rate_check('login_page', AUTH_MAX_LOGIN, AUTH_WINDOW)) {
+        $error = 'Cok fazla deneme. Lutfen birkac dakika bekleyin.';
+    } elseif (!auth_verify_csrf($_POST['csrf'] ?? null)) {
         $error = 'Guvenlik dogrulama basarisiz. Lutfen tekrar deneyin.';
-    } elseif (auth_lockout_seconds() > 0) {
-        $error = 'Cok fazla basarisiz deneme. Lutfen ' . auth_lockout_seconds() . ' saniye bekleyin.';
     } else {
         $username = trim((string) ($_POST['username'] ?? ''));
         $password = (string) ($_POST['password'] ?? '');
@@ -42,170 +41,206 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header('Location: ' . $next);
             exit;
         } else {
+            // Genel mesaj - hangisinin yanlis oldugunu sasmaz
             $error = 'Kullanici adi veya sifre hatali.';
         }
     }
 }
 
 $csrf = auth_csrf_token();
+$brand = 'CONQUEROR';
 ?>
 <!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Giris - BTC Trading Bot</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#128200;</text></svg>">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#050519">
+<title>Giriş - CONQUEROR</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐂</text></svg>">
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     :root {
-        --bg: #0a0e14;
-        --bg-2: #0f141c;
-        --card: #131a24;
-        --border: #212c3a;
-        --text: #e6edf3;
-        --muted: #8b98a9;
-        --accent: #f7931a;
-        --accent-2: #ffb340;
-        --danger: #f85149;
-        --ok: #3fb950;
+        --bg: #050519;
+        --neon: #4dff9e;
+        --neon-soft: #7effc0;
+        --neon-dim: rgba(77, 255, 158, .14);
+        --text: #e8fff4;
+        --muted: #7f93a8;
+        --danger: #ff6b6b;
+        --card: rgba(8, 12, 30, .82);
+        --border: rgba(77, 255, 158, .18);
     }
 
+    html, body { height: 100%; }
+
     body {
-        min-height: 100vh;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px;
-        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-        background:
-            radial-gradient(ellipse 80% 60% at 50% -10%, rgba(247, 147, 26, 0.13), transparent),
-            radial-gradient(ellipse 60% 50% at 90% 100%, rgba(31, 111, 235, 0.08), transparent),
-            var(--bg);
-        color: var(--text);
+        padding: 20px;
+        overflow-x: hidden;
         position: relative;
-        overflow: hidden;
     }
 
-    /* Arka plan grid */
-    body::before {
-        content: '';
+    /* ---------------- arka plan video ---------------- */
+    .bg-video {
         position: fixed;
         inset: 0;
-        background-image:
-            linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
-            linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px);
-        background-size: 44px 44px;
-        pointer-events: none;
-        mask-image: radial-gradient(ellipse 70% 60% at 50% 45%, #000 40%, transparent 100%);
+        z-index: -3;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        filter: saturate(1.15) brightness(.62);
     }
 
+    .bg-fallback {
+        position: fixed;
+        inset: 0;
+        z-index: -4;
+        background:
+            radial-gradient(ellipse 70% 55% at 50% 30%, rgba(77,255,158,.13), transparent),
+            radial-gradient(ellipse 60% 50% at 85% 90%, rgba(30,90,160,.12), transparent),
+            linear-gradient(160deg, #0a0c2a 0%, #050519 55%, #02030c 100%);
+    }
+
+    /* karartma katmani */
+    .bg-veil {
+        position: fixed;
+        inset: 0;
+        z-index: -2;
+        background:
+            radial-gradient(ellipse 60% 50% at 50% 45%, rgba(3,6,20,.55), rgba(2,3,12,.86)),
+            linear-gradient(180deg, rgba(2,3,12,.45) 0%, rgba(2,3,12,.75) 100%);
+        backdrop-filter: blur(1.5px);
+    }
+
+    /* ---------------- marka ---------------- */
+    .brand {
+        text-align: center;
+        margin-bottom: 22px;
+    }
+
+    .brand-mark {
+        display: inline-block;
+        font-family: 'Segoe UI Black', 'Arial Black', Impact, sans-serif;
+        font-size: clamp(30px, 7vw, 46px);
+        font-weight: 900;
+        font-style: italic;
+        letter-spacing: 2px;
+        line-height: 1;
+        background: linear-gradient(100deg, var(--neon) 0%, var(--neon-soft) 42%, #22b872 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 0 18px rgba(77, 255, 158, .38));
+        animation: brandPulse 4s ease-in-out infinite;
+    }
+
+    @keyframes brandPulse {
+        0%, 100% { filter: drop-shadow(0 0 16px rgba(77,255,158,.32)); }
+        50%      { filter: drop-shadow(0 0 26px rgba(77,255,158,.55)); }
+    }
+
+    .brand-sub {
+        margin-top: 9px;
+        font-size: 12px;
+        letter-spacing: 3.2px;
+        text-transform: uppercase;
+        color: var(--muted);
+        font-weight: 600;
+    }
+
+    .live-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        margin-top: 13px;
+        padding: 5px 13px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 1.4px;
+        text-transform: uppercase;
+        color: var(--neon);
+        background: var(--neon-dim);
+        border: 1px solid var(--border);
+    }
+
+    .live-dot {
+        width: 6px; height: 6px;
+        border-radius: 50%;
+        background: var(--neon);
+        animation: dot 1.8s ease-in-out infinite;
+    }
+
+    @keyframes dot {
+        0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(77,255,158,.5); }
+        50%      { opacity: .5; box-shadow: 0 0 0 6px rgba(77,255,158,0); }
+    }
+
+    /* ---------------- kart ---------------- */
     .wrap {
         width: 100%;
-        max-width: 420px;
+        max-width: 404px;
         position: relative;
         z-index: 1;
-        animation: rise .55s cubic-bezier(.16,.84,.44,1) both;
+        animation: rise .6s cubic-bezier(.16,.84,.44,1) both;
     }
 
     @keyframes rise {
-        from { opacity: 0; transform: translateY(22px); }
+        from { opacity: 0; transform: translateY(24px); }
         to   { opacity: 1; transform: translateY(0); }
     }
 
-    .brand {
-        text-align: center;
-        margin-bottom: 26px;
-    }
-
-    .logo {
-        width: 74px;
-        height: 74px;
-        margin: 0 auto 16px;
-        border-radius: 20px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 38px;
-        background: linear-gradient(145deg, rgba(247,147,26,.22), rgba(247,147,26,.05));
-        border: 1px solid rgba(247,147,26,.35);
-        box-shadow: 0 0 0 8px rgba(247,147,26,.04), 0 14px 34px rgba(0,0,0,.5);
-    }
-
-    .brand h1 {
-        font-size: 23px;
-        font-weight: 700;
-        letter-spacing: -.4px;
-    }
-
-    .brand p {
-        margin-top: 7px;
-        font-size: 13.5px;
-        color: var(--muted);
-    }
-
-    .brand .live {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        margin-top: 12px;
-        padding: 5px 12px;
-        border-radius: 999px;
-        font-size: 11.5px;
-        font-weight: 600;
-        letter-spacing: .4px;
-        text-transform: uppercase;
-        color: var(--accent-2);
-        background: rgba(247,147,26,.1);
-        border: 1px solid rgba(247,147,26,.28);
-    }
-
-    .dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--accent);
-        animation: pulse 1.9s ease-in-out infinite;
-    }
-
-    @keyframes pulse {
-        0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(247,147,26,.5); }
-        50%      { opacity: .55; box-shadow: 0 0 0 5px rgba(247,147,26,0); }
-    }
-
     .card {
-        background: linear-gradient(180deg, var(--card), var(--bg-2));
+        background: var(--card);
         border: 1px solid var(--border);
-        border-radius: 16px;
-        padding: 30px;
-        box-shadow: 0 22px 55px rgba(0,0,0,.55);
+        border-radius: 18px;
+        padding: 28px;
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        box-shadow:
+            0 26px 60px rgba(0,0,0,.6),
+            inset 0 1px 0 rgba(255,255,255,.05);
     }
 
     .alert {
         display: flex;
-        align-items: flex-start;
         gap: 10px;
+        align-items: flex-start;
         padding: 12px 14px;
         margin-bottom: 20px;
-        border-radius: 10px;
-        font-size: 13.5px;
+        border-radius: 11px;
+        font-size: 13px;
         line-height: 1.45;
-        background: rgba(248,81,73,.1);
-        border: 1px solid rgba(248,81,73,.32);
-        color: #ffb4ae;
+        background: rgba(255,107,107,.1);
+        border: 1px solid rgba(255,107,107,.32);
+        color: #ffb3b3;
+        animation: shake .4s ease;
+    }
+
+    @keyframes shake {
+        0%, 100% { transform: translateX(0); }
+        25%      { transform: translateX(-5px); }
+        75%      { transform: translateX(5px); }
     }
 
     .alert svg { flex-shrink: 0; margin-top: 1px; }
 
-    .field { margin-bottom: 17px; }
+    .field { margin-bottom: 16px; }
 
     .field label {
         display: block;
-        margin-bottom: 8px;
-        font-size: 12px;
-        font-weight: 600;
-        letter-spacing: .5px;
+        margin-bottom: 7px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
         text-transform: uppercase;
         color: var(--muted);
     }
@@ -219,6 +254,7 @@ $csrf = auth_csrf_token();
         transform: translateY(-50%);
         color: var(--muted);
         pointer-events: none;
+        transition: color .2s;
     }
 
     input[type="text"], input[type="password"] {
@@ -227,29 +263,31 @@ $csrf = auth_csrf_token();
         font-size: 14.5px;
         font-family: inherit;
         color: var(--text);
-        background: #0b1119;
-        border: 1px solid var(--border);
-        border-radius: 10px;
+        background: rgba(3, 6, 18, .8);
+        border: 1px solid rgba(120, 150, 180, .16);
+        border-radius: 11px;
         outline: none;
         transition: border-color .18s, box-shadow .18s, background .18s;
     }
 
-    input::placeholder { color: #55606f; }
+    input::placeholder { color: #4e5c6e; }
 
-    input[type="text"]:focus, input[type="password"]:focus {
-        border-color: rgba(247,147,26,.6);
-        background: #0d141d;
-        box-shadow: 0 0 0 3px rgba(247,147,26,.13);
+    input:focus {
+        border-color: rgba(77, 255, 158, .55);
+        background: rgba(3, 6, 18, .95);
+        box-shadow: 0 0 0 3px rgba(77, 255, 158, .12);
     }
+
+    .input-wrap:focus-within > svg { color: var(--neon); }
 
     .toggle {
         position: absolute;
-        right: 8px;
+        right: 7px;
         top: 50%;
         transform: translateY(-50%);
-        padding: 7px;
+        padding: 8px;
         border: 0;
-        border-radius: 7px;
+        border-radius: 8px;
         background: transparent;
         color: var(--muted);
         cursor: pointer;
@@ -257,61 +295,93 @@ $csrf = auth_csrf_token();
         transition: color .15s, background .15s;
     }
 
-    .toggle:hover { color: var(--text); background: rgba(255,255,255,.06); }
+    .toggle:hover { color: var(--neon); background: rgba(77,255,158,.09); }
 
     .btn {
         width: 100%;
         margin-top: 6px;
         padding: 13px 16px;
-        font-size: 15px;
-        font-weight: 650;
+        font-size: 14.5px;
+        font-weight: 700;
         font-family: inherit;
-        color: #1c1206;
-        background: linear-gradient(135deg, var(--accent-2), var(--accent));
+        letter-spacing: .5px;
+        color: #04120a;
+        background: linear-gradient(135deg, var(--neon-soft), var(--neon) 55%, #29c97e);
         border: 0;
-        border-radius: 10px;
+        border-radius: 11px;
         cursor: pointer;
-        transition: transform .12s, box-shadow .18s, filter .18s;
-        box-shadow: 0 8px 22px rgba(247,147,26,.24);
+        transition: transform .12s, box-shadow .2s, filter .18s;
+        box-shadow: 0 8px 24px rgba(77, 255, 158, .22);
+        position: relative;
+        overflow: hidden;
     }
 
-    .btn:hover { filter: brightness(1.07); box-shadow: 0 10px 28px rgba(247,147,26,.34); }
+    .btn::after {
+        content: '';
+        position: absolute;
+        top: 0; left: -120%;
+        width: 60%; height: 100%;
+        background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent);
+        animation: sheen 3.6s ease-in-out infinite;
+    }
+
+    @keyframes sheen {
+        0%, 70%  { left: -120%; }
+        100%     { left: 130%; }
+    }
+
+    .btn:hover { filter: brightness(1.08); box-shadow: 0 10px 30px rgba(77,255,158,.34); }
     .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: .55; cursor: wait; }
 
     .meta {
-        margin-top: 22px;
-        padding-top: 18px;
-        border-top: 1px solid var(--border);
+        margin-top: 20px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(120, 150, 180, .12);
         display: flex;
         align-items: center;
         justify-content: space-between;
-        font-size: 12.5px;
+        font-size: 12px;
         color: var(--muted);
     }
 
-    .meta a {
-        color: var(--accent-2);
-        text-decoration: none;
-        font-weight: 600;
-    }
-
+    .meta a { color: var(--neon); text-decoration: none; font-weight: 600; }
     .meta a:hover { text-decoration: underline; }
 
     .foot {
-        margin-top: 22px;
+        margin-top: 18px;
         text-align: center;
-        font-size: 12px;
-        color: #5b6675;
+        font-size: 11.5px;
+        color: #566274;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+            animation-duration: .01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: .01ms !important;
+        }
+    }
+
+    @media (max-width: 480px) {
+        .card { padding: 22px; }
     }
 </style>
 </head>
 <body>
+<!-- arka plan -->
+<div class="bg-fallback"></div>
+<video class="bg-video" autoplay muted loop playsinline preload="auto"
+       poster="/static/conqueror.svg" aria-hidden="true">
+    <source src="/static/media/conqueror.mp4" type="video/mp4">
+</video>
+<div class="bg-veil"></div>
+
 <div class="wrap">
     <div class="brand">
-        <div class="logo">&#128200;</div>
-        <h1>BTC Trading Bot</h1>
-        <p>Trading dashboard paneline erisin</p>
-        <span class="live"><span class="dot"></span>Canli Sistem</span>
+        <div class="brand-mark"><?= htmlspecialchars($brand, ENT_QUOTES, 'UTF-8') ?></div>
+        <div class="brand-sub">BTC Grid Trading Bot</div>
+        <span class="live-badge"><span class="live-dot"></span>Canlı Sistem</span>
     </div>
 
     <div class="card">
@@ -324,30 +394,31 @@ $csrf = auth_csrf_token();
         </div>
         <?php endif; ?>
 
-        <form method="post" action="/login.php?next=<?= urlencode($next) ?>" autocomplete="on">
+        <form method="post" action="/login.php?next=<?= urlencode($next) ?>"
+              autocomplete="on" id="loginForm">
             <input type="hidden" name="csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
 
             <div class="field">
-                <label for="username">Kullanici Adi</label>
+                <label for="username">Kullanıcı Adı</label>
                 <div class="input-wrap">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
                     </svg>
-                    <input type="text" id="username" name="username" placeholder="Kullanici adinizi girin"
+                    <input type="text" id="username" name="username" placeholder="Kullanıcı adınızı girin"
                            value="<?= htmlspecialchars((string) ($_POST['username'] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
-                           required autofocus autocomplete="username">
+                           required autofocus autocomplete="username" maxlength="64">
                 </div>
             </div>
 
             <div class="field">
-                <label for="password">Sifre</label>
+                <label for="password">Şifre</label>
                 <div class="input-wrap">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
                     </svg>
-                    <input type="password" id="password" name="password" placeholder="Sifrenizi girin"
-                           required autocomplete="current-password">
-                    <button type="button" class="toggle" id="togglePw" aria-label="Sifreyi goster">
+                    <input type="password" id="password" name="password" placeholder="Şifrenizi girin"
+                           required autocomplete="current-password" maxlength="256">
+                    <button type="button" class="toggle" id="togglePw" aria-label="Şifreyi göster">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
                         </svg>
@@ -355,29 +426,52 @@ $csrf = auth_csrf_token();
                 </div>
             </div>
 
-            <button type="submit" class="btn">Giris Yap</button>
+            <button type="submit" class="btn" id="submitBtn">GİRİŞ YAP</button>
         </form>
 
         <div class="meta">
-            <span>Guvenli oturum &middot; SSL</span>
-            <a href="/api/health">Saglik durumu</a>
+            <span>Güvenli oturum · SSL</span>
+            <a href="/api/health">Sağlık durumu</a>
         </div>
     </div>
 
-    <p class="foot">Bu panel yetkili kullanicilara aciktir.</p>
+    <p class="foot">Bu panel yetkili kullanıcılara açıktır.</p>
 </div>
 
 <script>
 (function () {
-    var btn = document.getElementById('togglePw');
+    var toggle = document.getElementById('togglePw');
     var pw = document.getElementById('password');
-    if (!btn || !pw) return;
-    btn.addEventListener('click', function () {
-        var show = pw.type === 'password';
-        pw.type = show ? 'text' : 'password';
-        btn.setAttribute('aria-label', show ? 'Sifreyi gizle' : 'Sifreyi goster');
-        pw.focus();
-    });
+    if (toggle && pw) {
+        toggle.addEventListener('click', function () {
+            var show = pw.type === 'password';
+            pw.type = show ? 'text' : 'password';
+            toggle.setAttribute('aria-label', show ? 'Şifreyi gizle' : 'Şifreyi göster');
+            pw.focus();
+        });
+    }
+
+    // Cift gonderimi engelle
+    var form = document.getElementById('loginForm');
+    var btn = document.getElementById('submitBtn');
+    if (form && btn) {
+        form.addEventListener('submit', function () {
+            btn.disabled = true;
+            btn.textContent = 'GİRİLİYOR...';
+        });
+    }
+
+    // Video autoplay engellenirse poster gosterilir
+    var video = document.querySelector('.bg-video');
+    if (video) {
+        video.addEventListener('error', function () {
+            video.style.display = 'none';
+        });
+        var play = video.play();
+        if (play && typeof play.catch === 'function') {
+            play.catch(function () { /* poster zaten gorunur */ });
+        }
+    }
 })();
 </script>
 </body>

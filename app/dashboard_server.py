@@ -194,3 +194,6 @@ if __name__ == '__main__':
     except OSError as e:
         print('[HATA] Port {0} kullanilamiyor: {1}'.format(PORT, e))
         sys.exit(1)
+    except Exception as e:
+        print('[HATA] Beklenmeyen: {0}'.format(e))
+        sys.exit(1)

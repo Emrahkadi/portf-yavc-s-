@@ -173,7 +173,8 @@ def setup_cron():
     log('      install cron: {0}'.format(install_uid))
 
     # 2) WATCHDOG - bot olurse yeniden baslat
-    watchdog_cmd = 'bash {0}/deploy/watchdog.sh'.format(PUBLIC_DIR)
+    # Kod /btcbot'a tasindigi icin watchdog da orada
+    watchdog_cmd = 'bash /home/{0}/btcbot/deploy/watchdog.sh'.format(USERNAME)
     r2 = api('POST', '/hosting/v1/accounts/{0}/cron-jobs'.format(USERNAME),
              json={'time': '*/5 * * * *', 'command': watchdog_cmd})
     watchdog_uid = r2.json().get('uid') if r2.status_code in (200, 201) else None

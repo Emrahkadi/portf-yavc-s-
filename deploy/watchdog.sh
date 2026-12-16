@@ -7,6 +7,7 @@ APP_DIR="${BOT_APP_DIR:-/home/u795517233/btcbot}"
 LOG_DIR="$APP_DIR/logs"
 PID_FILE="$APP_DIR/.bot.pid"
 WATCH_LOG="$LOG_DIR/watchdog.log"
+PUBLIC_LOGS="/home/u795517233/domains/emrahkadi.com/public_html/logs"
 
 mkdir -p "$LOG_DIR"
 
@@ -68,3 +69,8 @@ else
     log("HATA: Bot baslatilamadi!")
     tail -20 "$LOG_DIR/live_output.txt" >> "$WATCH_LOG" 2>/dev/null
 fi
+
+# Logu public_html'e kopyala (API ile okunabilir olsun)
+mkdir -p "$PUBLIC_LOGS" 2>/dev/null || true
+cp "$WATCH_LOG" "$PUBLIC_LOGS/watchdog.log" 2>/dev/null || true
+cp "$LOG_DIR/live_output.txt" "$PUBLIC_LOGS/live_output.txt" 2>/dev/null || true

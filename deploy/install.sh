@@ -63,15 +63,16 @@ else
     echo "[2/7] site.zip yok - kod zaten yerinde"
 fi
 
-# --- public_html'i temizle (sadece index.php + .htaccess kalsin) ---
+# --- public_html'i temizle (sadece index.php + .htaccess + logs kalsin) ---
 echo "[3/7] public_html temizleniyor..."
 for item in "$PUBLIC_DIR"/* "$PUBLIC_DIR"/.[!.]*; do
     BASE=$(basename "$item")
     case "$BASE" in
-        index.php|.htaccess|site.zip|.env) continue ;;
+        index.php|.htaccess|site.zip|.env|logs) continue ;;
     esac
     rm -rf "$item" 2>/dev/null || true
 done
+mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
 echo "  public_html: $(ls -A "$PUBLIC_DIR" 2>/dev/null | tr '\n' ' ')"
 
 # --- .env app dizinine tasin ---
@@ -197,4 +198,9 @@ fi
 echo "=============================================="
 echo "Kurulum tamamlandi  $(date '+%Y-%m-%d %H:%M:%S')"
 echo "=============================================="
-cp "$SETUP_LOG" "$LOG_DIR/setup_run.log" 2>/dev/null || true
+
+# Loglari public_html'e kopyala (API ile okunabilir olsun)
+mkdir -p "$PUBLIC_DIR/logs" 2>/dev/null || true
+cp "$SETUP_LOG" "$PUBLIC_DIR/logs/setup_run.log" 2>/dev/null || true
+cp "$LOG_DIR/live_output.txt" "$PUBLIC_DIR/logs/live_output.txt" 2>/dev/null || true
+cp "$LOG_DIR/watchdog.log" "$PUBLIC_DIR/logs/watchdog.log" 2>/dev/null || true

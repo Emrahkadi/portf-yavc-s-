@@ -238,9 +238,22 @@ class TradingBot:
         elif self.mode == 'live':
             log.warning("[CANLI] !!! GERCEK PARA KULLANILIYOR !!!")
 
-        # Telegram bildirimi
+        # Telegram bildirimi (sadece ilk baslatmada veya 1 saatten uzun aradan sonra)
         notifier = get_notifier()
-        notifier.notify_status("BASLATILDI - {0}".format(self.mode.upper()))
+        data_dir = os.path.dirname(os.environ.get('BOT_STATE_FILE', _DEFAULT_STATE))
+        last_start_file = os.path.join(data_dir, '.last_start_notify')
+        should_notify = True
+        try:
+            if os.path.isfile(last_start_file):
+                last_ts = os.path.getmtime(last_start_file)
+                if (time.time() - last_ts) < 3600:  # 1 saat icinde tekrar bildirim yok
+                    should_notify = False
+            if should_notify:
+                notifier.notify_status("BASLATILDI - {0}".format(self.mode.upper()))
+                with open(last_start_file, 'w') as f:
+                    f.write(str(time.time()))
+        except Exception:
+            pass
 
         # Websocket besleyici
         if Config.WEBSOCKET_ENABLED:

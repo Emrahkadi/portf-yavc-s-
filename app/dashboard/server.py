@@ -77,6 +77,37 @@ class DashboardState:
             'updated_at': datetime.now().isoformat()
         }
         self.lock = threading.Lock()
+        self._load_existing()
+
+    def _load_existing(self):
+        """
+        Var olan state dosyasini yukle (bot yeniden basladiginda).
+
+        ONEMLI: Bot her restart'ta bu sinifi yeniden olusturuyordu ve
+        trades/logs/price_history listeleri sifirdan basliyordu. Bu yuzden
+        islem gecmisi her restart'ta SILINIYORDU (dashboard "Henuz islem
+        yok" gosteriyordu).
+
+        Bu metot, dosyada daha once yazilmis veriyi yukler; yeni veriler
+        ustune yazilir.
+        """
+        try:
+            path = os.getenv('BOT_STATE_FILE') or _default_state_file()
+            if not path or not os.path.isfile(path):
+                return
+            with open(path, 'r', encoding='utf-8') as f:
+                saved = json.load(f)
+            if not isinstance(saved, dict):
+                return
+            with self.lock:
+                for k, v in saved.items():
+                    # Listeleri MUTLAK koru (yoksa eski veri kaybolur)
+                    if isinstance(v, list) and isinstance(self.data.get(k), list):
+                        self.data[k] = v
+                    else:
+                        self.data[k] = v
+        except (IOError, OSError, ValueError, TypeError):
+            pass
 
     def update(self, **kwargs):
         """Durumu güncelle"""

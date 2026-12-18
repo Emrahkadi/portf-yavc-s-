@@ -864,19 +864,32 @@ async function update() {
         const tb = document.getElementById('tradesBody');
         if (d.trades && d.trades.length) {
             tb.innerHTML = d.trades.map(function (t) {
-                const cls = (t.profit || 0) >= 0 ? 'profit' : 'loss';
+                const p = t.profit || 0;
+                const cls = p >= 0 ? 'profit' : 'loss';
                 const sideCls = t.side === 'buy' ? 'profit' : 'loss';
-                const sign = (t.profit || 0) >= 0 ? '+' : '';
+                const sign = p >= 0 ? '+' : '';
+                // Sonuc rozeti: acik pozisyon mu, kapali mi?
+                const isOpen = /GRID_L|WATCH_L|OPEN/.test(t.reason || '') && !t.closed;
+                const result = t.closed === true
+                    ? '<span class="' + cls + '">KAPANDI</span>'
+                    : (isOpen
+                        ? '<span class="muted">ACIK</span>'
+                        : '<span class="muted">-</span>');
+                // Miktar ve tutar sutunu
+                const amount = t.amount !== undefined && t.amount !== null
+                    ? '<td class="muted">' + Number(t.amount).toFixed(6) + '</td>' : '';
                 return '<tr>' +
                     '<td class="muted">' + (t.time || '') + '</td>' +
-                    '<td class="' + sideCls + '">' + String(t.side || '').toUpperCase() + '</td>' +
+                    '<td class="' + sideCls + '">' + (t.side === 'buy' ? 'AL' : 'SAT') + '</td>' +
                     '<td>$' + fmt(t.price, 2) + '</td>' +
-                    '<td class="muted">' + (t.reason || '') + '</td>' +
-                    '<td class="' + cls + '">' + sign + '$' + fmt(t.profit, 2) + '</td>' +
+                    amount +
+                    '<td>' + result + '</td>' +
+                    '<td class="muted" style="font-size:11px">' + (t.reason || '') + '</td>' +
+                    '<td class="' + cls + '">' + sign + '$' + fmt(p, 2) + '</td>' +
                     '</tr>';
             }).join('');
         } else {
-            tb.innerHTML = '<tr><td colspan="5" class="muted">Henuz islem yok</td></tr>';
+            tb.innerHTML = '<tr><td colspan="7" class="muted">Henuz islem yok</td></tr>';
         }
 
         // Loglar

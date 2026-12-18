@@ -284,6 +284,73 @@ class TradingBot:
             Config.GRID_LEVELS
         )
 
+        # Bot yeniden basladiginda borsada ACIK pozisyonlar kalmis olabilir
+        # (restart sirasinda grid pozisyonlari hafizadan kaybolur).
+        # Bu pozisyonlari geri yukle veya en azindan muhasebeye al.
+        self._reconcile_open_positions()
+
+    def _reconcile_open_positions(self):
+        """
+        Borsadaki gercek BTC bakiyesini grid pozisyonlari ile mutabakata al.
+
+        Restart sonrasi grid pozisyonlari hafizadan kaybolur ama borsada
+        BTC kalir. Bu durumda:
+        - Borsada BTC varsa, en yakin seviyeye gercek bir pozisyon olustur
+          (boylece bot onu kapatabilir)
+        - Yoksa hicbir sey yapilmaz
+
+        Bu olmadan bot, borsadaki acik pozisyonlari hicbir zaman kapatamaz.
+        """
+        try:
+            btc_balance = float(self.exchange.get_btc_balance() or 0)
+        except Exception as e:
+            log.error("[GRID] Mutabakat: BTC bakiyesi alinamadi: {0}".format(e))
+            return
+
+        already_open = [lv for lv in self.grid_engine.levels if lv.is_open]
+        if btc_balance <= 0:
+            return
+
+        if already_open:
+            # Grid pozisyonlari zaten var - mutabakat sadece kontrol
+            total = sum(lv.position.get('amount', 0) for lv in already_open)
+            log.info("[GRID] Mutabakat: {0} acik pozisyon, toplam {1:.6f} BTC "
+                     "(borsa: {2:.6f})".format(len(already_open), total, btc_balance))
+            return
+
+        # Borsada BTC var ama grid hafizasi bos -> gercek pozisyon olustur
+        log.warning("[GRID] MUTABAKAT: Borsada {0:.6f} BTC var ama grid hafizasi bos! "
+                    "Pozisyon geri yukleniyor.".format(btc_balance))
+
+        # En yakin seviyeyi bul
+        try:
+            ticker = self.exchange.get_ticker(self.trading_symbol)
+            price = float(ticker['last']) if ticker else self.grid_info['lower']
+        except Exception:
+            price = self.grid_info['lower']
+
+        best = None
+        best_dist = float('inf')
+        for lv in self.grid_engine.levels:
+            if lv.side != 'buy':
+                continue
+            dist = abs(lv.price - price)
+            if dist < best_dist:
+                best_dist = dist
+                best = lv
+
+        if best is None:
+            return
+
+        # Gercek pozisyon olustur (ortalama giris fiyati bilinmiyor ->
+        # mevcut fiyattan yaklasim). Bot bu pozisyonu fiyat yukselince kapatir.
+        self.grid_engine.open_position(best, price)
+        self.grid_engine.levels[best.index].position['amount'] = btc_balance
+        self.grid_engine.levels[best.index].position['time'] = (
+            datetime.now().strftime('%H:%M:%S'))
+        log.warning("[GRID] MUTABAKAT: Seviye {0} gercek pozisyon olarak yuklendi "
+                    "- {1:.6f} BTC @ {2:.2f}".format(best.index, btc_balance, price))
+
     def _update_grid_pnl(self, price):
         """Acik grid pozisyonlarinin PnL'sini guncelle"""
         for level in self.grid_engine.get_open_levels():
@@ -1184,7 +1251,8 @@ class TradingBot:
                     'price': round(order['price'], 2),
                     'amount': round(filled_amount, 8),
                     'profit': 0,
-                    'reason': 'GRID_L{0}'.format(level.index)
+                    'reason': 'GRID_L{0}'.format(level.index),
+                    'closed': False
                 })
                 # Gunluk islem sayacini ACILISTA artir. (Once sadece kapanista
                 # artiriliyordu -> MAX_DAILY_TRADES hic uygulanmiyordu.)
@@ -1231,7 +1299,8 @@ class TradingBot:
                     'price': round(price, 2),
                     'amount': round(amount, 6),
                     'profit': round(profit, 2),
-                    'reason': reason_label
+                    'reason': reason_label,
+                    'closed': True
                 })
                 self.position_mgr.on_position_close(level.index)
                 self.audit.log_order_close(

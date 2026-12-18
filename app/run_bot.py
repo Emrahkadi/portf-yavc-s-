@@ -173,6 +173,10 @@ class TradingBot:
             except Exception as e:
                 log.error("[FUTURES] Baglanamadi, spot modda devam: {0}".format(e))
                 self.futures = None
+
+        # Grid motoru modu: spot'ta short acilamaz -> sadece long+close
+        # Futures modunda short da acilabilir.
+        self.grid_engine.spot_mode = (self.futures is None)
         self.multi_symbol = MultiSymbolManager(symbols=Config.TRADING_SYMBOLS,
                                                enabled=Config.MULTI_SYMBOL_ENABLED)
         self.last_orderbook = None

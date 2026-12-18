@@ -66,6 +66,8 @@ class GridEngine:
         self.min_profit_pct = float(getattr(Config, 'GRID_MIN_PROFIT_PCT', 0.08))
         # Borsa taker komisyonu (Binance spot %0.10)
         self.fee_rate = float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.001))
+        # SPOT modu: short (sell) acilamaz, sadece long + close
+        self.spot_mode = True
 
     def setup(self, lower, upper, level_count):
         """
@@ -101,11 +103,34 @@ class GridEngine:
 
         self.levels = []
         for i, price in enumerate(prices):
-            side = 'buy' if price < midpoint else 'sell'
+            if self.spot_mode:
+                # Spot: short acilamaz -> tum seviyeler AL (buy).
+                # Kapanma bir ust seviyeye cikanda olur.
+                side = 'buy'
+            else:
+                side = 'buy' if price < midpoint else 'sell'
             self.levels.append(GridLevel(i, float(price), side))
 
-        log.info("[GRID] {0} seviye kuruldu: {1:.0f} - {2:.0f} (adim {3:.0f})".format(
-            level_count, self.lower, self.upper, self.step))
+        log.info("[GRID] {0} seviye kuruldu: {1:.0f} - {2:.0f} (adim {3:.0f}){4}".format(
+            level_count, self.lower, self.upper, self.step,
+            " [SPOT]" if self.spot_mode else ""))
+
+    def spot_safe_levels(self):
+        """
+        SPOT uyumlu seviyeler.
+        Spot'ta BTC yokken 'sell' (short) seviyesi acilamaz.
+        Bu durumda ust yaridaki seviyeler, acik AL pozisyonlarini
+        KAPATMA (close long) gorevi ustlenir.
+        """
+        if not self.levels:
+            return []
+        if self.spot_mode:
+            # Spot: sadece ALT yari AL olarak calisir.
+            # Ust yari kapanis seviyesi olarak kullanilir (close).
+            buys = [lv for lv in self.levels if lv.side == 'buy']
+            if buys:
+                return buys
+        return list(self.levels)
 
     def _rebuild_preserving_positions(self, level_count):
         """Acik pozisyonlari koruyarak seviyeleri yeniden sirala"""
@@ -116,7 +141,10 @@ class GridEngine:
 
         new_levels = []
         for i, price in enumerate(prices):
-            side = 'buy' if price < midpoint else 'sell'
+            if self.spot_mode:
+                side = 'buy'
+            else:
+                side = 'buy' if price < midpoint else 'sell'
             new_levels.append(GridLevel(i, float(price), side))
 
         # Eski acik pozisyonlari yeni seviyelere eslestir (en yakin fiyata)
@@ -148,6 +176,22 @@ class GridEngine:
 
         to_open = []
         to_close = []
+
+        if self.spot_mode:
+            # --- SPOT MODU ---
+            # Short acilamaz. Sadece AL seviyelerinde pozisyon acilir,
+            # kapanma fiyat bir UST seviyeye cikanda olur (1 adim kar).
+            buys = [lv for lv in self.levels if lv.side == 'buy']
+            for idx, level in enumerate(buys):
+                if level.is_open:
+                    target = (buys[idx + 1].price if idx + 1 < len(buys)
+                              else level.price + self.step)
+                    if current_price >= target:
+                        to_close.append(level)
+                else:
+                    if current_price <= level.price:
+                        to_open.append(level)
+            return {'to_open': to_open, 'to_close': to_close}
 
         for idx, level in enumerate(self.levels):
             if level.is_open:

@@ -426,10 +426,16 @@ class FuturesExchange:
                     'amount': amount, 'filled': amount}
 
         params = params or {}
-        # reduceOnly varsayilan: grid'de pozisyon kapatma riski var
         try:
-            order = self.exchange.create_order(symbol, side, amount, price,
-                                               type, params)
+            # KRITIK: ccxt 4.x imzasi:
+            #   create_order(symbol, type, side, amount, price, params)
+            # ESKI KOD: create_order(symbol, side, amount, price, type, params)
+            # -> "type" yerine "side" gidiyordu, "side" yerine "amount"
+            #    gidiyordu -> ccxt amount'a .upper() diyordu ->
+            #    AttributeError: 'float' object has no attribute 'upper'
+            #    -> HICBIR EMIR BORSAYA ULASMIYORDU.
+            order = self.exchange.create_order(symbol, type, side, amount,
+                                               price, params)
             log.info("[FUTURES] Emir: {0} {1} {2} @ {3} -> {4}".format(
                 side, amount, symbol, price, order.get('status')))
             return order

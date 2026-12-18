@@ -24,6 +24,7 @@ async function initCsrf() {
             csrfToken = data.token || '';
         }
     } catch (e) { /* yoksay - form POST'lar kendi token'ini tasir */ }
+    return csrfToken;
 }
 
 const chartData = {
@@ -1085,25 +1086,20 @@ async function loadFuturesSymbols() {
     const sel = document.getElementById('futSymbol');
     if (!sel) return;
 
-    // Kaldirac degistiginde sunucuya bildir (min margin = notional/kaldirac
-    // oldugu icin liste tazelenmeli)
-    let leverageOverride = null;
+    // Kaldirac degistiginde gosterilcek min margin degisir
+    // (min margin = notional / kaldirac). Kaldirac sadece BU
+    // istege gecirilir - .env yazilmaz (POST yaris kosulu olusturuyordu).
+    let url = '/api/futures/symbols';
     const levEl = document.getElementById('futLeverage');
     if (levEl) {
         const v = parseInt(levEl.value, 10);
-        if (v > 0) leverageOverride = v;
+        if (v > 0) url += '?leverage=' + v;
     }
 
     try {
-        let res;
-        if (leverageOverride) {
-            res = await postCSRF('/api/futures/symbols', { leverage: leverageOverride });
-        } else {
-            res = await fetch('/api/futures/symbols', { credentials: 'same-origin' });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            res = await res.json();
-        }
-        const data = res;
+        const res = await fetch(url, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
         let list = data.symbols || [];
         if (!list.length) return;
 
@@ -1432,7 +1428,12 @@ async function applyRiskConfig(btn) {
  * Sayfa acilisinda baslat.
  */
 document.addEventListener('DOMContentLoaded', function () {
-    initCsrf();
+    // ONEMLI: CSRF token once alinir, sonra sembol listesi yuklenir.
+    // loadFuturesSymbols() POST istegi yapar ve CSRF token olmadan
+    // 403 alir -> dropdown "Yuklenemedi" kalir.
+    initCsrf().then(function () {
+        loadFuturesSymbols();
+    });
     initChart();
     update();
 
@@ -1496,8 +1497,8 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Coin listesini bir kez yukle (Binance API'den)
-    loadFuturesSymbols();
+    // NOT: Coin listesi DOMContentLoaded'da initCsrf() sonrasi yuklenir
+    // (CSRF token gerekiyor).
 
     // --- Risk ayarlari kontrolleri ---
     const riskIds = ['riskWatchMode', 'riskOrderAmount', 'riskMaxPosition',

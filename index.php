@@ -255,16 +255,64 @@ function state_meta(): array
 }
 
 /**
+ * .env dosyasini ATOMIK olarak yaz.
+ *
+ * ONEMLI (2026-12-19): Once dogrudan file_put_contents ile yaziliyordu.
+ * Dashboard 5 sn'de bir polling yaptigi icin, form POST'lari sirasinda
+ * .env yarim kalmis halde okunabiliyor ve parse hatasi -> HTTP 500
+ * donuyordu. Cozum: gecici dosyaya yaz, sonra rename() ile yerine koy.
+ * rename() ayni dosya sisteminde atomiktir -> okuyucular ya eski ya
+ * yeni dosyayi gorur, yarim dosyayi asla.
+ *
+ * @param string $file     Hedef dosya yolu
+ * @param string $content  Yazilacak icerik
+ * @return bool
+ */
+function write_env_atomic(string $file, string $content): bool
+{
+    $dir = dirname($file);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $tmp = $file . '.tmp.' . getmypid() . '.' . mt_rand(1000, 9999);
+    if (@file_put_contents($tmp, $content, LOCK_EX) === false) {
+        @unlink($tmp);
+        return false;
+    }
+    // Izni koru (orijinal dosya 0644 ise)
+    @chmod($tmp, 0644);
+    if (!@rename($tmp, $file)) {
+        @unlink($tmp);
+        return false;
+    }
+    // PHP'nin stat cache'ini temizle
+    clearstatcache(true, $file);
+    return true;
+}
+
+/**
  * .env dosyasindan tek bir anahtar degeri oku.
+ *
+ * ONEMLI: Statik cache kullanilir ama POST isteklerinde .env
+ * DEGISTIRILIR. Cache temizlenmezse yeni yazilan LEVERAGE degeri
+ * okunamaz (eski deger doner) ve "kaldiraci degistiremiyorum"
+ * sorunu devam eder.
+ *
+ * @param string|null $clear_cache null degilse cache sifirlanir
  */
 function env_value(string $key, ?string $default = null): ?string
 {
     static $env = null;
-    if ($env === null) {
+    static $env_mtime = 0;
+
+    $env_file = __DIR__ . '/.env';
+    $mtime = is_readable($env_file) ? (int)@filemtime($env_file) : 0;
+
+    // Dosya degistiyse cache'i tazele
+    if ($env === null || $mtime !== $env_mtime) {
         $env = [];
-        $file = __DIR__ . '/.env';
-        if (is_readable($file)) {
-            foreach (explode("\n", (string)file_get_contents($file)) as $line) {
+        if (is_readable($env_file)) {
+            foreach (explode("\n", (string)file_get_contents($env_file)) as $line) {
                 $line = trim($line);
                 if ($line === '' || $line[0] === '#') {
                     continue;
@@ -276,7 +324,9 @@ function env_value(string $key, ?string $default = null): ?string
                 $env[trim(substr($line, 0, $eq))] = trim(substr($line, $eq + 1));
             }
         }
+        $env_mtime = $mtime;
     }
+
     $v = $env[$key] ?? null;
     if ($v === null || $v === '') {
         return $default;
@@ -301,11 +351,14 @@ function env_value(string $key, ?string $default = null): ?string
  *      min_margin = (ceil(max(minQty, minNotional/price) / step) * step * price) / lev
  *   4. Kullanicinin free bakiyesine gore uygunluk isaretler.
  *
+ * @param int|null $leverage_override Bu istek icin kullanilacak kaldirac
+ *                                      (null ise .env'deki LEVERAGE)
  * @return array
  */
-function futures_symbol_catalog(): array
+function futures_symbol_catalog(?int $leverage_override = null): array
 {
-    $leverage = (int)(env_value('LEVERAGE', '1') ?: 1);
+    $leverage = $leverage_override !== null ? $leverage_override
+        : (int)(env_value('LEVERAGE', '1') ?: 1);
     if ($leverage < 1) {
         $leverage = 1;
     }
@@ -1179,30 +1232,18 @@ if ($path === '/api/restart') {
 // Kullanicinin bakiyesine gore uygun sembolleri listeler.
 // Binance public API (fapi) kullanilir - API anahtari gerekmez.
 if ($path === '/api/futures/symbols') {
-    // GET: katalog  |  POST: kaldiraci guncelle (liste tazelemek icin)
-    // NOT: CSRF kontrolu global olarak POST isteklerinde yapilir
-    // (index.php basinda $isWrite kontrolu).
-    if ($method === 'POST') {
-        $body = json_decode(file_get_contents('php://input'), true);
-        $lev = isset($body['leverage']) ? (int)$body['leverage'] : null;
-        if ($lev !== null && ($lev < 1 || $lev > 5)) {
-            json_out(['error' => 'kaldirac 1-5 araliginda olmali'], 400);
-        }
-        if ($lev !== null) {
-            $env_file = __DIR__ . '/.env';
-            if (is_file($env_file)) {
-                $env_content = file_get_contents($env_file);
-                if (preg_match('/^LEVERAGE=.*$/m', $env_content)) {
-                    $env_content = preg_replace('/^LEVERAGE=.*$/m',
-                                                 'LEVERAGE=' . $lev, $env_content);
-                } else {
-                    $env_content = rtrim($env_content, "\r\n") . "\nLEVERAGE=" . $lev . "\n";
-                }
-                @file_put_contents($env_file, $env_content, LOCK_EX);
-            }
-        }
+    // GET: sembol katalogu (kaldirac query parametresiyle override edilebilir)
+    //
+    // ONEMLI: Kaldirac degisiminde .env YAZILMAZ. Eski yontem
+    // (POST + .env write) yarisma kosulu yaratiyordu: .env yazilirken
+    // ayni anda okununca bozuk icerik parse hatasi -> HTTP 500.
+    // Bunun yerine kaldirac sadece BU istege gecirilir.
+    $lev_q = isset($_GET['leverage']) ? (int)$_GET['leverage'] : null;
+    if ($lev_q !== null && ($lev_q < 1 || $lev_q > 5)) {
+        json_out(['error' => 'kaldirac 1-5 araliginda olmali'], 400);
     }
-    $catalog = futures_symbol_catalog();
+
+    $catalog = futures_symbol_catalog($lev_q);
     json_out([
         'ok' => true,
         'symbols' => $catalog['symbols'],
@@ -1357,7 +1398,7 @@ if ($path === '/api/risk/config') {
         json_out(['error' => 'gecerli ayar gonderilmedi'], 400);
     }
 
-    if (@file_put_contents($env_file, $env_content, LOCK_EX) === false) {
+    if (!write_env_atomic($env_file, $env_content)) {
         json_out(['error' => '.env yazilamadi'], 500);
     }
 
@@ -1538,7 +1579,12 @@ if ($path === '/api/futures/config') {
         }
     }
 
-    if (@file_put_contents($env_file, $env_content, LOCK_EX) === false) {
+    // .env dosyasini ATOMIK olarak yaz.
+    // ONEMLI: Once dogrudan yazma yerine gecici dosyaya yazip
+    // rename ediyoruz. Aksi halde es zamanli isteklerde (dashboard
+    // 5 sn polling + form POST) .env yarim kalmis halde okunabilir
+    // ve parse hatasi -> HTTP 500 olusur.
+    if (!write_env_atomic($env_file, $env_content)) {
         json_out(['error' => '.env yazilamadi'], 500);
     }
 

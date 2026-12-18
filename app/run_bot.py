@@ -1264,6 +1264,10 @@ class TradingBot:
             db_stats=self._safe_panel('db_stats',
                                       (lambda: self.db.stats()) if self.db else None,
                                       default={}),
+            db_model_state=self._safe_panel(
+                'db_model_state',
+                (lambda: self.db.get_model_state('learning')) if self.db else None,
+                default={}),
             db_events=self._safe_panel(
                 'db_events',
                 (lambda: [{'time': e.get('time_text'), 'category': e.get('category'),

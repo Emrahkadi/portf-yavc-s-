@@ -465,13 +465,44 @@ class FuturesExchange:
 
     # ------------------------------------------------------------------
     def get_stats(self):
-        """Dashboard icin ozet"""
+        """
+        Dashboard icin ozet.
+
+        ONEMLI: Bu sozluk spot Exchange.get_stats() ile UYUMLU OLMALI.
+        run_bot.py "stats['profit']" ve "stats['profit_pct']" anahtarlarini
+        zorunlu okuyor. Futures sozlugunde bu anahtarlar eksikti ->
+        KeyError: 'profit' -> state.update() patliyordu -> bot HICBIR
+        ISLEM YAPAMAZ hale geliyordu (islem karari hic olusturulmuyordu).
+        """
         bal = self.get_balance()
         liq = self.liquidation_distance()
         funding = self._funding_cache or {}
         oi = self._oi_cache or {}
 
+        # P/Z takibi: futures'ta baslangic bakiyesi bilinmiyor.
+        # Equity = toplam bakiye + unrealized P/L.
+        equity = float(bal.get('equity') or 0)
+        total = float(bal.get('total') or 0)
+        unrealized = float(bal.get('unrealized') or 0)
+        profit = round(unrealized, 4)
+        profit_pct = round((profit / total * 100), 2) if total > 0 else 0
+
+        ticker = self.get_ticker() or {}
+        last_price = float(ticker.get('last') or 0)
+
         return {
+            # --- Spot uyumluluk anahtarlari (ZORUNLU) ---
+            'balance': {'free': bal['free'], 'used': bal.get('used', 0),
+                        'total': total},
+            'btc': self.get_btc_balance(),
+            'price': last_price,
+            'initial': total,
+            'profit': profit,
+            'profit_pct': profit_pct,
+            'total_trades': 0,
+            'win_rate': 0,
+            'daily_pnl': profit,
+            # --- Futures ozel alanlar ---
             'total': bal['total'],
             'free': bal['free'],
             'equity': bal['equity'],

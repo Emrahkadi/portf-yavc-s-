@@ -1157,6 +1157,17 @@ class TradingBot:
 
         # 5. Dashboard guncelle
         stats = self.exchange.get_stats()
+        # TEŞHİS: stats sözlüğünde beklenen anahtarları doğrula.
+        # Eksik anahtar (örn. 'profit') hata veriyorsa burada yakalarız.
+        if not isinstance(stats, dict):
+            log.error("[DASH] stats dict degil: {0}".format(type(stats).__name__))
+            stats = {}
+        else:
+            missing = [k for k in ('profit', 'profit_pct') if k not in stats]
+            if missing and not getattr(self, '_warned_stats_keys', False):
+                log.error("[DASH] stats eksik anahtarlar: {0} | mevcut: {1}".format(
+                    missing, sorted(stats.keys())))
+                self._warned_stats_keys = True
         self._update_grid_pnl(price)
 
         # Grid seviyelerini state'e ekle (Telegram komutlari icin)
@@ -1241,7 +1252,7 @@ class TradingBot:
                                  risk_status, grid_levels_data,
                                  positions_data, futures_status):
         """Dashboard state'ini tek yerde yaz (hata izolasyonu icin ayrildi)"""
-        state.update(
+        payload = dict(
             price=round(price, 2),
             balance=round(balance.get('total', 0), 2),
             permission_error=getattr(self.exchange, 'permission_error', None),
@@ -1310,6 +1321,7 @@ class TradingBot:
             paused=self.paused,
             running=self.running
         )
+        state.update(**payload)
         state.add_price(price)
 
     def _make_decision(self, price, signal):

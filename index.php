@@ -268,6 +268,76 @@ if ($path === '/api/health') {
     ]);
 }
 
+// --- /api/diagnostics (bot saglik teşhisi) ---
+if ($path === '/api/diagnostics') {
+    $out = [];
+
+    // Bot PID dosyasi
+    $pid_file = __DIR__ . '/logs/bot.pid';
+    $out['pid_file_exists'] = is_file($pid_file);
+    if (is_file($pid_file)) {
+        $out['pid'] = trim((string)@file_get_contents($pid_file));
+    }
+
+    // Restart sentinel
+    $restart_file = dirname(CMD_FILE) . '/.restart';
+    $out['restart_sentinel'] = is_file($restart_file);
+    if (is_file($restart_file)) {
+        $out['restart_mtime'] = @filemtime($restart_file);
+        $out['restart_age'] = time() - (int)@filemtime($restart_file);
+    }
+
+    // start.log son satirlari
+    $start_log = __DIR__ . '/logs/start.log';
+    $out['start_log_exists'] = is_file($start_log);
+    if (is_file($start_log)) {
+        $lines = @file($start_log);
+        $out['start_log_tail'] = array_slice($lines, -40);
+    }
+
+    // Bot death log (SIGTERM/SIGKILL kaydi)
+    $death_log = __DIR__ . '/logs/bot_death.log';
+    $out['death_log_exists'] = is_file($death_log);
+    if (is_file($death_log)) {
+        $lines = @file($death_log);
+        $out['death_log_tail'] = array_slice($lines, -20);
+    }
+
+    // tmp death log
+    $tmp_death = '/tmp/bot_death.log';
+    if (is_readable($tmp_death)) {
+        $lines = @file($tmp_death);
+        $out['tmp_death_log_tail'] = array_slice($lines, -20);
+    }
+
+    // Bot log son satirlari (live_output.txt)
+    $live_log = __DIR__ . '/logs/live_output.txt';
+    $out['live_log_exists'] = is_file($live_log);
+    if (is_file($live_log)) {
+        $lines = @file($live_log);
+        $out['live_log_tail'] = array_slice($lines, -30);
+    }
+
+    // .env kontrolu (sadece izin verilen anahtarlar)
+    $env_file = __DIR__ . '/.env';
+    if (is_file($env_file)) {
+        $raw = file_get_contents($env_file);
+        $cfg = [];
+        foreach (['WATCH_MODE', 'MAX_POSITION_BTC', 'MAX_GRID_POSITIONS',
+                  'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES',
+                  'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
+                  'MAX_DRAWDOWN_PERCENT', 'ORDER_AMOUNT_USDT'] as $k) {
+            if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $raw, $m)) {
+                $cfg[$k] = trim($m[1]);
+            }
+        }
+        $out['env'] = $cfg;
+        $out['env_mtime'] = @filemtime($env_file);
+    }
+
+    json_out($out);
+}
+
 // --- /api/security (guvenlik monitoring) ---
 if ($path === '/api/security') {
     // Son 24 saatteki guvenlik olaylari

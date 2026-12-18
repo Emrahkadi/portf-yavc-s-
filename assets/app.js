@@ -1070,7 +1070,18 @@ function syncFuturesControls(fu) {
     if (!chk) return;
 
     chk.checked = !!fu.enabled;
-    if (lev) lev.value = String(fu.leverage || 1);
+    if (lev) {
+        const newLev = String(fu.leverage || 1);
+        // ONEMLI: Kaldirac degistiyse coin listesi yeniden hesaplanmali
+        // (min margin = notional / kaldirac). Liste ilk yuklemede
+        // state sync ONCESI cagrildigi icin yanlis kaldiracla
+        // hesaplaniyordu (1x gorunumu).
+        const changed = lev.value !== newLev;
+        lev.value = newLev;
+        if (changed && sym && sym.options.length > 1) {
+            loadFuturesSymbols();
+        }
+    }
     if (mar) mar.value = fu.margin_mode || 'isolated';
     if (sym && fu.symbol && sym.options.length > 1) {
         sym.value = fu.symbol;
@@ -1104,6 +1115,7 @@ async function loadFuturesSymbols() {
         if (!list.length) return;
 
         const bal = parseFloat(data.balance) || 0;
+        // Kaldirac: sunucudan gelen deger (query ile override edildi)
         const lev = parseInt(data.leverage, 10) || 1;
         const prev = sel.value || data.current || '';
 

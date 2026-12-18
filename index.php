@@ -460,7 +460,8 @@ if ($path === '/api/diagnostics') {
         foreach (['WATCH_MODE', 'MAX_POSITION_BTC', 'MAX_GRID_POSITIONS',
                   'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES',
                   'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
-                  'MAX_DRAWDOWN_PERCENT', 'ORDER_AMOUNT_USDT'] as $k) {
+                  'MAX_DRAWDOWN_PERCENT', 'ORDER_AMOUNT_USDT',
+                  'USE_BINANCE_TR', 'USE_TESTNET', 'SYMBOL'] as $k) {
             if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $raw, $m)) {
                 $cfg[$k] = trim($m[1]);
             }

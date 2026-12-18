@@ -1562,7 +1562,13 @@ class TradingBot:
             if is_futures:
                 # Futures: notional (USD) limiti
                 leverage = max(1, int(getattr(Config, 'LEVERAGE', 1) or 1))
-                notional = amount * price
+                # ONEMLI: Gercek emir notional'i = margin x kaldirac.
+                # "amount" spot mantiginda order_amount/price olarak
+                # hesaplandigi icin kaldiraci icermiyor. Burada
+                # _execute_grid_open ile ayni formulu kullanmaliyiz
+                # yoksa limit 3 kat underestimate edilir.
+                real_amount = (order_amount * leverage) / price
+                notional = real_amount * price
                 try:
                     open_notional = sum(
                         float(p.get('contracts') or 0) * price

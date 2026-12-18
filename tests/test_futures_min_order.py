@@ -110,6 +110,29 @@ class TestFuturesMinOrder(unittest.TestCase):
         self.assertAlmostEqual(new_amount, 0.005, places=6)
         self.assertEqual(note, "")
 
+    def test_amount_to_precision_round_down_is_corrected(self):
+        """
+        KRITIK: ccxt TICK_SIZE modunda AAsagi yuvarlar.
+        0.001093 -> 0.001 (= 45.76 USDT) -> Binance "-4164 notional
+        must be no smaller than 50" ile REDDEDER.
+        Duzeltme: yuvarlama sonrasi notional tekrar kontrol edilir
+        ve gerekiyorsa bir tick daha eklenir.
+        """
+        ex = self._make_exchange()
+        # amount_to_precision asagi yuvarlayan mock
+        ex.exchange.amount_to_precision = MagicMock(return_value='0.001')
+        new_amount, _ = ex.adjust_amount_to_minimum(0.001093, 45782.9)
+        self.assertGreaterEqual(new_amount * 45782.9, 50.0,
+                                "Notional 50 USDT'nin altinda kalmamali")
+
+    def test_min_notional_is_respected_after_rounding(self):
+        """Yuvarlama sonrasi notional >= min_notional"""
+        ex = self._make_exchange()
+        for price in (45782.9, 45000.0, 46000.0, 47000.0):
+            new_amount, _ = ex.adjust_amount_to_minimum(0.000328, price)
+            self.assertGreaterEqual(new_amount * price, 50.0,
+                                    "Notional {0} USDT'de eksik".format(price))
+
     def test_market_lookup_failure_is_safe(self):
         """Market bilgisi alinamazsa hata firlatmamali"""
         ex = self._make_exchange()

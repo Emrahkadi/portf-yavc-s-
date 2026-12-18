@@ -352,6 +352,31 @@ class FuturesExchange:
         except Exception:
             pass
 
+        # 5) KRITIK: Yuvarlama sonrasi notional TEKRAR kontrol edilir.
+        # ccxt TICK_SIZE modunda AAsagi yuvarlar: 0.001093 -> 0.001
+        # (= 45.76 USDT) -> Binance "-4164 notional must be no smaller
+        # than 50" ile REDDEDER.
+        if min_notional > 0 and price > 0:
+            step = req.get('amount_precision')
+            step_f = 0.0
+            if step and not is_decimal_places:
+                try:
+                    step_f = float(step)
+                except (TypeError, ValueError):
+                    step_f = 0.0
+            guard = 0
+            while (new_amount * price < min_notional and step_f > 0
+                   and guard < 100):
+                new_amount = round(new_amount + step_f, 8)
+                guard += 1
+            if new_amount * price < min_notional:
+                new_amount = round(min_notional / price + 1e-9, 8)
+            if guard:
+                notes.append("notional icin +{0} tick".format(guard))
+
+        if new_amount <= 0:
+            return 0.0, "Gecersiz miktar"
+
         msg = ""
         if notes:
             msg = "Miktar Binance minimumuna yuklendi ({0})".format('; '.join(notes))

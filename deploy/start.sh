@@ -20,16 +20,28 @@ HEARTBEAT_FILE="$PUBLIC_DIR/data/.heartbeat"
 
 mkdir -p "$PUBLIC_DIR/logs" "$PUBLIC_DIR/data" 2>/dev/null || true
 
-# Cron jobunun stdout'unu kapat - script kendi log dosyasina yazar,
-# aksi halde cron "calisiyor" durumunda takilir.
-exec > /dev/null 2>&1
+# Cron jobunun stdout/stderr'ini kapat - script kendi log dosyasina yazar.
+# AYRICA ek dosya tanitilicilarini (fd 3+) de kapat: cron runner'in
+# "bitis" pipe'u fd 3 uzerinden gelir ve script onu devralirsa
+# cron jobu "calisiyor" durumunda KALICI olarak takilir.
+exec > /dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-
+
+# --- Es zamanli calisma kilidi ---
+# Ayni anda iki cron instance'i birbirine bot oldurmesin.
+LOCK_FILE="$PUBLIC_DIR/logs/.start.lock"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+        exit 0
+    fi
+fi
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true
 }
 
 # Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
-SCRIPT_VERSION="v3-heartbeat-pid-20261218"
+SCRIPT_VERSION="v4-fd-close-flock-20261218"
 
 log "=== Kontrol ($SCRIPT_VERSION) ==="
 log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
@@ -88,6 +100,18 @@ if [ "$BOT_RUNNING" = "1" ]; then
     if [ -f "$PUBLIC_DIR/data/.restart" ]; then
         FORCE_RESTART=1
         log "Zorla yeniden baslatma istegi algilandi"
+    fi
+
+    # Sentinel eskiyse (60 dk'dan eski) yoksay - takilmis bir istegi
+    # sonsuza kadar tekrar tetiklemeyelim
+    if [ "$FORCE_RESTART" = "1" ]; then
+        SENTINEL_MTIME=$(stat -c %Y "$PUBLIC_DIR/data/.restart" 2>/dev/null || echo 0)
+        SENTINEL_NOW=$(date +%s)
+        SENTINEL_AGE=$((SENTINEL_NOW - SENTINEL_MTIME))
+        if [ "$SENTINEL_AGE" -gt 3600 ]; then
+            log "Eski yeniden baslatma istegi (${SENTINEL_AGE}s) - yoksayiliyor"
+            FORCE_RESTART=0
+        fi
     fi
 
     # Heartbeat taze mi? (bot yaziyor mu = saglikli)
@@ -168,24 +192,33 @@ else
 fi
 
 # --- Botu baslat ---
-# setsid + </dev/null ile tamamen ayrilir; aksi halde cron jobu
-# "calisiyor" durumunda takilir ve bir daha tetiklenmez.
+# setsid + nohup + </dev/null yetmez: cron runner'in ek dosya
+# tanitilicilarini (fd 3, 4, 5...) bot miras alir, "bitis" pipe'u
+# kapanmaz ve cron jobu "calisiyor" durumunda KALICI olarak takilir.
+# Cozum: fd 3 ve uzeri tum taniticilar kapatilir (3>&- 4>&- 5>&-).
 cd "$CODE_DIR"
 setsid nohup $PY "$CODE_DIR/run_bot.py" --mode live --port 5001 --yes $WATCH_FLAG \
-    < /dev/null > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 &
+    < /dev/null > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 3>&- 4>&- 5>&- &
 BOT_PID=$!
+disown $BOT_PID 2>/dev/null || true
 echo $BOT_PID > "$PUBLIC_DIR/logs/bot.pid" 2>/dev/null || true
 log "Bot PID: $BOT_PID (watch=$WATCH_VALUE)"
 
 # --- State dosyasi olustu mu? (PHP dashboard bunu okuyor) ---
-sleep 25
-if [ -f "$STATE_FILE" ]; then
-    SIZE=$(stat -c %s "$STATE_FILE" 2>/dev/null || echo 0)
-    log "State dosyasi hazir: $STATE_FILE ($SIZE byte)"
-    log "BASARILI - http://emrahkadi.com"
-else
-    log "UYARI: state dosyasi henuz olusmadi"
-    log "HATA: bot baslatilamiyor - logs/live_output.txt bak"
-    tail -15 "$PUBLIC_DIR/logs/live_output.txt" >> "$LOG" 2>/dev/null || true
-    exit 1
-fi
+# Kisa araliklarla kontrol - cron'un uzun sure bloklanmasini onler
+WAITED=0
+while [ "$WAITED" -lt 40 ]; do
+    if [ -f "$STATE_FILE" ]; then
+        SIZE=$(stat -c %s "$STATE_FILE" 2>/dev/null || echo 0)
+        log "State dosyasi hazir: $STATE_FILE ($SIZE byte)"
+        log "BASARILI - http://emrahkadi.com"
+        exit 0
+    fi
+    sleep 1
+    WAITED=$((WAITED + 1))
+done
+
+log "UYARI: state dosyasi 40 saniyede olusmadi"
+log "HATA: bot baslatilamiyor - logs/live_output.txt bak"
+tail -15 "$PUBLIC_DIR/logs/live_output.txt" >> "$LOG" 2>/dev/null || true
+exit 1

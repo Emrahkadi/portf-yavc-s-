@@ -15,6 +15,8 @@ PUBLIC_DIR="/home/u795517233/domains/emrahkadi.com/public_html"
 CODE_DIR="$PUBLIC_DIR/app"
 LOG="$PUBLIC_DIR/logs/start.log"
 STATE_FILE="$PUBLIC_DIR/data/bot_state.json"
+PID_FILE="$PUBLIC_DIR/logs/bot.pid"
+HEARTBEAT_FILE="$PUBLIC_DIR/data/.heartbeat"
 
 mkdir -p "$PUBLIC_DIR/logs" "$PUBLIC_DIR/data" 2>/dev/null || true
 
@@ -53,13 +55,28 @@ if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then
 fi
 
 # --- Bot calisiyor mu? ---
+# Guvenilir yontem: PID dosyasindaki process gercekten ayakta mi?
+# (/proc taramasi shared hosting'de yaniltici sonuc veriyordu)
 BOT_RUNNING=0
-for pid_dir in /proc/[0-9]*; do
-    CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
-    case "$CMD" in
-        *python*run_bot.py*) BOT_RUNNING=1 ;;
-    esac
-done
+if [ -f "$PID_FILE" ]; then
+    BOT_PID=$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$BOT_PID" ] && [ -d "/proc/$BOT_PID" ]; then
+        BOT_RUNNING=1
+        log "Bot calisiyor (PID $BOT_PID)"
+    else
+        log "PID dosyasinda eski PID ($BOT_PID) - bot dead"
+    fi
+fi
+
+# Yedek: /proc taramasi (PID dosyasi yoksa)
+if [ "$BOT_RUNNING" = "0" ] && [ ! -f "$PID_FILE" ]; then
+    for pid_dir in /proc/[0-9]*; do
+        CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+        case "$CMD" in
+            *python*run_bot.py*) BOT_RUNNING=1; log "Bot /proc ile bulundu" ;;
+        esac
+    done
+fi
 
 if [ "$BOT_RUNNING" = "1" ]; then
     # Zorla yeniden baslatma istegi (data/.restart sentinel dosyasi)
@@ -69,16 +86,22 @@ if [ "$BOT_RUNNING" = "1" ]; then
         log "Zorla yeniden baslatma istegi algilandi"
     fi
 
-    # State dosyasi taze mi? (bot yaziyor mu = saglikli)
-    if [ "$FORCE_RESTART" = "0" ] && [ -f "$STATE_FILE" ]; then
-        MTIME=$(stat -c %Y "$STATE_FILE" 2>/dev/null || echo 0)
+    # Heartbeat taze mi? (bot yaziyor mu = saglikli)
+    # Once heartbeat yoksa state'e bak (geriye donuk uyum)
+    CHECK_FILE="$HEARTBEAT_FILE"
+    if [ ! -f "$CHECK_FILE" ]; then
+        CHECK_FILE="$STATE_FILE"
+    fi
+
+    if [ "$FORCE_RESTART" = "0" ] && [ -f "$CHECK_FILE" ]; then
+        MTIME=$(stat -c %Y "$CHECK_FILE" 2>/dev/null || echo 0)
         NOW=$(date +%s)
         AGE=$((NOW - MTIME))
-        if [ "$AGE" -lt 180 ]; then
-            log "Bot calisiyor ve state taze (${AGE}s) - cikis"
+        if [ "$AGE" -lt 300 ]; then
+            log "Bot calisiyor ve heartbeat taze (${AGE}s) - cikis"
             exit 0
         fi
-        log "Bot var ama state bayat (${AGE}s) - yeniden baslatiliyor"
+        log "Bot var ama heartbeat bayat (${AGE}s) - yeniden baslatiliyor"
     else
         log "Bot var ama yeniden baslatma tetiklendi - yeniden baslatiliyor"
     fi

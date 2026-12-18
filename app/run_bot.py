@@ -350,6 +350,8 @@ class TradingBot:
                 f.write(str(time.time()))
         except Exception:
             pass
+        # Ilk heartbeat - cron botu "ayakta" olarak gorun
+        self._write_heartbeat()
         self._run_loop()
 
     def stop(self):
@@ -479,6 +481,10 @@ class TradingBot:
                             log.warning("[MEM] Bellek yuksek ({0} MB) - gc.collect()".format(rss))
                             gc.collect()
 
+                # --- Heartbeat (start.sh cron bu dosyayi izleyerek
+                #     botun ayakta oldugunu anlar) ---
+                self._write_heartbeat()
+
                 time.sleep(loop_delay)
 
         except KeyboardInterrupt:
@@ -486,6 +492,21 @@ class TradingBot:
         finally:
             self._print_final_stats()
             state.update(running=False)
+
+    def _write_heartbeat(self):
+        """Heartbeat dosyasini guncelle.
+
+        start.sh (cron) bu dosyanin mtime'ina bakarak botun ayakta
+        oldugunu anlar. Bot oldugunde veya takildiginda dosya bayatlar,
+        cron yeniden baslatir.
+        """
+        try:
+            hb = os.path.join(os.path.dirname(
+                os.environ.get('BOT_STATE_FILE', _DEFAULT_STATE)), '.heartbeat')
+            with open(hb, 'w') as f:
+                f.write(str(time.time()))
+        except Exception:
+            pass
 
     def _check_control_commands(self):
         """Web dashboard'dan gelen kontrol komutlarini isle

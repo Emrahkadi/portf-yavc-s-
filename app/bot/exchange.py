@@ -3,6 +3,7 @@ Binance Exchange - Canli mod
 Guvenlik oncelikli: precision, minimum emir kontrolu, pozisyon mutabakat
 """
 import math
+import time
 
 import ccxt
 
@@ -31,8 +32,11 @@ class Exchange:
         # Binance -2015 (yetki/IP) hatasi durumunda emir gonderimini
         # durdururuz: ayni hatayi saniyede bir kez tekrarlamak Binance
         # IP ban riski yaratir ve gerekirse islem yapilamaz.
+        # Yetki kullanici tarafindan acildiginda bot otomatik devam etsin
+        # diye 60 saniyede bir TEK deneme yapilir.
         self.permission_error = None
         self._perm_error_logged = False
+        self._perm_retry_at = 0.0
         self.connect()
 
     def connect(self):
@@ -418,7 +422,14 @@ class Exchange:
         """Emir olustur - guvenlik kontrolleri ile"""
         # Yetki hatasi varsa emir gonderme (Binance IP ban riski)
         if self.permission_error:
-            return None
+            # 60 saniyede bir tek deneme: kullanici yetkiyi acmis olabilir.
+            now = time.time()
+            if now >= self._perm_retry_at:
+                self._perm_retry_at = now + 60.0
+                self.permission_error = None   # bir kez daha dene
+                log.info("[BKIYE] Binance emir yetkisi yeniden deneniyor...")
+            else:
+                return None
         try:
             errors, rounded_amount, rounded_price = self.validate_order(
                 symbol, side, amount, price or 0)
@@ -447,8 +458,17 @@ class Exchange:
         except ccxt.InvalidOrder as e:
             log.error("[HATA] Gecersiz emir: {0}".format(e))
             return None
+        except ccxt.NetworkError as e:
+            # ccxt, Binance'in -2015 yetki hatasini DDoSProtection olarak
+            # siniflandirir ve DDoSProtection, NetworkError'in ALT SINIFIDIR.
+            # Bu yuzden NetworkError blogundan once -2015 kontrolu yapilir.
+            if self._handle_permission_error(e):
+                return None
+            log.error("[HATA] Ag hatasi: {0}".format(e))
+            return None
         except Exception as e:
-            self._handle_permission_error(e)
+            if self._handle_permission_error(e):
+                return None
             log.error("[HATA] Emir hatasi: {0}".format(e))
             return None
 
@@ -468,13 +488,25 @@ class Exchange:
         if '-2015' not in msg and '2015' not in msg:
             return False
         self.permission_error = msg
+        self._perm_retry_at = time.time() + 60.0
         if not self._perm_error_logged:
             self._perm_error_logged = True
             log.error(
                 "[HATA] Binance -2015: API anahtari ISLEM YETKISINE sahip degil "
                 "(bakiye okunabiliyor, emir gonderilemiyor). "
                 "Binance panelinde 'Enable Spot & Margin Trading' acik olmali. "
-                "Emir gonderimi durduruldu.")
+                "Emir gonderimi durduruldu (60 sn'de bir tek deneme yapilacak).")
+            # Telegram'a da bildir
+            try:
+                from bot.telegram import get_notifier
+                get_notifier().send(
+                    "<b>Binance API yetki hatasi (-2015)</b>\n"
+                    "Bakiye okunabiliyor ama emir gonderilemiyor.\n\n"
+                    "Binance panelinde API anahtarini ac:\n"
+                    "<b>Enable Spot &amp; Margin Trading</b> -> KAPALI\n\n"
+                    "Bot 60 saniyede bir yeniden deneyecek.")
+            except Exception:
+                pass
         return True
 
     def cancel_order(self, order_id, symbol=None):

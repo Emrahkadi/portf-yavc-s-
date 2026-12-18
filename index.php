@@ -268,6 +268,81 @@ if ($path === '/api/health') {
     ]);
 }
 
+// --- /api/binance/check (Binance API anahtari yetki teşhisi) ---
+// Sadece GET. Anahtari LOGLAR/JSONA sIZDIRMAZ - sadece prefix ve sunucu IP'si.
+if ($path === '/api/binance/check') {
+    $out = [];
+    $env_file = __DIR__ . '/.env';
+    if (!is_file($env_file)) {
+        json_out(['error' => '.env bulunamadi'], 500);
+    }
+    $raw = (string)@file_get_contents($env_file);
+
+    $pick = function (string $key) use (&$raw): string {
+        if (preg_match('/^' . preg_quote($key, '/') . '=(.*)$/m', $raw, $m)) {
+            return trim(trim($m[1]), "\"' \t\r\n");
+        }
+        return '';
+    };
+
+    $api_key = $pick('BINANCE_API_KEY');
+    $secret  = $pick('BINANCE_SECRET');
+    $testnet = strtolower($pick('USE_TESTNET')) === 'true';
+
+    $out['has_key']     = $api_key !== '';
+    $out['has_secret']  = $secret !== '';
+    $out['key_prefix']  = $api_key !== '' ? substr($api_key, 0, 8) : '';
+    $out['key_len']     = strlen($api_key);
+    $out['use_testnet'] = $testnet;
+
+    // Sunucu dis IP'si (Binance IP whitelist icin gerekli)
+    $out['server_ip'] = trim((string)@file_get_contents('https://api.ipify.org'));
+
+    if ($api_key === '' || $secret === '') {
+        json_out($out);
+    }
+
+    $base = $testnet ? 'https://demo-api.binance.com' : 'https://api.binance.com';
+
+    // 1) apiRestrictions - IP whitelist + yetki raporu
+    $ch = curl_init($base . '/sapi/v1/account/apiRestrictions');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+    ]);
+    $resp = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    $out['restrictions_http'] = $code;
+    $decoded = json_decode((string)$resp, true);
+    if (is_array($decoded)) {
+        $out['restrictions'] = $decoded;
+    } else {
+        $out['restrictions_raw'] = substr((string)$resp, 0, 400);
+    }
+
+    // 2) Sunucu IP'si Binance'in gördugu IP ile ayni mi? (spot test order)
+    $ts  = (int)round(microtime(true) * 1000);
+    $sig = hash_hmac('sha256', "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00001&price=100&recvWindow=5000&timestamp=$ts", $secret);
+    $ch2 = curl_init($base . '/api/v3/order/test');
+    curl_setopt_array($ch2, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_POSTFIELDS     => "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00001&price=100&recvWindow=5000&timestamp=$ts&signature=$sig",
+        CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+    ]);
+    $resp2 = curl_exec($ch2);
+    $code2 = (int)curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+    curl_close($ch2);
+    $out['order_test_http'] = $code2;
+    $decoded2 = json_decode((string)$resp2, true);
+    $out['order_test'] = is_array($decoded2) ? $decoded2 : substr((string)$resp2, 0, 400);
+
+    json_out($out);
+}
+
 // --- /api/diagnostics (bot saglik teşhisi) ---
 if ($path === '/api/diagnostics') {
     $out = [];

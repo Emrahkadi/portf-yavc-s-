@@ -42,6 +42,45 @@ class TestFuturesMinOrder(unittest.TestCase):
         self.assertAlmostEqual(req['min_amount'], 0.001, places=6)
         self.assertAlmostEqual(req['min_notional'], 50.0, places=2)
 
+    def test_min_amount_derived_from_precision(self):
+        """limits.amount.min yoksa precision'dan turetilmeli"""
+        ex = self._make_exchange()
+        ex.exchange.market.return_value = {
+            'symbol': 'BTC/USDT:USDT',
+            'limits': {'cost': {'min': 50.0}},
+            'precision': {'amount': 0.001, 'price': 0.1},
+        }
+        req = ex.get_min_order_requirements()
+        self.assertAlmostEqual(req['min_amount'], 0.001, places=6,
+                               msg="Min amount precision'dan turetilmeli")
+
+    def test_decimal_places_mode_is_not_step(self):
+        """
+        KRITIK: ccxt precisionMode DECIMAL_PLACES ise precision=3
+        (ondalik basamak sayisi). Bunu ADIM olarak kullanmak devasa
+        miktar uretirdi (ceil(x/3)*3). DECIMAL_PLACES modunda sadece
+        yuvarlama yapilmalidir.
+        """
+        ex = self._make_exchange()
+        ex.exchange.market.return_value = {
+            'symbol': 'BTC/USDT:USDT',
+            'limits': {'amount': {'min': 0.001}, 'cost': {'min': 50.0}},
+            'precision': {'amount': 3, 'price': 0.1},
+        }
+        ex.exchange.precisionMode = 'DECIMAL_PLACES'
+        new_amount, _ = ex.adjust_amount_to_minimum(0.0012, 45000.0)
+        self.assertLess(new_amount, 0.01,
+                        "DECIMAL_PLACES modunda miktar ADIM ile buyutulmemeli")
+
+    def test_get_min_order_notional_is_tick_rounded(self):
+        """Gercek minimum notional tick'e yuvarlanmis olmali"""
+        ex = self._make_exchange()
+        # 50 USDT / 45782.9 = 0.001092 -> tick 0.001 -> 0.002 -> 91.57 USDT
+        mn = ex.get_min_order_notional(45782.9)
+        self.assertAlmostEqual(mn, 91.57, places=1)
+        self.assertGreater(mn, 50.0,
+                           "Tick yuvarlamasi sonrasi minimum 50'den buyuk olmali")
+
     def test_amount_below_min_is_raised(self):
         """0.000326 BTC -> en az 0.001 BTC olmali"""
         ex = self._make_exchange()

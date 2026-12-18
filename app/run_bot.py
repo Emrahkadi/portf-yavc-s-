@@ -1525,11 +1525,11 @@ class TradingBot:
                 if self.futures:
                     lev = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
                     try:
-                        min_req = self.futures.get_min_order_requirements(price)
-                        min_notional = float(min_req.get('min_notional') or 0)
+                        min_notional = float(
+                            self.futures.get_min_order_notional(price) or 0)
                         if min_notional > 0:
                             required_margin = max(order_amount,
-                                                   min_notional / lev)
+                                                  min_notional / lev)
                     except Exception:
                         pass
                 required = required_margin * 1.05
@@ -1546,7 +1546,16 @@ class TradingBot:
 
             # Pozisyon boyutu kontrolu
             amount = order_amount / price
-            if not self.risk.check_position_size(amount):
+            # KRITIK (futures): BTC limiti spot mantiginda. Futures'ta
+            # kaldiracli pozisyonun gercek riski NOTIONAL'dir ve Binance
+            # min gereksinimi 0.001 BTC'dir. BTC limiti ile kontrol
+            # futures emirlerini ENGELLIYORDU -> notional ile kontrol.
+            if self.futures:
+                lev = max(1, int(getattr(Config, 'LEVERAGE', 1) or 1))
+                notional_check = amount * lev * price
+            else:
+                notional_check = None
+            if not self.risk.check_position_size(amount, notional_check):
                 continue
 
             # Grid engine'in TUTARINI taban degere geri al.
@@ -1617,9 +1626,11 @@ class TradingBot:
                 # olamaz. Aksi halde bot hicbir zaman emir gonderemez
                 # (emir reddedilmeden limit kontrolunde engellenir).
                 # Limit, en az bir minimum boy pozisyona izin vermeli.
+                # get_min_order_notional() tick'e yuvarlanmis GERCEK
+                # minimumu dondurur (0.002 BTC = ~91 USDT, 0.001 degil).
                 try:
-                    min_req = self.futures.get_min_order_requirements(price)
-                    min_notional = float(min_req.get('min_notional') or 0)
+                    min_notional = float(
+                        self.futures.get_min_order_notional(price) or 0)
                 except Exception:
                     min_notional = 0.0
                 if min_notional > 0 and max_notional < min_notional:
@@ -1774,13 +1785,21 @@ class TradingBot:
             eff_order_amount = self.grid_engine.order_amount
 
             # KRITIK (futures): Gereken margin = emir notional / kaldirac.
-            # Binance minimum notional (50 USDT) yuklendiginde gercek
-            # margin ihtiyagi artar. Yetersiz bakiye kontrolu gercek
-            # ihtiyacla yapilmali, aksi halde emir gonderilir ve
-            # "insufficient margin" hatasi alinir.
+            # Binance minimum notional (tick'e yuvarlanmis gercek min)
+            # yuklendiginde gercek margin ihtiyagi artar. Yetersiz
+            # bakiye kontrolu gercek ihtiyacla yapilmali, aksi halde
+            # emir gonderilir ve "insufficient margin" hatasi alinir.
             if self.futures:
                 leverage = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
                 required_margin = (amount * price) / leverage
+                try:
+                    min_notional = float(
+                        self.futures.get_min_order_notional(price) or 0)
+                    if min_notional > 0:
+                        required_margin = max(required_margin,
+                                              min_notional / leverage)
+                except Exception:
+                    pass
             else:
                 required_margin = eff_order_amount
 
@@ -2163,16 +2182,25 @@ class TradingBot:
         """Pozisyon aç"""
         amount = Config.ORDER_AMOUNT / price
 
-        if not self.risk.check_position_size(amount):
+        # KRITIK (futures): BTC limiti yerine notional kontrolu
+        # (Binance min amount 0.001 BTC > MAX_POSITION_BTC).
+        if self.futures:
+            lev = max(1, int(getattr(Config, 'LEVERAGE', 1) or 1))
+            notional_check = amount * lev * price
+        else:
+            notional_check = None
+
+        if not self.risk.check_position_size(amount, notional_check):
             return
 
-        # TOPLAM BTC limiti (mevcut + yeni)
-        try:
-            total_btc = float(self.exchange.get_btc_balance() or 0)
-        except Exception:
-            total_btc = 0.0
-        if not self.risk.check_total_btc(total_btc, amount):
-            return
+        # TOPLAM BTC limiti (mevcut + yeni) - sadece spot icin gecerli
+        if not self.futures:
+            try:
+                total_btc = float(self.exchange.get_btc_balance() or 0)
+            except Exception:
+                total_btc = 0.0
+            if not self.risk.check_total_btc(total_btc, amount):
+                return
 
         balance = self.exchange.get_balance()
         if not self.risk.check_balance(Config.ORDER_AMOUNT, balance['free']):

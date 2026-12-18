@@ -192,10 +192,12 @@ class FuturesExchange:
         once kontrol edip gerekirse miktari yukseltir.
         """
         out = {'min_amount': 0.0, 'min_notional': 0.0,
-               'amount_precision': None, 'price_precision': None}
+               'amount_precision': None, 'price_precision': None,
+               'precision_mode': None}
         try:
             market = self.exchange.market(self.symbol)
-        except Exception:
+        except Exception as e:
+            log.warning("[FUTURES] Market bilgisi alinamadi ({0})".format(e))
             return out
         try:
             limits = market.get('limits') or {}
@@ -208,9 +210,67 @@ class FuturesExchange:
             precision = market.get('precision') or {}
             out['amount_precision'] = precision.get('amount')
             out['price_precision'] = precision.get('price')
+            out['precision_mode'] = getattr(self.exchange, 'precisionMode', None)
+
+            # KRITIK: Binance market limitinde min amount bazen None
+            # gelir; gercek alt sinir PRECISION'dan turer.
+            # precision = 0.001 -> en kucuk gonderilebilir miktar 0.001
+            if not out['min_amount']:
+                p = out['amount_precision']
+                if isinstance(p, (int, float)) and p > 0:
+                    out['min_amount'] = float(p)
+                elif isinstance(p, str):
+                    # TICK_SIZE modunda precision string olur ("0.001")
+                    try:
+                        out['min_amount'] = float(p)
+                    except ValueError:
+                        pass
         except Exception as e:
             log.warning("[FUTURES] Minimum emir gereksinimleri alinamadi: {0}".format(e))
         return out
+
+    def get_min_order_notional(self, price=None):
+        """
+        Gercek minimum emir notional'i (tick'e yuvarlanmis).
+
+        Binance min notional 50 USDT'dir. Ancak TICK_SIZE (0.001 BTC)
+        nedeniyle 50/45782 = 0.001092 BTC gonderilemez -> 0.002 BTC'ye
+        yuvarlanir = 91.5 USDT. Bu GERCEK minimumdur.
+
+        Bakiye ve limit kontrolleri bu deger kullanmali.
+        """
+        price = float(price or 0)
+        if price <= 0:
+            return 0.0
+        req = self.get_min_order_requirements(price)
+        min_amount = float(req.get('min_amount') or 0)
+        min_notional = float(req.get('min_notional') or 0)
+
+        amount = 0.0
+        if min_amount > 0:
+            amount = min_amount
+        if min_notional > 0:
+            amount = max(amount, min_notional / price)
+
+        if amount <= 0:
+            return 0.0
+
+        # Tick'e yukari yuvarla
+        precision = req.get('amount_precision')
+        mode = req.get('precision_mode')
+        # ccxt precisionMode sayisal: TICK_SIZE=4, DECIMAL_PLACES=2
+        is_decimal_places = (mode == 2 or mode == 'DECIMAL_PLACES')
+        if precision is not None and not is_decimal_places:
+            try:
+                step = float(precision)
+                if step > 0:
+                    import math
+                    amount = math.ceil(amount / step) * step
+                    amount = round(amount, 8)
+            except (TypeError, ValueError):
+                pass
+
+        return round(amount * price, 4)
 
     def adjust_amount_to_minimum(self, amount, price=None):
         """
@@ -249,14 +309,48 @@ class FuturesExchange:
                 new_amount = needed
 
         # 3) Adim (tick) duzeltmesi
-        step = req.get('amount_precision')
-        if step is not None and isinstance(step, (int, float)) and step > 0:
-            import math
-            new_amount = math.ceil(new_amount / step) * step
-            new_amount = round(new_amount, 8)
+        # KRITIK: ccxt precisionMode'a gore yorumlanir:
+        #   TICK_SIZE     -> precision = adim degeri (0.001) -> yukarı yuvarla
+        #   DECIMAL_PLACES-> precision = ondalik basamak sayisi (3) -> 3 basamaga yuvarla
+        #   (TICK_SIZE varsayilan moddur.)
+        precision = req.get('amount_precision')
+        mode = req.get('precision_mode')
+        is_decimal_places = (mode == 2 or mode == 'DECIMAL_PLACES')
+        if precision is not None:
+            if is_decimal_places:
+                try:
+                    digits = int(precision)
+                    new_amount = round(new_amount, digits)
+                except (TypeError, ValueError):
+                    pass
+            else:
+                try:
+                    step = float(precision)
+                    if step > 0:
+                        import math
+                        new_amount = math.ceil(new_amount / step) * step
+                        new_amount = round(new_amount, 8)
+                except (TypeError, ValueError):
+                    pass
 
         if new_amount <= 0:
             return 0.0, "Gecersiz miktar"
+
+        # 4) Son guvenlik: ccxt'in kendi hassasiyet kontrolunden gecir.
+        # amount_to_precision sifira yuvarlarsa Binance emir'i reddeder
+        # ("must be greater than minimum amount precision").
+        # NOT: mock/soyut exchange'lerde bu metod string dondurmez,
+        # bu yuzden try/except ile korunur ve sadece GECERLI sayi
+        # sonucu kullanilir.
+        try:
+            rounded = self.exchange.amount_to_precision(self.symbol, new_amount)
+            r_val = float(rounded)
+            # Yuvarlama sonucu sifira dustuysa (veya absurd buyukse)
+            # kendi hesaplamamizi koruruz.
+            if 0 < r_val <= new_amount * 1.5:
+                new_amount = r_val
+        except Exception:
+            pass
 
         msg = ""
         if notes:

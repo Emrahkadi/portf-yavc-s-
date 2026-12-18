@@ -623,6 +623,7 @@ if ($path === '/api/status') {
         $risk_cfg = [];
         foreach ([
             'WATCH_MODE', 'ORDER_AMOUNT_USDT', 'MAX_POSITION_BTC',
+            'MAX_POSITION_USDT',
             'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES', 'MAX_CONSECUTIVE_LOSSES',
             'MAX_GRID_POSITIONS', 'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
             'MAX_DRAWDOWN_PERCENT', 'TRAILING_ENABLED', 'KELLY_ENABLED',
@@ -879,6 +880,9 @@ if ($path === '/api/risk/config') {
         }
         if ($key === 'MAX_POSITION_BTC' && $new_val > 0.01) {
             json_out(['error' => 'MAX_POSITION_BTC en fazla 0.01 olmali'], 400);
+        }
+        if ($key === 'MAX_POSITION_USDT' && $new_val < 0) {
+            json_out(['error' => 'MAX_POSITION_USDT 0 veya pozitif olmali'], 400);
         }
         if ($key === 'MAX_DAILY_TRADES' && ($new_val < 1 || $new_val > 50)) {
             json_out(['error' => 'MAX_DAILY_TRADES 1-50 araliginda olmali'], 400);

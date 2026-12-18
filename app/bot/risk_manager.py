@@ -255,8 +255,34 @@ class RiskManager:
             return False
         return True
 
-    def check_position_size(self, amount_btc):
-        """Pozisyon boyutu kontrolü"""
+    def check_position_size(self, amount_btc, notional_usdt=None):
+        """
+        Pozisyon boyutu kontrolu.
+
+        KRITIK (futures): BTC limiti SPOT mantigindadir. Futures'ta
+        kaldiracli pozisyonun gercek riski NOTIONAL (USD) tutaridir.
+        Binance BTCUSDT futures minimum gereksinimleri:
+            - min amount 0.001 BTC
+            - min notional 50 USDT
+        0.001 BTC > MAX_POSITION_BTC (0.0003) oldugu icin eski kontrol
+        futures emIRLERINI ENGELLIYORDU.
+
+        Bu yuzden futures'ta notional (USD) limiti kullanilir.
+        notional_usdt verilirse BTC limiti atlanir.
+        """
+        if notional_usdt is not None:
+            # Futures: USD limiti
+            max_usdt = float(getattr(Config, 'MAX_POSITION_USDT', 0) or 0)
+            if max_usdt > 0:
+                if float(notional_usdt) > max_usdt:
+                    log.warning(f"⚠️ Maks notional aşıldı: "
+                                f"{float(notional_usdt):.2f} > {max_usdt:.2f} USDT")
+                    return False
+                return True
+            # MAX_POSITION_USDT tanimli degilse BTC limiti uygulanmaz
+            # (notional limiti run_bot tarafinda zaten kontrol ediliyor)
+            return True
+
         if amount_btc > Config.MAX_POSITION:
             log.warning(f"⚠️ Maks pozisyon aşıldı: {amount_btc:.6f} > {Config.MAX_POSITION}")
             return False

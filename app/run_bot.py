@@ -1517,7 +1517,22 @@ class TradingBot:
                 # Emrin gercek maliyeti MIN_NOTIONAL yuksekligine cikabilir
                 # (tick size yuvarlamasi). Bakiye o durumda yetmez.
                 # Rezerv: gercek tutar + %5 pay
-                required = order_amount * 1.05
+                # KRITIK (futures): Gereken margin = emir notional / kaldirac.
+                # Binance min notional (50 USDT) yuklenince gercek ihtiyac
+                # order_amount'tan buyuk olur; eski kontrol yetersiz
+                # kalirdi -> "insufficient margin" hatasi.
+                required_margin = order_amount
+                if self.futures:
+                    lev = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
+                    try:
+                        min_req = self.futures.get_min_order_requirements(price)
+                        min_notional = float(min_req.get('min_notional') or 0)
+                        if min_notional > 0:
+                            required_margin = max(order_amount,
+                                                   min_notional / lev)
+                    except Exception:
+                        pass
+                required = required_margin * 1.05
                 if balance['free'] < required:
                     # Tekrarlanan log spam'i onle - sadece bakiye degisince logla
                     if not getattr(self, '_warned_grid_balance', False) or \
@@ -1597,6 +1612,22 @@ class TradingBot:
                     # Limit tanimli degilse: kaldiracli toplam risk limiti.
                     # Margin = MAX_POSITION_BTC * fiyat (temel pozisyon) x kaldirac
                     max_notional = (Config.MAX_POSITION * price * leverage)
+
+                # KRITIK: Limit, Binance minimum notional'inin ALTINDA
+                # olamaz. Aksi halde bot hicbir zaman emir gonderemez
+                # (emir reddedilmeden limit kontrolunde engellenir).
+                # Limit, en az bir minimum boy pozisyona izin vermeli.
+                try:
+                    min_req = self.futures.get_min_order_requirements(price)
+                    min_notional = float(min_req.get('min_notional') or 0)
+                except Exception:
+                    min_notional = 0.0
+                if min_notional > 0 and max_notional < min_notional:
+                    log.warning("[GRID] Notional limiti ({0:.2f}) Binance minimumunun "
+                                "({1:.2f} USDT) altinda - limite yukseltildi".format(
+                                    max_notional, min_notional))
+                    max_notional = min_notional
+
                 if open_notional + notional > max_notional:
                     log.warning("[GRID] Toplam notional limiti asildi: {0:.2f} + "
                                 "{1:.2f} > {2:.2f} USDT - Seviye {3} atlandi".format(
@@ -1741,10 +1772,23 @@ class TradingBot:
             # order_amount bu fonksiyonda tanimli degil (disaridan geliyor) -
             # grid engine'in gecerli tutarini kullan.
             eff_order_amount = self.grid_engine.order_amount
-            if bal_now['free'] < eff_order_amount * 1.05:
+
+            # KRITIK (futures): Gereken margin = emir notional / kaldirac.
+            # Binance minimum notional (50 USDT) yuklendiginde gercek
+            # margin ihtiyagi artar. Yetersiz bakiye kontrolu gercek
+            # ihtiyacla yapilmali, aksi halde emir gonderilir ve
+            # "insufficient margin" hatasi alinir.
+            if self.futures:
+                leverage = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
+                required_margin = (amount * price) / leverage
+            else:
+                required_margin = eff_order_amount
+
+            if bal_now['free'] < required_margin * 1.05:
                 log.warning("[GRID] Alim icin USDT yetersiz (rezervli): {0:.2f} < {1:.2f} - "
                             "Seviye {2} atlandi".format(
-                                bal_now['free'], eff_order_amount * 1.05, level.index))
+                                bal_now['free'], required_margin * 1.05,
+                                level.index))
                 self._cooldown_level(level.index)
                 return False
 

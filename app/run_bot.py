@@ -362,6 +362,12 @@ class TradingBot:
         tg_thread.start()
         log.info("[TG-CMD] Telegram komut dinleyici baslatildi (ayri thread)")
 
+        # --- Self-restart (Hostinger process timeout korumasi) ---
+        # Shared hosting ~60-75 dk sonra process'i olduruyor.
+        # 50 dk'da bir temiz cikis yap -> cron job yeniden baslatir.
+        # Boylece state ve ogrenme verisi korunur, Telegram spam olmaz.
+        SELF_RESTART_SEC = 50 * 60  # 50 dakika
+
         try:
             while self.running:
                 # Web dashboard kontrol komutlari (PHP -> data/bot_cmd.json)
@@ -370,6 +376,15 @@ class TradingBot:
                 if self.paused:
                     time.sleep(loop_delay)
                     continue
+
+                # Self-restart kontrolu
+                if self.started_at:
+                    uptime_sec = (datetime.now() - self.started_at).total_seconds()
+                    if uptime_sec > SELF_RESTART_SEC:
+                        uptime_min = int(uptime_sec / 60)
+                        log.info("[SELF-RESTART] {0} dk uptime - temiz cikis (cron yeniden baslatacak)".format(uptime_min))
+                        self.running = False
+                        break
 
                 self.cycle_count += 1
 

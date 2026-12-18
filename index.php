@@ -477,6 +477,23 @@ if ($path === '/api/positions') {
     json_out($s['positions'] ?? []);
 }
 
+// --- /api/bot/restart (POST) - botu yeniden baslat ---
+if ($path === '/api/bot/restart') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    @file_put_contents($dir . '/.restart', (string) time(), LOCK_EX);
+    json_out([
+        'ok' => true,
+        'restart_requested' => true,
+        'note' => 'Cron job bir sonraki kontrolunde botu yeniden baslatacak (max 3 dk)'
+    ]);
+}
+
 // --- /api/trades ---
 if ($path === '/api/trades') {
     $s = read_state();

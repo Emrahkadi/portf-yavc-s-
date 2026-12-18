@@ -28,7 +28,11 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true
 }
 
-log "=== Kontrol ==="
+# Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
+SCRIPT_VERSION="v3-heartbeat-pid-20261218"
+
+log "=== Kontrol ($SCRIPT_VERSION) ==="
+log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
 
 # --- Kod kontrolu ---
 if [ ! -f "$CODE_DIR/run_bot.py" ]; then

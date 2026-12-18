@@ -194,8 +194,10 @@ class Config:
         if cls.GRID_LEVELS < 2:
             errors.append("GRID_LEVELS en az 2 olmalı!")
 
-        if cls.ORDER_AMOUNT < 10:
-            errors.append("ORDER_AMOUNT_USDT en az 10 olmalı!")
+        # Binance MIN_NOTIONAL = 5 USDT. Altinda emir gonderilemez.
+        # Miktar bu degerin uzerine otomatik yukseltilir, gonderilemez degil.
+        if cls.ORDER_AMOUNT < 5:
+            errors.append("ORDER_AMOUNT_USDT en az 5 olmalı (Binance minimum)!")
 
         if errors:
             for e in errors:

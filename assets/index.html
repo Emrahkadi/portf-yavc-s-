@@ -470,11 +470,23 @@
                         <span style="font-size:11px;color:#8b98a9;">Max Drawdown (%)</span>
                         <input type="number" id="riskDrawdown" step="1" min="1" max="50" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:6px 8px;font-size:12px;">
                     </label>
+                    <label style="display:flex; flex-direction:column; gap:4px;">
+                        <span style="font-size:11px;color:#8b98a9;">Min Sinyal Güveni (%)</span>
+                        <input type="number" id="riskMinConfidence" step="1" min="0" max="100" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:6px 8px;font-size:12px;">
+                    </label>
+                    <label style="display:flex; flex-direction:column; gap:4px;">
+                        <span style="font-size:11px;color:#8b98a9;">Ardışık Kayıp Limiti</span>
+                        <input type="number" id="riskConsecLosses" step="1" min="1" max="20" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:6px 8px;font-size:12px;">
+                    </label>
                 </div>
                 <div style="display:flex; align-items:center; gap:10px; margin-top:12px; flex-wrap:wrap;">
                     <button id="riskApply" style="background:linear-gradient(135deg,#4dff9e,#29c97e);color:#04120a;border:0;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer;">Uygula &amp; Yeniden Başlat</button>
                     <span id="riskMsg" style="font-size:11px;color:#8b98a9;"></span>
                 </div>
+                <p style="font-size:10px;color:#6b7a8d;margin:8px 0 0;line-height:1.5;">
+                    Min Sinyal Güveni: ML modelinin yeni pozisyon açması için gereken minimum güven yüzdesi.
+                    Düşük değer = daha çok işlem (riskli). 0 = güven kapısı kapalı.
+                </p>
             </div>
         </div>
         <div class="card">

@@ -1091,6 +1091,8 @@ function syncRiskControls(cfg) {
     setVal('riskTakeProfit', cfg.TAKE_PROFIT_PERCENT);
     setVal('riskStopLoss', cfg.STOP_LOSS_PERCENT);
     setVal('riskDrawdown', cfg.MAX_DRAWDOWN_PERCENT);
+    setVal('riskMinConfidence', cfg.MIN_CONFIDENCE);
+    setVal('riskConsecLosses', cfg.MAX_CONSECUTIVE_LOSSES);
 }
 
 /**
@@ -1117,7 +1119,9 @@ async function applyRiskConfig(btn) {
         MAX_GRID_POSITIONS: num('riskGridPositions'),
         TAKE_PROFIT_PERCENT: num('riskTakeProfit'),
         STOP_LOSS_PERCENT: num('riskStopLoss'),
-        MAX_DRAWDOWN_PERCENT: num('riskDrawdown')
+        MAX_DRAWDOWN_PERCENT: num('riskDrawdown'),
+        MIN_CONFIDENCE: num('riskMinConfidence'),
+        MAX_CONSECUTIVE_LOSSES: num('riskConsecLosses')
     };
 
     // undefined degerleri temizle
@@ -1227,7 +1231,8 @@ document.addEventListener('DOMContentLoaded', function () {
     // --- Risk ayarlari kontrolleri ---
     const riskIds = ['riskWatchMode', 'riskOrderAmount', 'riskMaxPosition',
                      'riskDailyLoss', 'riskDailyTrades', 'riskGridPositions',
-                     'riskTakeProfit', 'riskStopLoss', 'riskDrawdown'];
+                     'riskTakeProfit', 'riskStopLoss', 'riskDrawdown',
+                     'riskMinConfidence', 'riskConsecLosses'];
     riskIds.forEach(function (id) {
         const el = document.getElementById(id);
         if (!el) return;

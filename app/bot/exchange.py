@@ -2,6 +2,8 @@
 Binance Exchange - Canli mod
 Guvenlik oncelikli: precision, minimum emir kontrolu, pozisyon mutabakat
 """
+import math
+
 import ccxt
 
 from config import Config
@@ -104,26 +106,55 @@ class Exchange:
 
     @staticmethod
     def _decimals(precision):
-        """ccxt precision -> ondalik basamak"""
+        """
+        ccxt precision -> ondalik basamak.
+        ccxt 4.x float tick size doner (1e-05 -> 5 basamak).
+        Eski surumlerde int (TICK_SIZE) doner (8 - tick).
+        """
         if precision is None:
             return 8
         if isinstance(precision, int):
             return max(0, 8 - precision)
-        return 8
+        # Float tick size: 1e-05 -> 5, 1e-08 -> 8, 0.01 -> 2
+        try:
+            value = float(precision)
+        except (TypeError, ValueError):
+            return 8
+        if value <= 0 or value >= 1:
+            return 8
+        return max(0, int(round(-math.log10(value))))
 
     def _round_amount(self, amount):
-        """Miktar hassasiyetine yuvarla"""
+        """Miktar hassasiyetine yuvarla (tick size'a gore)"""
+        if not self.precision:
+            return amount
+        try:
+            return float(self.exchange.amount_to_precision(self.symbol, amount))
+        except Exception:
+            decimals = self._decimals(self.precision['amount'])
+            return float("{0:.{1}f}".format(amount, decimals))
+
+    def _round_price(self, price):
+        """Fiyat hassasiyetine yuvarla (tick size'a gore)"""
+        if not self.precision:
+            return price
+        try:
+            return float(self.exchange.price_to_precision(self.symbol, price))
+        except Exception:
+            decimals = self._decimals(self.precision['price'])
+            return float("{0:.{1}f}".format(price, decimals))
+
+    def _round_amount_up(self, amount):
+        """
+        Miktarı tick size'a YUKARI yuvarla (asagi yuvarlama tutari
+        minimumun altina dusuruyor).
+        """
         if not self.precision:
             return amount
         decimals = self._decimals(self.precision['amount'])
-        return float("{0:.{1}f}".format(amount, decimals))
-
-    def _round_price(self, price):
-        """Fiyat hassasiyetine yuvarla"""
-        if not self.precision:
-            return price
-        decimals = self._decimals(self.precision['price'])
-        return float("{0:.{1}f}".format(price, decimals))
+        factor = 10 ** decimals
+        return float("{0:.{1}f}".format(math.ceil(amount * factor) / factor,
+                                       decimals))
 
     def get_balance(self):
         """USDT bakiyesi"""
@@ -236,9 +267,23 @@ class Exchange:
         if rounded_amount < self.min_amount:
             errors.append("Miktar {0} minimum {1} altinda".format(rounded_amount, self.min_amount))
 
-        cost = rounded_amount * (rounded_price or self.get_ticker(symbol)['last'])
-        if cost < self.min_cost:
-            errors.append("Emir tutari {0:.2f} USDT minimum {1} altinda".format(cost, self.min_cost))
+        ref_price = rounded_price or self.get_ticker(symbol)['last']
+
+        # MIN_NOTIONAL: tick size yuvarlamasi tutari minimumun altina dusurebilir.
+        # Bu durumda miktar minimum tutari saglayacak sekilde YUKARI yuvarlanir.
+        cost = rounded_amount * ref_price
+        if cost < self.min_cost and ref_price > 0:
+            needed = self.min_cost / ref_price
+            adjusted = self._round_amount_up(needed)
+            if adjusted * ref_price >= self.min_cost:
+                log.info("[EMIR] Tutar {0:.2f} -> {1:.2f} USDT (MIN_NOTIONAL icin "
+                         "miktar {2:.8f} -> {3:.8f})".format(
+                             cost, adjusted * ref_price, rounded_amount, adjusted))
+                rounded_amount = adjusted
+                cost = adjusted * ref_price
+            else:
+                errors.append("Emir tutari {0:.2f} USDT minimum {1} altinda".format(
+                    cost, self.min_cost))
 
         balance = self.get_balance()
         if side == 'buy' and balance['free'] < cost * 1.005:

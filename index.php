@@ -428,7 +428,7 @@ if ($path === '/api/status') {
             'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES', 'MAX_CONSECUTIVE_LOSSES',
             'MAX_GRID_POSITIONS', 'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
             'MAX_DRAWDOWN_PERCENT', 'TRAILING_ENABLED', 'KELLY_ENABLED',
-            'FUTURES_ENABLED', 'LEVERAGE', 'MARGIN_MODE',
+            'FUTURES_ENABLED', 'LEVERAGE', 'MARGIN_MODE', 'MIN_CONFIDENCE',
         ] as $k) {
             if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $env_raw, $mch)) {
                 $v = trim($mch[1]);
@@ -626,6 +626,7 @@ if ($path === '/api/risk/config') {
         'FUTURES_ENABLED'             => 'bool',
         'LEVERAGE'                    => 'int',
         'MARGIN_MODE'                 => 'enum:cros,isolated',
+        'MIN_CONFIDENCE'              => 'float',
     ];
 
     $env_file = __DIR__ . '/.env';
@@ -676,6 +677,12 @@ if ($path === '/api/risk/config') {
         }
         if ($key === 'MAX_DAILY_TRADES' && ($new_val < 1 || $new_val > 50)) {
             json_out(['error' => 'MAX_DAILY_TRADES 1-50 araliginda olmali'], 400);
+        }
+        if ($key === 'MIN_CONFIDENCE' && ($new_val < 0 || $new_val > 100)) {
+            json_out(['error' => 'MIN_CONFIDENCE 0-100 araliginda olmali'], 400);
+        }
+        if ($key === 'MAX_CONSECUTIVE_LOSSES' && ($new_val < 1 || $new_val > 20)) {
+            json_out(['error' => 'MAX_CONSECUTIVE_LOSSES 1-20 araliginda olmali'], 400);
         }
 
         // Degeri .env icinde guncelle (yoksa ekle)

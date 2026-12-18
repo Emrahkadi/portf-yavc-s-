@@ -1073,16 +1073,20 @@ class TradingBot:
 
             if order and order['status'] == 'filled':
                 self.grid_engine.open_position(level, order['price'])
+                # Emirde kullanilan GERCEK (yuvarlatilmis) miktar saklanir,
+                # aksi halde kapatma emri farkli miktar yuzünden basarisiz olur
+                filled_amount = float(order.get('amount') or 0) or amount
+                self.grid_engine.levels[level.index].position['amount'] = filled_amount
                 self.grid_engine.levels[level.index].position['time'] = (
                     datetime.now().strftime('%H:%M:%S'))
 
-                # FIFO - gercek borsa muhasebesi
+                # FIFO - gercek borsa muhacebesi
                 try:
                     if level.side == 'buy':
-                        self.fifo.add(order['price'], amount,
+                        self.fifo.add(order['price'], filled_amount,
                                       datetime.now().strftime('%H:%M:%S'))
                     else:
-                        self.fifo.add_short(order['price'], amount,
+                        self.fifo.add_short(order['price'], filled_amount,
                                             datetime.now().strftime('%H:%M:%S'))
                 except Exception:
                     pass
@@ -1095,7 +1099,7 @@ class TradingBot:
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
                     'price': round(order['price'], 2),
-                    'amount': round(amount, 6),
+                    'amount': round(filled_amount, 8),
                     'profit': 0,
                     'reason': 'GRID_L{0}'.format(level.index)
                 })
@@ -1116,7 +1120,14 @@ class TradingBot:
     def _execute_grid_close(self, level, price, profit, force=False, reason=None):
         """Grid seviyesinde pozisyon kapat"""
         try:
-            amount = self.grid_engine.order_amount / level.position['price'] if level.position else 0
+            # Kapatma miktari ACILISTAKI GERCEK miktardan gelir.
+            # order_amount/entry_price kullanmak yuvarlama farki yaratir
+            # ve borsada "BTC yetersiz" hatasina yol acar.
+            amount = 0
+            if level.position:
+                amount = float(level.position.get('amount') or 0)
+                if amount <= 0:
+                    amount = self.grid_engine.order_amount / level.position['price']
 
             # Watch modu - sadece log, emir gonderme
             if self.watch_mode:

@@ -23,6 +23,9 @@ class Exchange:
         self.precision = None
         self.min_cost = 5.0
         self.min_amount = 0.00001
+        # Binance exchangeInfo'dan okunan gercek tick size'lar
+        self.amount_step = None
+        self.price_step = None
         self.watch_mode = False
         self._last_price = 0
         self.connect()
@@ -96,18 +99,93 @@ class Exchange:
             self.min_cost = limits.get('cost', {}).get('min') or 5.0
             self.min_amount = limits.get('amount', {}).get('min') or 0.00001
 
-            log.info("[PRECISION] Miktar: {0} basamak | Min: {1} BTC / {2} USDT".format(
-                self._decimals(self.precision['amount']),
-                self.min_amount,
-                self.min_cost))
+            # GERCEK tick size'i Binance'in exchangeInfo filtresinden oku.
+            # ccxt surumleri farkli precision formatlari donduruyor
+            # (float 1e-05 veya int TICK_SIZE 5) -> her ikisi de hata
+            # yazabiliyor. Kaynak: market['info']['filters'] LOT_SIZE.
+            self.amount_step = self._read_tick_size(market, 'LOT_SIZE', 'stepSize')
+            self.price_step = self._read_tick_size(market, 'PRICE_FILTER', 'tickSize')
+
+            # Minimum emir tutari (NOTIONAL filtresi) - authoritative
+            notional = self._read_min_notional(market)
+            if notional:
+                self.min_cost = notional
+
+            log.info("[PRECISION] Miktar adimi: {0} ({1} basamak) | Fiyat adimi: {2} | "
+                     "Min: {3} BTC / {4} USDT".format(
+                         self.amount_step,
+                         self._decimals_from_step(self.amount_step),
+                         self.price_step,
+                         self.min_amount,
+                         self.min_cost))
 
         except Exception as e:
             log.warning("[UYARI] Precision alinamadi, varsayilan kullanilacak: {0}".format(e))
+            self.amount_step = None
+            self.price_step = None
+
+    @staticmethod
+    def _read_tick_size(market, filter_name, key):
+        """
+        Binance exchangeInfo filtresinden tick size oku.
+        ccxt filtreleri market['filters'] veya market['info']['filters']
+        icinde tutar - ikisine de bak.
+        """
+        try:
+            sources = []
+            if market.get('filters'):
+                sources.append(market['filters'])
+            info = market.get('info') or {}
+            if isinstance(info, dict) and info.get('filters'):
+                sources.append(info['filters'])
+            for src in sources:
+                for flt in src:
+                    if flt.get('filterType') == filter_name:
+                        val = flt.get(key)
+                        if val is not None:
+                            return float(val)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _read_min_notional(market):
+        """NOTIONAL / MIN_NOTIONAL filtresinden minimum tutari oku"""
+        try:
+            sources = []
+            if market.get('filters'):
+                sources.append(market['filters'])
+            info = market.get('info') or {}
+            if isinstance(info, dict) and info.get('filters'):
+                sources.append(info['filters'])
+            for src in sources:
+                for flt in src:
+                    ftype = flt.get('filterType')
+                    if ftype in ('NOTIONAL', 'MIN_NOTIONAL'):
+                        val = flt.get('minNotional')
+                        if val is not None:
+                            return float(val)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _decimals_from_step(step):
+        """Tick size -> ondalik basamak (1e-05 -> 5)"""
+        if not step:
+            return 8
+        try:
+            value = float(step)
+        except (TypeError, ValueError):
+            return 8
+        if value <= 0 or value >= 1:
+            return 8
+        return max(0, int(round(-math.log10(value))))
 
     @staticmethod
     def _decimals(precision):
         """
-        ccxt precision -> ondalik basamak.
+        ccxt precision -> ondalik basamak (yedek yontem).
         ccxt 4.x float tick size doner (1e-05 -> 5 basamak).
         Eski surumlerde int (TICK_SIZE) doner (8 - tick).
         """
@@ -126,29 +204,62 @@ class Exchange:
 
     def _round_amount(self, amount):
         """Miktar hassasiyetine yuvarla (tick size'a gore)"""
-        if not self.precision:
-            return amount
+        # Once ccxt'in kendi yuvarlamasini dene
         try:
-            return float(self.exchange.amount_to_precision(self.symbol, amount))
+            rounded = float(self.exchange.amount_to_precision(self.symbol, amount))
         except Exception:
-            decimals = self._decimals(self.precision['amount'])
-            return float("{0:.{1}f}".format(amount, decimals))
+            rounded = None
+        # ccxt yanlis yuvarladiysa (eski surum) kendi tick size'imizi kullan
+        if rounded is not None and self.amount_step:
+            if abs(rounded - self._floor_to_step(amount, self.amount_step)) > 1e-12:
+                rounded = self._floor_to_step(amount, self.amount_step)
+        if rounded is None:
+            if self.amount_step:
+                rounded = self._floor_to_step(amount, self.amount_step)
+            else:
+                decimals = self._decimals(self.precision['amount'])
+                rounded = float("{0:.{1}f}".format(amount, decimals))
+        return rounded
+
+    @staticmethod
+    def _floor_to_step(value, step):
+        """Degeri tick size'a ASAGI yuvarla"""
+        if not step or step <= 0:
+            return value
+        return float("{0:.{1}f}".format(
+            math.floor(value / step + 1e-9) * step,
+            max(0, int(round(-math.log10(step))))))
+
+    @staticmethod
+    def _ceil_to_step(value, step):
+        """Degeri tick size'a YUKARI yuvarla"""
+        if not step or step <= 0:
+            return value
+        return float("{0:.{1}f}".format(
+            math.ceil(value / step - 1e-9) * step,
+            max(0, int(round(-math.log10(step))))))
 
     def _round_price(self, price):
         """Fiyat hassasiyetine yuvarla (tick size'a gore)"""
-        if not self.precision:
-            return price
         try:
-            return float(self.exchange.price_to_precision(self.symbol, price))
+            rounded = float(self.exchange.price_to_precision(self.symbol, price))
         except Exception:
-            decimals = self._decimals(self.precision['price'])
-            return float("{0:.{1}f}".format(price, decimals))
+            rounded = None
+        if rounded is None:
+            if self.price_step:
+                rounded = self._floor_to_step(price, self.price_step)
+            else:
+                decimals = self._decimals(self.precision['price'])
+                rounded = float("{0:.{1}f}".format(price, decimals))
+        return rounded
 
     def _round_amount_up(self, amount):
         """
         Miktarı tick size'a YUKARI yuvarla (asagi yuvarlama tutari
         minimumun altina dusuruyor).
         """
+        if self.amount_step:
+            return self._ceil_to_step(amount, self.amount_step)
         if not self.precision:
             return amount
         decimals = self._decimals(self.precision['amount'])

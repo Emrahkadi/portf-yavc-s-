@@ -272,8 +272,8 @@ class AdaptiveEngine:
         """Dashboard icin durum"""
         strat = self.get_strategy()
         stat = self.stats[strat['name']]
-        n = stat['wins'] + stat['losses']
-        win_rate = (stat['wins'] / n * 100) if n else 0
+        n = stat.get('wins', 0) + stat.get('losses', 0)
+        win_rate = (stat.get('wins', 0) / n * 100) if n else 0
 
         # Tum stratejilerin performansi
         leaderboard = []
@@ -283,8 +283,8 @@ class AdaptiveEngine:
             leaderboard.append({
                 'name': s['name'],
                 'trades': s_n,
-                'win_rate': round((s_stat['wins'] / s_n * 100) if s_n else 0, 1),
-                'profit': round(s_stat['profit'], 2),
+                'win_rate': round((s_stat.get('wins', 0) / s_n * 100) if s_n else 0, 1),
+                'profit': round(s_stat.get('profit', 0.0), 2),
                 'current': s['name'] == strat['name']
             })
 
@@ -295,7 +295,7 @@ class AdaptiveEngine:
             'current_strategy': strat['name'],
             'strategy_trades': n,
             'strategy_win_rate': round(win_rate, 1),
-            'strategy_profit': round(stat['profit'], 2),
+            'strategy_profit': round(stat.get('profit', 0.0), 2),
             'total_trades': self.total_trades,
             'leaderboard': leaderboard,
             'parameters': self.get_parameters()

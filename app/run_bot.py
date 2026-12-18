@@ -162,7 +162,7 @@ class TradingBot:
         self.indicators = IndicatorEngine()
         self.mtf = MTFAnalyzer()
         self.audit = AuditTrail()
-        self.position_mgr = PositionManager(exchange=self.exchange)
+        self.position_mgr = PositionManager(exchange=self.exchange, db=self.db)
         self.prom = MetricsCollector()
         self.llm = LLMAnalyzer()
         self.futures = None
@@ -525,7 +525,9 @@ class TradingBot:
         for level in self.grid_engine.get_open_levels():
             if not level.position:
                 continue
-            entry = level.position['price']
+            entry = level.position.get('price')
+            if not entry:
+                continue
             if level.side == 'buy':
                 pnl = ((price - entry) / entry) * 100
             else:
@@ -734,11 +736,17 @@ class TradingBot:
                     self.cycle_errors = 0
                     self.prom.inc('bot_cycles_total')
                 except Exception as e:
+                    # ONEMLI: Sadece mesaj yazmak teşhisi imkansiz kiliyor.
+                    # KeyError gibi durumlarda HANGI satirdan geldi bilinmiyordu
+                    # ve bot sessizce hic islem yapmadan döngü döngü hata veriyordu.
                     log.error("Dongu hatasi: {0}".format(e))
+                    log.error("Dongu hatasi detay:\n{0}".format(
+                        traceback.format_exc()))
                     self.cycle_errors += 1
                     self.prom.inc('bot_errors_total')
                     self.risk.record_error(e)
-                    self.audit.log_error(e, {'context': 'main_loop'})
+                    self.audit.log_error(e, {'context': 'main_loop',
+                                            'traceback': traceback.format_exc()})
 
                 # --- Memory monitoring (her 60 cycle ~ 5dk) ---
                 if self.cycle_count % 60 == 0:
@@ -953,13 +961,13 @@ class TradingBot:
         out = []
         for r in rows:
             item = {
-                'time': r['time'],
-                'side': r['side'],
-                'price': r['price'],
-                'amount': r['amount'],
-                'profit': r['profit'],
-                'reason': r['reason'],
-                'closed': r['closed'],
+                'time': r.get('time'),
+                'side': r.get('side'),
+                'price': r.get('price'),
+                'amount': r.get('amount'),
+                'profit': r.get('profit', 0),
+                'reason': r.get('reason'),
+                'closed': r.get('closed', 0),
             }
             if r['source'] == 'binance':
                 item['source'] = 'BINANCE'
@@ -1154,53 +1162,119 @@ class TradingBot:
         # Grid seviyelerini state'e ekle (Telegram komutlari icin)
         grid_levels_data = []
         for lvl in self.grid_engine.levels:
+            pos = lvl.position or {}
             grid_levels_data.append({
                 'index': lvl.index,
                 'price': round(lvl.price, 2),
                 'side': lvl.side,
                 'open': lvl.is_open,
-                'pnl_pct': round(lvl.position.get('pnl_pct', 0), 2) if lvl.position else 0,
-                'entry_price': round(lvl.position['price'], 2) if lvl.position else None
+                'pnl_pct': round(pos.get('pnl_pct', 0) or 0, 2),
+                'entry_price': (round(pos['price'], 2)
+                                if pos.get('price') is not None else None)
             })
 
         # Acik pozisyonlar (Telegram icin)
         positions_data = []
         for lvl in self.grid_engine.get_open_levels():
-            if lvl.position:
-                positions_data.append({
-                    'side': lvl.side,
-                    'entry_price': round(lvl.position['price'], 2),
-                    'pnl_pct': round(lvl.position.get('pnl_pct', 0), 2)
-                })
+            pos = lvl.position or {}
+            if not pos:
+                continue
+            positions_data.append({
+                'side': lvl.side,
+                'entry_price': (round(pos['price'], 2)
+                                if pos.get('price') is not None else 0),
+                'pnl_pct': round(pos.get('pnl_pct', 0) or 0, 2)
+            })
 
         risk_status = self.risk.get_status()
+        # ONEMLI: Dashboard guncellemesi ASLA islem kararini engellememeli.
+        # Bir panel/istatistik hatasi (orn. eksik 'profit' anahtari) tum donguyu
+        # olduruyor ve bot hicbir emir gondermiyordu. Artik hata izole ediliyor:
+        # en azindan fiyat + sinyal yazilir, karar verilir.
+        try:
+            self._publish_dashboard_state(price, balance, stats, signal,
+                                          risk_status, grid_levels_data,
+                                          positions_data, futures_status)
+        except Exception as e:
+            log.error("[DASH] Durum guncellemesi basarisiz (islem devam): {0}".format(e))
+            log.error("[DASH] Detay:\n{0}".format(traceback.format_exc()))
+            try:
+                state.update(price=round(price, 2),
+                             balance=round(balance.get('total', 0), 2),
+                             signal={**signal, 'trend': self.grid_info.get('trend', '-'),
+                                     'rsi': self.grid_info.get('rsi', 0),
+                                     'reason': signal.get('reason', '')},
+                             confidence=signal.get('confidence', 0),
+                             running=self.running)
+            except Exception:
+                pass
+
+        # 6. Risk kontrolu
+        if not self.risk.can_trade():
+            state.update(signal={**signal, 'signal': 'PAUSED', 'reason': 'Risk limiti'})
+            return
+
+        # 7. Islem karari
+        self._make_decision(price, signal)
+
+    def _safe_panel(self, name, fn, default=None):
+        """
+        Tek bir dashboard panelini guvenli hesapla.
+
+        ONEMLI: Bir panelin hatasi (eksik sozluk anahtari, None deger vb.)
+        TUM donguyu oldurup botu islem yapamaz hale getiriyordu. Artik her
+        panel izole: hata olursa o panel bos degerle gider, bot calismaya
+        devam eder ve hata TEK SEFER loglanir (spam olmaz).
+        """
+        try:
+            return fn()
+        except Exception as e:
+            key = '_panel_err_{0}'.format(name)
+            if not getattr(self, key, False):
+                log.error("[DASH] Panel '{0}' hatasi: {1} | {2}".format(
+                    name, e, traceback.format_exc()))
+                self._log_event('error', 'Panel hatasi: {0}'.format(name))
+            setattr(self, key, True)
+            return default if default is not None else {}
+
+    def _publish_dashboard_state(self, price, balance, stats, signal,
+                                 risk_status, grid_levels_data,
+                                 positions_data, futures_status):
+        """Dashboard state'ini tek yerde yaz (hata izolasyonu icin ayrildi)"""
         state.update(
             price=round(price, 2),
-            balance=round(balance['total'], 2),
+            balance=round(balance.get('total', 0), 2),
             permission_error=getattr(self.exchange, 'permission_error', None),
-            profit=round(stats['profit'], 2),
-            profit_pct=round(stats['profit_pct'], 2),
+            profit=round(stats.get('profit', 0) or 0, 2),
+            profit_pct=round(stats.get('profit_pct', 0) or 0, 2),
             daily_pnl=round(stats.get('daily_pnl', 0), 2),
             total_trades=stats.get('total_trades', 0),
             win_rate=stats.get('win_rate', 0),
-            db_stats=(self.db.stats() if self.db else {}),
-            db_events=([{'time': e.get('time_text'), 'category': e.get('category'),
-                         'message': e.get('message')} for e in
-                        self.db.recent_events(limit=25)] if self.db else []),
-            metrics=self.metrics.get_status(),
-            orderbook=self.orderbook.get_status(),
-            kelly=self.kelly.get_status(),
-            fifo=self.fifo.get_status(),
-            websocket=self.ws_feed.get_status(),
-            multi_symbol=self.multi_symbol.get_status(),
-            indicators=self.indicators.get_status(),
-            mtf=self.mtf.get_status(),
-            slippage=self.slippage.get_status(),
-            positions_mgr=self.position_mgr.get_status(),
-            audit=self.audit.get_status(),
-            llm=self.llm.get_status(),
+            db_stats=self._safe_panel('db_stats',
+                                      (lambda: self.db.stats()) if self.db else None,
+                                      default={}),
+            db_events=self._safe_panel(
+                'db_events',
+                (lambda: [{'time': e.get('time_text'), 'category': e.get('category'),
+                           'message': e.get('message')} for e in
+                          self.db.recent_events(limit=25)]) if self.db else None,
+                default=[]),
+            metrics=self._safe_panel('metrics', self.metrics.get_status),
+            orderbook=self._safe_panel('orderbook', self.orderbook.get_status),
+            kelly=self._safe_panel('kelly', self.kelly.get_status),
+            fifo=self._safe_panel('fifo', self.fifo.get_status),
+            websocket=self._safe_panel('websocket', self.ws_feed.get_status),
+            multi_symbol=self._safe_panel('multi_symbol',
+                                          self.multi_symbol.get_status),
+            indicators=self._safe_panel('indicators', self.indicators.get_status),
+            mtf=self._safe_panel('mtf', self.mtf.get_status),
+            slippage=self._safe_panel('slippage', self.slippage.get_status),
+            positions_mgr=self._safe_panel('positions_mgr',
+                                           self.position_mgr.get_status),
+            audit=self._safe_panel('audit', self.audit.get_status),
+            llm=self._safe_panel('llm', self.llm.get_status),
             futures=futures_status if self.futures else {'enabled': False},
-            prometheus=self.prom.get_status(),
+            prometheus=self._safe_panel('prometheus', self.prom.get_status),
             equity=round(self.last_equity, 2),
             symbol=self.trading_symbol,
             grid=self.grid_info,
@@ -1227,21 +1301,16 @@ class TradingBot:
             can_trade=risk_status.get('can_trade', True),
             stats=stats,
             position=self.position,
-            adaptive=self.adaptive.get_status(),
-            learning=self.learner.get_status(),
-            grid_engine=self.grid_engine.get_status() if self.grid_engine.levels else {},
+            adaptive=self._safe_panel('adaptive', self.adaptive.get_status),
+            learning=self._safe_panel('learning', self.learner.get_status),
+            grid_engine=self._safe_panel(
+                'grid_engine',
+                (lambda: self.grid_engine.get_status()
+                 if self.grid_engine.levels else {})),
             paused=self.paused,
             running=self.running
         )
         state.add_price(price)
-
-        # 6. Risk kontrolü
-        if not self.risk.can_trade():
-            state.update(signal={**signal, 'signal': 'PAUSED', 'reason': 'Risk limiti'})
-            return
-
-        # 7. İşlem kararı
-        self._make_decision(price, signal)
 
     def _make_decision(self, price, signal):
         """

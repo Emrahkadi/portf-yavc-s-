@@ -35,6 +35,7 @@ class GridLevel:
         return self.position is not None
 
     def to_dict(self):
+        pos = self.position or {}
         return {
             'index': self.index,
             'price': round(self.price, 2),
@@ -42,9 +43,11 @@ class GridLevel:
             'open': self.is_open,
             'trades': self.trades,
             'profit': round(self.profit, 2),
-            'entry_price': round(self.position['price'], 2) if self.position else None,
-            'pnl_pct': round(self.position['pnl_pct'], 2) if self.position else None,
-            'opened_at': self.position['time'] if self.position else None
+            'entry_price': (round(pos['price'], 2)
+                            if pos.get('price') is not None else None),
+            'pnl_pct': (round(pos.get('pnl_pct', 0) or 0, 2)
+                        if pos else None),
+            'opened_at': pos.get('time')
         }
 
 

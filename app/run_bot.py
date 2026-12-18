@@ -941,7 +941,27 @@ class TradingBot:
                 self._execute_grid_close(level, price, profit)
 
         # 3) Acilacak pozisyonlar
+        # ONEMLI: Bu dongude birden fazla seviye ayni anda tetiklenebilir.
+        # can_open() her seviye icin ayri ayri calisir ve is_open bayragi
+        # henuz set edilmedigi icin limit ASILIR (3 pozisyon acildi).
+        # Bu yuzden dongu basinda kalan slot sayisini hesaplayip her
+        # basarili acilistan sonra azaltiyoruz.
+        max_positions = int(getattr(Config, 'MAX_GRID_POSITIONS', 2))
+        open_count = sum(1 for lv in self.grid_engine.levels if lv.is_open)
+        remaining_slots = max(0, max_positions - open_count)
+        self._grid_slots = remaining_slots
+
+        if remaining_slots <= 0:
+            if actions['to_open']:
+                log.info("[GRID] Pozisyon limiti dolu ({0}/{1}) - yeni acilis yok".format(
+                    open_count, max_positions))
+            actions['to_open'] = []
+
         for level in actions['to_open']:
+            if remaining_slots <= 0:
+                log.info("[GRID] Pozisyon limiti ({0}) dolu - Seviye {1} atlandi".format(
+                    max_positions, level.index))
+                break
             if not self.grid_engine.can_open(level):
                 continue
 
@@ -984,10 +1004,32 @@ class TradingBot:
             else:
                 if not self.risk.check_balance(order_amount, balance['free']):
                     break
+                # Emrin gercek maliyeti MIN_NOTIONAL yuksekligine cikabilir
+                # (tick size yuvarlamasi). Bakiye o durumda yetmez.
+                # Rezerv: gercek tutar + %5 pay
+                required = order_amount * 1.05
+                if balance['free'] < required:
+                    log.warning("[GRID] Bakiye yetersiz (rezervli): {0:.2f} < {1:.2f} - "
+                                "Seviye {2} atlandi".format(
+                                    balance['free'], required, level.index))
+                    break
 
             # Pozisyon boyutu kontrolu
             amount = order_amount / price
             if not self.risk.check_position_size(amount):
+                continue
+
+            # TOPLAM BTC kontrolu - level basina kontrol tek basina yeterli
+            # degil. 3 seviye x 0.00012 = 0.00036 > MAX_POSITION_BTC (0.0002)
+            # Bu yuzden acik pozisyonlarin toplami da kontrol edilir.
+            try:
+                total_btc = float(self.exchange.get_btc_balance() or 0)
+            except Exception:
+                total_btc = 0.0
+            if total_btc + amount > Config.MAX_POSITION:
+                log.warning("[GRID] Toplam BTC limiti asildi: {0:.6f} + {1:.6f} > {2:.6f} "
+                            "- Seviye {3} atlandi".format(
+                                total_btc, amount, Config.MAX_POSITION, level.index))
                 continue
 
             # FUNDING BIAS - futures modunda funding'e karsi yonu engelle
@@ -1077,6 +1119,7 @@ class TradingBot:
                     'profit': 0,
                     'reason': 'WATCH_L{0}'.format(level.index)
                 })
+                self.risk.register_open()
                 self.position_mgr.on_position_open(
                     level.index, price, amount, side=level.side)
                 self.audit.log_order_open(
@@ -1089,6 +1132,23 @@ class TradingBot:
             # Limit emir gonderilmiyor - fiyat seviyeye dokundugu an piyasa emri
             # (gercek borsada limit emir de fiyat seviyeye gelince dolar,
             #  ama market emir slippage olmadan aninda gerceklesir)
+            # SON KONTROL: toplam BTC limiti ve bakiye (emir gonderilmeden once)
+            try:
+                total_btc = float(self.exchange.get_btc_balance() or 0)
+            except Exception:
+                total_btc = 0.0
+            if total_btc + amount > Config.MAX_POSITION:
+                log.warning("[GRID] Toplam BTC limiti asildi ({0:.6f} + {1:.6f} > {2:.6f}) "
+                            "- Seviye {3} atlandi".format(
+                                total_btc, amount, Config.MAX_POSITION, level.index))
+                return
+            bal_now = self.exchange.get_balance()
+            if bal_now['free'] < order_amount * 1.05:
+                log.warning("[GRID] Bakiye yetersiz (rezervli): {0:.2f} < {1:.2f} - "
+                            "Seviye {2} atlandi".format(
+                                bal_now['free'], order_amount * 1.05, level.index))
+                return
+
             order = self.exchange.create_order(
                 self.trading_symbol, level.side, amount, price, 'market')
 
@@ -1098,6 +1158,8 @@ class TradingBot:
                 # aksi halde kapatma emri farkli miktar yuzünden basarisiz olur
                 filled_amount = float(order.get('amount') or 0) or amount
                 self.grid_engine.levels[level.index].position['amount'] = filled_amount
+                # Pozisyon slotu tuketildi - ayni dongude baska seviye acilmasin
+                self._grid_slots = max(0, getattr(self, '_grid_slots', 1) - 1)
                 self.grid_engine.levels[level.index].position['time'] = (
                     datetime.now().strftime('%H:%M:%S'))
 
@@ -1124,6 +1186,9 @@ class TradingBot:
                     'profit': 0,
                     'reason': 'GRID_L{0}'.format(level.index)
                 })
+                # Gunluk islem sayacini ACILISTA artir. (Once sadece kapanista
+                # artiriliyordu -> MAX_DAILY_TRADES hic uygulanmiyordu.)
+                self.risk.register_open()
                 self.position_mgr.on_position_open(
                     level.index, order['price'], amount, side=level.side)
                 self.audit.log_order_open(
@@ -1257,6 +1322,8 @@ class TradingBot:
                 'order_id': order['id'],
                 'time': datetime.now().strftime('%H:%M:%S')
             }
+            # Gunluk islem sayaci (legacy tek-pozisyon yolu)
+            self.risk.register_open()
             log.info(f"📥 Pozisyon açıldı: {side.upper()} @ {order['price']:.2f}")
             state.update(position=self.position)
 

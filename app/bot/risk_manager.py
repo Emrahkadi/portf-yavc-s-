@@ -206,9 +206,10 @@ class RiskManager:
         return True
 
     def record_trade(self, profit):
-        """İşlem sonucunu kaydet"""
+        """İşlem sonucunu kaydet (KAPANIS)"""
+        # NOT: daily_trades ACILISTA register_open() ile artirilir.
+        # Burada artirilirsa ayni islem iki kez sayilir.
         self.total_trades += 1
-        self.daily_trades += 1
         self.total_profit += profit
 
         if profit > 0:
@@ -222,6 +223,19 @@ class RiskManager:
             self.consecutive_losses += 1
             self.max_consecutive_losses = max(self.max_consecutive_losses, self.consecutive_losses)
             log.warning(f"❌ Zararlı işlem: {profit:.2f} USDT (Ardışık: {self.consecutive_losses})")
+
+    def register_open(self):
+        """
+        Pozisyon ACILDI - gunluk islem sayacini artir.
+
+        ONEMLI: record_trade() sadece KAPANISTA cagriliyordu. Bu yuzden
+        MAX_DAILY_TRADES limiti hic uygulanmiyordu: bot gun boyunca
+        sinirsiz pozisyon acabiliyordu. Grid acilisinda bu cagriliyor.
+        """
+        self.reset_daily()
+        self.daily_trades += 1
+        log.info("📊 Günlük işlem: {0}/{1}".format(
+            self.daily_trades, Config.MAX_DAILY_TRADES))
 
     def get_stats(self):
         """İstatistikleri getir"""

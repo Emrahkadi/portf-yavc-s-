@@ -318,6 +318,39 @@ class TradingBot:
 
         already_open = [lv for lv in self.grid_engine.levels if lv.is_open]
         if btc_balance <= 0:
+            # Borsada BTC YOK. Eger grid hafizasi veya DB'de acik pozisyon
+            # varsa bunlar HAYALET pozisyonlardir:
+            # - Borsada satildi ama bot'a yansimadi, ya da
+            # - Bot yeniden basladiginda borsada zaten satilmis idi.
+            # ONEMLI: Bu temizlenmezse bot sonsuza kadar kapanis emri
+            # gonderir ("BTC yetersiz") ve pozisyon hic kapanmaz.
+            stale = False
+            for lv in already_open:
+                if lv.position:
+                    stale = True
+                    log.warning("[GRID] MUTABAKAT: Borsada BTC yok ama Seviye {0} "
+                                "acik gorunuyor ({1:.8f} BTC) - hayalet pozisyon "
+                                "temizleniyor".format(
+                                    lv.index, lv.position.get('amount', 0)))
+                    lv.position = None
+                    lv.trades = 0
+
+            if self.db:
+                try:
+                    db_open = self.db.open_positions()
+                    if db_open:
+                        log.warning("[GRID] MUTABAKAT: DB'de {0} acik pozisyon var "
+                                    "ama borsada BTC yok - kayitlar temizleniyor".format(
+                                        len(db_open)))
+                        for p in db_open:
+                            self.db.close_position(p.get('level_index'),
+                                                  float(p.get('entry_price') or 0),
+                                                  0.0)
+                except Exception as e:
+                    log.warning("[DB] Hayalet pozisyon temizlenemedi: {0}".format(e))
+
+            if stale:
+                log.info("[GRID] MUTABAKAT tamamlandi - hayalet pozisyonlar temizlendi")
             return
 
         if already_open:
@@ -340,22 +373,43 @@ class TradingBot:
             log.info("[DB] Mutabakat: {0} acik pozisyon DB'den geri yukleniyor".format(
                 len(db_positions)))
             loaded = 0
+            used_levels = set()
             for p in db_positions:
                 lv = None
+                entry = float(p.get('entry_price') or 0)
+                amt = float(p.get('amount') or 0)
+                if entry <= 0 or amt <= 0:
+                    continue
+
+                # ONEMLI: index ile eslestirme KIRILIR. Grid yeniden
+                # kuruldugunda (fiyat %15+ degisti) level.index degisiyor,
+                # DB'deki eski index artik o seviyeyi gostermiyor.
+                # Dogru eslestirme: GIRIS FIYATINA EN YAKIN seviye.
+                best_dist = float('inf')
                 for candidate in self.grid_engine.levels:
-                    if candidate.index == p.get('level_index'):
+                    if candidate.index in used_levels:
+                        continue
+                    if candidate.position is not None:
+                        continue
+                    dist = abs(candidate.price - entry)
+                    if dist < best_dist:
+                        best_dist = dist
                         lv = candidate
-                        break
+
+                # index ile eslesme de dene (grid degismediyse)
+                if lv is None:
+                    for candidate in self.grid_engine.levels:
+                        if candidate.index == p.get('level_index'):
+                            lv = candidate
+                            break
+
                 if lv is None:
                     continue
                 try:
-                    entry = float(p.get('entry_price') or 0)
-                    amt = float(p.get('amount') or 0)
-                    if entry <= 0 or amt <= 0:
-                        continue
                     self.grid_engine.open_position(lv, entry)
                     lv.position['amount'] = amt
                     lv.position['time'] = p.get('opened_at') or datetime.now().strftime('%H:%M:%S')
+                    used_levels.add(lv.index)
                     loaded += 1
                     log.info("[DB] Seviye {0} geri yuklendi: {1:.6f} BTC @ {2:.2f}".format(
                         lv.index, amt, entry))
@@ -377,32 +431,61 @@ class TradingBot:
         except Exception:
             price = self.grid_info['lower']
 
+        # Futures modunda SHORT pozisyon da mutabakata alinmali.
+        # ONEMLI: Sadece 'buy' seviyeleri araniyordu -> futures'ta short
+        # pozisyon hic geri yuklenmiyor ve kapanamiyordu.
+        # BTC bakiyesi negatifse -> short pozisyon (sat).
+        is_short = btc_balance < 0
+        abs_btc = abs(btc_balance)
+
         best = None
         best_dist = float('inf')
         for lv in self.grid_engine.levels:
-            if lv.side != 'buy':
-                continue
+            if self.futures:
+                # Futures: long seviyeler AL, short seviyeler SAT
+                wanted_side = 'sell' if is_short else 'buy'
+                if lv.side != wanted_side:
+                    continue
+            else:
+                # Spot: sadece AL
+                if lv.side != 'buy':
+                    continue
             dist = abs(lv.price - price)
             if dist < best_dist:
                 best_dist = dist
                 best = lv
 
         if best is None:
-            return
+            # Futures'ta istenen yon bulunamadi -> zoraki en yakin seviye
+            if not self.futures:
+                return
+            for lv in self.grid_engine.levels:
+                dist = abs(lv.price - price)
+                if dist < best_dist:
+                    best_dist = dist
+                    best = lv
+            if best is None:
+                return
+            best.side = 'sell' if is_short else 'buy'
 
         # Gercek pozisyon olustur (ortalama giris fiyati bilinmiyor ->
         # mevcut fiyattan yaklasim). Bot bu pozisyonu fiyat yukselince kapatir.
         self.grid_engine.open_position(best, price)
-        self.grid_engine.levels[best.index].position['amount'] = btc_balance
+        # ONEMLI: Short pozisyonda miktar ISARETLI olmali (negatif).
+        # Pozitif miktar yazilirsa kapanis emri BUY gonderir ve short
+        # pozisyon YUKSELECEK yonde kapanir -> zarar.
+        pos_amount = btc_balance if is_short else abs_btc
+        self.grid_engine.levels[best.index].position['amount'] = pos_amount
         self.grid_engine.levels[best.index].position['time'] = (
             datetime.now().strftime('%H:%M:%S'))
         log.warning("[GRID] MUTABAKAT: Seviye {0} gercek pozisyon olarak yuklendi "
-                    "- {1:.6f} BTC @ {2:.2f}".format(best.index, btc_balance, price))
+                    "- {1:.6f} BTC ({2}) @ {3:.2f}".format(
+                        best.index, pos_amount, 'SHORT' if is_short else 'LONG', price))
 
         # DB'ye kaydet (restart sonrasi geri yuklenebilsin)
         if self.db:
             try:
-                self.db.open_position(best.index, best.side, price, btc_balance,
+                self.db.open_position(best.index, best.side, price, pos_amount,
                                       status='reconciled')
             except Exception as e:
                 log.warning("[DB] Mutabakat pozisyonu kaydedilemedi: {0}".format(e))
@@ -426,9 +509,9 @@ class TradingBot:
             else:
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
-                    'side': 'buy',
+                    'side': 'sell' if is_short else 'buy',
                     'price': round(price, 2),
-                    'amount': round(btc_balance, 6),
+                    'amount': round(pos_amount, 6),
                     'profit': 0,
                     'reason': reason_tag,
                     'closed': False
@@ -1210,8 +1293,11 @@ class TradingBot:
                 if open_levels:
                     log.warning("[GRID] STOP-LOSS tetiklendi! Fiyat grid altina {0:.2f}% dustu".format(drop_pct))
                     for level in open_levels:
-                        profit = self.grid_engine.close_position(level, price)
-                        self._execute_grid_close(level, price, profit, force=True)
+                        # ONEMLI: close_position() ONCE cagriliyordu ve
+                        # position=None yapiyordu -> amount=0 ile emir
+                        # gonderiliyordu. Simdi _execute_grid_close icinde
+                        # preview -> emir -> commit sirasi uygulaniyor.
+                        self._execute_grid_close(level, price, force=True)
                     return
 
         # 1) TRAILING STOP - kârı takip et, kâr kilitle
@@ -1223,10 +1309,9 @@ class TradingBot:
                     activation_pct=Config.TRAILING_ACTIVATION_PCT)
 
                 if trail['stop_hit']:
-                    profit = self.grid_engine.close_position(level, price)
-                    log.info("[TRAIL] Seviye {0} trail stop tetiklendi @ {1:.2f} (K/Z: {2:+.2f})".format(
-                        level.index, price, profit))
-                    self._execute_grid_close(level, price, profit, reason='TRAIL')
+                    log.info("[TRAIL] Seviye {0} trail stop tetiklendi @ {1:.2f}".format(
+                        level.index, price))
+                    self._execute_grid_close(level, price, reason='TRAIL')
                     continue
 
                 # Multi-TP: kademeli kar alim
@@ -1260,8 +1345,10 @@ class TradingBot:
         # 2) Kapanacak pozisyonlar (grid seviyesi)
         for level in actions['to_close']:
             if level.is_open:
-                profit = self.grid_engine.close_position(level, price)
-                self._execute_grid_close(level, price, profit)
+                # ONEMLI: close_position() ONCE cagriliyordu ve
+                # position=None yapiyordu. Sonra _execute_grid_close
+                # amount=0 ile emir gonderiyordu -> pozisyon kapanamiyordu.
+                self._execute_grid_close(level, price)
 
         # 3) Acilacak pozisyonlar
         # ONEMLI: Bu dongude birden fazla seviye ayni anda tetiklenebilir.
@@ -1288,6 +1375,10 @@ class TradingBot:
                 log.info("[GRID] Pozisyon limiti ({0}) dolu - Seviye {1} atlandi".format(
                     max_positions, level.index))
                 break
+            # COOLDOWN: basarisiz/pending emirdan sonra ayni seviyeye
+            # hemen tekrar emir gonderme. Yoksa bekleyen emirler birikir.
+            if self._level_in_cooldown(level.index):
+                continue
             if not self.grid_engine.can_open(level):
                 continue
 
@@ -1327,6 +1418,11 @@ class TradingBot:
                     continue
 
                 order_amount = amount_usdt
+                # ONEMLI: grid_engine.order_amount KALICI olarak degistirilirse
+                # bakiye degistiginde tutar eski degerde kalir (Kelly her
+                # dongude yeniden hesaplanmadigi surece). Bu dongude
+                # kullanilan tutar yerel degiskende tutulur, grid engine
+                # SADECE pozisyon acma icin gereken tutarla guncellenir.
                 self.grid_engine.order_amount = amount_usdt
                 log.info("[KELLY] Emir tutari: {0:.2f} USDT (kelly {1}, {2})".format(
                     amount_usdt, kinfo.get('reason', '-'), kinfo.get('kelly_fraction', 0)))
@@ -1352,6 +1448,14 @@ class TradingBot:
             amount = order_amount / price
             if not self.risk.check_position_size(amount):
                 continue
+
+            # Grid engine'in TUTARINI taban degere geri al.
+            # ONEMLI: Kelly tutari grid_engine.order_amount'a yazilinca
+            # sonraki dongulerde de o tutar kullaniliyordu. Bakiye
+            # degisse bile emir tutari eski kalirdi.
+            base_order_amount = self.grid_engine.base_order_amount
+            if base_order_amount and self.grid_engine.order_amount != base_order_amount:
+                self.grid_engine.order_amount = base_order_amount
 
             # TOPLAM BTC kontrolu - level basina kontrol tek basina yeterli
             # degil. 3 seviye x 0.00012 = 0.00036 > MAX_POSITION_BTC (0.0002)
@@ -1492,204 +1596,329 @@ class TradingBot:
             order = self.exchange.create_order(
                 self.trading_symbol, level.side, amount, price, 'market')
 
-            if order and order['status'] == 'filled':
-                # ONEMLI: Market emirlerde order['price'] None gelebilir
-                # (gercek fiyat order['average'] icindedir). None ile
-                # aritmetik yapmak hata veriyordu.
-                fill_price = order.get('price') or order.get('average') or price or 0
+            if order is None:
+                # Emir gonderilemedi (dogrulama hatasi / yetki / bakiye).
+                # ONEMLI: bu seviye 'to_open' listesinde kalir ve her
+                # dongude tekrar denenirdi. Simdi seviye isaretlenir ve
+                # kisa sure icin tekrar denenmez.
+                log.warning("[GRID] Seviye {0} acilis emri gonderilemedi".format(
+                    level.index))
+                self.prom.inc('bot_orders_failed_total')
+                self._log_event('error', 'Acilis emri gonderilemedi', level.index,
+                                {'amount': amount, 'price': price})
+                self._cooldown_level(level.index)
+                return False
+
+            status = (order.get('status') or '').lower()
+            if status in ('open', 'pending', 'created', 'new'):
+                # Limit emir henuz dolmadi - POZISYON ACILMAZ ve
+                # ayni seviye icin her dongude yeni emir gonderilmez.
+                log.warning("[GRID] Seviye {0} acilis emri bekliyor (status={1}) - "
+                            "pozisyon acilmadi".format(level.index, status))
+                self.prom.inc('bot_orders_blocked_total')
+                self._log_event('block', 'Acilis emri bekliyor ({0})'.format(status),
+                                level.index, {'amount': amount})
+                self._cooldown_level(level.index)
+                return False
+
+            filled = float(order.get('filled') or 0)
+            if status != 'filled' and filled <= 0:
+                log.warning("[GRID] Seviye {0} acilis emri dolmadi (status={1}, "
+                            "filled={2}) - pozisyon acilmadi".format(
+                                level.index, status, filled))
+                self.prom.inc('bot_orders_failed_total')
+                self._cooldown_level(level.index)
+                return False
+
+            # --- EMIR BASARILI: pozisyonu ac ---
+            # ONEMLI: Market emirlerde order['price'] None gelebilir
+            # (gercek fiyat order['average'] icindedir). None ile
+            # aritmetik yapmak hata veriyordu.
+            fill_price = order.get('price') or order.get('average') or price or 0
+            try:
+                fill_price = float(fill_price)
+            except (TypeError, ValueError):
+                fill_price = float(price or 0)
+
+            self.grid_engine.open_position(level, fill_price)
+            # Emirde kullanilan GERCEK (yuvarlatilmis) miktar saklanir,
+            # aksi halde kapatma emri farkli miktar yuzünden basarisiz olur
+            filled_amount = float(order.get('amount') or 0) or amount
+            self.grid_engine.levels[level.index].position['amount'] = filled_amount
+            # Pozisyon slotu tuketildi - ayni dongude baska seviye acilmasin
+            self._grid_slots = max(0, getattr(self, '_grid_slots', 1) - 1)
+            self.grid_engine.levels[level.index].position['time'] = (
+                datetime.now().strftime('%H:%M:%S'))
+
+            # FIFO - gercek borsa muhacebesi
+            try:
+                if level.side == 'buy':
+                    self.fifo.add(fill_price, filled_amount,
+                                  datetime.now().strftime('%H:%M:%S'))
+                else:
+                    self.fifo.add_short(fill_price, filled_amount,
+                                        datetime.now().strftime('%H:%M:%S'))
+            except Exception:
+                pass
+
+            side_text = 'ALIS' if level.side == 'buy' else 'SATIS'
+            log.info("[GRID] Seviye {0} {1} @ {2:.2f} ({3})".format(
+                level.index, side_text, fill_price, level.trades))
+
+            # --- Kalici kayit: SQLite ---
+            # Pozisyon ve islem kaydi DB'ye yazilir. Restart'ta
+            # buradan geri yuklenir.
+            if self.db:
                 try:
-                    fill_price = float(fill_price)
-                except (TypeError, ValueError):
-                    fill_price = float(price or 0)
+                    self.db.open_position(level.index, level.side,
+                                         fill_price, filled_amount)
+                    self.db.add_bot_trade({
+                        'time': datetime.now().strftime('%H:%M:%S'),
+                        'side': level.side,
+                        'price': round(fill_price, 2),
+                        'amount': round(filled_amount, 8),
+                        'cost': round(fill_price * filled_amount, 2),
+                        'reason': 'GRID_L{0}'.format(level.index),
+                        'closed': False,
+                        'level_index': level.index,
+                    })
+                    self._log_event('open',
+                                    'Seviye {0} {1} @ {2:.2f}'.format(
+                                        level.index, side_text, fill_price),
+                                    level.index,
+                                    {'amount': filled_amount,
+                                     'price': fill_price})
+                except Exception as e:
+                    log.warning("[DB] Grid acilis kaydedilemedi: {0}".format(e))
 
-                self.grid_engine.open_position(level, fill_price)
-                # Emirde kullanilan GERCEK (yuvarlatilmis) miktar saklanir,
-                # aksi halde kapatma emri farkli miktar yuzünden basarisiz olur
-                filled_amount = float(order.get('amount') or 0) or amount
-                self.grid_engine.levels[level.index].position['amount'] = filled_amount
-                # Pozisyon slotu tuketildi - ayni dongude baska seviye acilmasin
-                self._grid_slots = max(0, getattr(self, '_grid_slots', 1) - 1)
-                self.grid_engine.levels[level.index].position['time'] = (
-                    datetime.now().strftime('%H:%M:%S'))
-
-                # FIFO - gercek borsa muhacebesi
-                try:
-                    if level.side == 'buy':
-                        self.fifo.add(fill_price, filled_amount,
-                                      datetime.now().strftime('%H:%M:%S'))
-                    else:
-                        self.fifo.add_short(fill_price, filled_amount,
-                                            datetime.now().strftime('%H:%M:%S'))
-                except Exception:
-                    pass
-
-                side_text = 'ALIS' if level.side == 'buy' else 'SATIS'
-                log.info("[GRID] Seviye {0} {1} @ {2:.2f} ({3})".format(
-                    level.index, side_text, fill_price, level.trades))
-
-                # --- Kalici kayit: SQLite ---
-                # Pozisyon ve islem kaydi DB'ye yazilir. Restart'ta
-                # buradan geri yuklenir.
-                if self.db:
-                    try:
-                        self.db.open_position(level.index, level.side,
-                                             fill_price, filled_amount)
-                        self.db.add_bot_trade({
-                            'time': datetime.now().strftime('%H:%M:%S'),
-                            'side': level.side,
-                            'price': round(fill_price, 2),
-                            'amount': round(filled_amount, 8),
-                            'cost': round(fill_price * filled_amount, 2),
-                            'reason': 'GRID_L{0}'.format(level.index),
-                            'closed': False,
-                            'level_index': level.index,
-                        })
-                        self._log_event('open',
-                                        'Seviye {0} {1} @ {2:.2f}'.format(
-                                            level.index, side_text, fill_price),
-                                        level.index,
-                                        {'amount': filled_amount,
-                                         'price': fill_price})
-                    except Exception as e:
-                        log.warning("[DB] Grid acilis kaydedilemedi: {0}".format(e))
-
-                state.add_trade({
-                    'time': datetime.now().strftime('%H:%M:%S'),
-                    'side': level.side,
-                    'price': round(fill_price, 2),
-                    'amount': round(filled_amount, 8),
-                    'profit': 0,
-                    'reason': 'GRID_L{0}'.format(level.index),
-                    'closed': False
-                })
-                # Gunluk islem sayacini ACILISTA artir. (Once sadece kapanista
-                # artiriliyordu -> MAX_DAILY_TRADES hic uygulanmiyordu.)
-                self.risk.register_open()
-                self.position_mgr.on_position_open(
-                    level.index, fill_price, amount, side=level.side)
-                self.audit.log_order_open(
-                    level.index, level.side, round(order['price'], 2),
-                    round(amount, 8), mode=self.mode)
-                self.risk.record_success()
-                self.prom.inc('bot_orders_sent_total')
-                self.prom.inc_labeled('bot_order_type_total', self.mode)
+            state.add_trade({
+                'time': datetime.now().strftime('%H:%M:%S'),
+                'side': level.side,
+                'price': round(fill_price, 2),
+                'amount': round(filled_amount, 8),
+                'profit': 0,
+                'reason': 'GRID_L{0}'.format(level.index),
+                'closed': False
+            })
+            # Gunluk islem sayacini ACILISTA artir. (Once sadece kapanista
+            # artiriliyordu -> MAX_DAILY_TRADES hic uygulanmiyordu.)
+            self.risk.register_open()
+            self.position_mgr.on_position_open(
+                level.index, fill_price, filled_amount, side=level.side)
+            # ONEMLI: order['price'] None olabilir -> fill_price kullanilir
+            self.audit.log_order_open(
+                level.index, level.side, round(fill_price, 2),
+                round(filled_amount, 8), mode=self.mode)
+            self.risk.record_success()
+            self.prom.inc('bot_orders_sent_total')
+            self.prom.inc_labeled('bot_order_type_total', self.mode)
+            return True
         except Exception as e:
             log.error("Grid acma hatasi: {0}".format(e))
             self.risk.record_error(e)
             self.prom.inc('bot_orders_failed_total')
             self.audit.log_error(e, {'context': 'grid_open', 'level': level.index})
+            return False
 
-    def _execute_grid_close(self, level, price, profit, force=False, reason=None):
-        """Grid seviyesinde pozisyon kapat"""
+    def _cooldown_level(self, level_index):
+        """
+        Basarisiz/pending emirden sonra ayni seviyeye HEMEN tekrar emir
+        gonderilmesini engelle.
+
+        Sorun: emir 'open' (limit pending) dondugunde seviye 'to_open'
+        listesinde kaliyordu ve her dongude yeni emir gonderiliyordu.
+        Bekleyen emirler birikiyor, bakiye kilitleniyordu.
+        """
+        cooldown = 60.0
         try:
-            # Kapatma miktari ACILISTAKI GERCEK miktardan gelir.
-            # order_amount/entry_price kullanmak yuvarlama farki yaratir
-            # ve borsada "BTC yetersiz" hatasina yol acar.
-            amount = 0
-            if level.position:
-                amount = float(level.position.get('amount') or 0)
-                if amount <= 0:
-                    amount = self.grid_engine.order_amount / level.position['price']
+            cooldown = float(getattr(Config, 'GRID_LEVEL_COOLDOWN_SECONDS', 60.0))
+        except Exception:
+            pass
+        if not hasattr(self, '_level_cooldown'):
+            self._level_cooldown = {}
+        self._level_cooldown[level_index] = time.time() + cooldown
 
-            # Watch modu - sadece log, emir gonderme
+    def _level_in_cooldown(self, level_index):
+        """Seviye cooldown'da mi? (basarisiz/pending emir sonrasi)"""
+        cd = getattr(self, '_level_cooldown', None)
+        if not cd:
+            return False
+        until = cd.get(level_index)
+        if not until:
+            return False
+        if time.time() < until:
+            return True
+        cd.pop(level_index, None)
+        return False
+
+    def _execute_grid_close(self, level, price, profit=None, force=False, reason=None):
+        """
+        Grid seviyesinde pozisyon kapat.
+
+        GUVENLI AKIS (KRITIK):
+            1. preview_close()  -> miktar + net kar HESAPLA (state degismez)
+            2. emir gonder      -> amount = preview['amount']  (asla 0 degil)
+            3. BASARILI ise      -> commit_close() (pozisyon kapatilir)
+               BASARISIZ ise    -> pozisyon ACIK kalir, BTK borsada kalir
+
+        ESKI KOD: once close_position() (position=None) sonra amount=0 ile
+        emir gonderiyordu -> hicbir pozisyon kapanamiyordu.
+        """
+        try:
+            # --- 1) MIKTAR ve NET KAR HESAPLA (state degismez) ---
+            preview = self.grid_engine.preview_close(level, price)
+            if not preview:
+                log.warning("[GRID] Seviye {0} kapanis icin gecerli pozisyon yok".format(
+                    level.index))
+                return False
+
+            amount = preview['amount']
+            net_profit = preview['net']
+            gross = preview['gross']
+            fees = preview['fees']
+            entry_price = preview['entry']
+
+            if amount <= 0:
+                log.error("[GRID] Seviye {0} kapanis miktari 0 - pozisyon bozuk, "
+                          "atlandi".format(level.index))
+                return False
+
+            side_text = 'SATIS' if level.side == 'buy' else 'ALIS'
+            reason_label = reason or ('GRID_STOP' if force else 'GRID_L{0}'.format(level.index))
+            emoji = "+" if net_profit >= 0 else ""
+
+            # --- Watch modu - emir gonderme ---
             if self.watch_mode:
-                side_text = 'SATIS' if level.side == 'buy' else 'ALIS'
-                emoji = "+" if profit >= 0 else ""
-                log.info("[WATCH] Seviye {0} {1} @ {2:.2f} | K/Z: {3}${4:.2f} (emir GONDERILMEDI)".format(
-                    level.index, side_text, price, emoji, profit))
-                self.risk.record_trade(profit)
-                self._learn(profit, level.price)
-                self._record_metrics(profit)
-                reason_label = reason or ('WATCH_STOP' if force else 'WATCH_L{0}'.format(level.index))
+                log.info("[WATCH] Seviye {0} {1} @ {2:.2f} | K/Z: {3}${4:.2f} "
+                        "(emir GONDERILMEDI)".format(
+                            level.index, side_text, price, emoji, net_profit))
+                self.grid_engine.commit_close(level, preview)
+                self.risk.record_trade(net_profit)
+                self._learn(net_profit, entry_price)
+                self._record_metrics(net_profit)
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
                     'price': round(price, 2),
                     'amount': round(amount, 6),
-                    'profit': round(profit, 2),
+                    'profit': round(net_profit, 2),
                     'reason': reason_label,
                     'closed': True
                 })
                 self.position_mgr.on_position_close(level.index)
                 self.audit.log_order_close(
                     level.index, level.side, round(price, 2),
-                    round(profit, 4), reason_label, mode='watch')
+                    round(net_profit, 4), reason_label, mode='watch')
                 self.prom.inc('bot_trades_total')
                 self.prom.inc_labeled(
-                    'bot_trade_result_total', 'win' if profit >= 0 else 'loss')
-                return
+                    'bot_trade_result_total', 'win' if net_profit >= 0 else 'loss')
+                return True
 
+            # --- 2) EMIR GONDER ---
+            order = None
+            success = False
             if level.side == 'sell':
-                # Short pozisyon - ozel islem
-                success = False
+                # Short pozisyon (futures) - ozel islem
                 if hasattr(self.exchange, 'close_short'):
-                    success = self.exchange.close_short(amount, price)
+                    success = bool(self.exchange.close_short(amount, price))
                 if not success:
                     order = self.exchange.create_order(
                         self.trading_symbol, 'buy', amount, price, 'market')
-                    success = order and order['status'] == 'filled'
             else:
                 order = self.exchange.create_order(
                     self.trading_symbol, 'sell', amount, price, 'market')
-                success = order and order['status'] == 'filled'
 
-            if success:
-                self.risk.record_trade(profit)
-                self._learn(profit, level.price)
-                self._record_metrics(profit)
+            if order is not None:
+                status = (order.get('status') or '').lower()
+                if status == 'filled':
+                    success = True
+                elif status in ('open', 'pending', 'created', 'new'):
+                    # Limit emir henuz dolmadi - POZISYON KAPATILMAZ.
+                    # Aksi halde her dongude ayni seviye icin yeni emir
+                    # gonderilir ve bekleyen emirler birikir.
+                    log.warning("[GRID] Seviye {0} kapanis emri bekliyor (status={1}) - "
+                                "pozisyon ACIK kaldi".format(level.index, status))
+                    self.prom.inc('bot_orders_blocked_total')
+                    self._log_event('block',
+                                    'Kapanis emri bekliyor ({0})'.format(status),
+                                    level.index, {'amount': amount})
+                    return False
+                elif order.get('filled') is not None and order.get('filled') > 0:
+                    success = True
 
-                side_text = 'SATIS' if level.side == 'buy' else 'ALIS'
-                emoji = "+" if profit >= 0 else ""
-                reason_label = reason or ('GRID_STOP' if force else 'GRID_L{0}'.format(level.index))
-                log.info("[GRID] Seviye {0} {1} @ {2:.2f} | K/Z: {3}${4:.2f}{5}".format(
-                    level.index, side_text, price, emoji, profit,
-                    ' [STOP]' if force else ''))
+            if not success:
+                # EMIR BASARISIZ -> pozisyon ACIK kalir, BTC borsada kalir.
+                # Onceki davranis: grid state "kapali" saniyordu ve BTC
+                # sonsuza kadar takili kaliyordu.
+                log.error("[GRID] Seviye {0} kapanis emri BASARISIZ - pozisyon ACIK "
+                          "kaldi (BTC borsada). Miktar: {1:.8f}".format(
+                              level.index, amount))
+                self.prom.inc('bot_orders_failed_total')
+                self._log_event('error', 'Kapanis emri basarisiz', level.index,
+                                {'amount': amount, 'price': price})
+                return False
 
-                # --- Kalici kayit: SQLite ---
-                if self.db:
-                    try:
-                        self.db.close_position(level.index, price, profit)
-                        self.db.add_bot_trade({
-                            'time': datetime.now().strftime('%H:%M:%S'),
-                            'side': level.side,
-                            'price': round(price, 2),
-                            'amount': round(amount, 6),
-                            'cost': round(price * amount, 2),
-                            'profit': round(profit, 2),
-                            'reason': reason_label,
-                            'closed': True,
-                            'level_index': level.index,
-                        })
-                        self._log_event('close',
-                                        'Seviye {0} {1} @ {2:.2f} K/Z {3:+.2f}'.format(
-                                            level.index, side_text, price, profit),
-                                        level.index,
-                                        {'profit': profit, 'price': price})
-                    except Exception as e:
-                        log.warning("[DB] Grid kapanis kaydedilemedi: {0}".format(e))
+            # --- 3) BASARILI: state'i guncelle ---
+            self.grid_engine.commit_close(level, preview)
+            self.risk.record_trade(net_profit)
+            self._learn(net_profit, entry_price)
+            self._record_metrics(net_profit)
 
-                state.add_trade({
-                    'time': datetime.now().strftime('%H:%M:%S'),
-                    'side': level.side,
-                    'price': round(price, 2),
-                    'amount': round(amount, 6),
-                    'profit': round(profit, 2),
-                    'reason': reason_label,
-                    'closed': True
-                })
-                self.position_mgr.on_position_close(level.index)
-                self.audit.log_order_close(
-                    level.index, level.side, round(price, 2),
-                    round(profit, 4), reason_label, mode=self.mode)
-                self.risk.record_success()
-                self.prom.inc('bot_trades_total')
-                self.prom.inc_labeled(
-                    'bot_trade_result_total', 'win' if profit >= 0 else 'loss')
+            log.info("[GRID] Seviye {0} {1} @ {2:.2f} | Brut {3}${4:.2f} "
+                     "Komisyon ${5:.4f} Net {6}${7:.2f}{8}".format(
+                         level.index, side_text, price, emoji, gross,
+                         fees, emoji, net_profit,
+                         ' [STOP]' if force else ''))
+
+            # --- Kalici kayit: SQLite ---
+            if self.db:
+                try:
+                    self.db.close_position(level.index, price, net_profit)
+                    self.db.add_bot_trade({
+                        'time': datetime.now().strftime('%H:%M:%S'),
+                        'side': level.side,
+                        'price': round(price, 2),
+                        'amount': round(amount, 6),
+                        'cost': round(price * amount, 2),
+                        'profit': round(net_profit, 2),
+                        'reason': reason_label,
+                        'closed': True,
+                        'level_index': level.index,
+                    })
+                    self._log_event('close',
+                                    'Seviye {0} {1} @ {2:.2f} Net {3:+.2f}'.format(
+                                        level.index, side_text, price, net_profit),
+                                    level.index,
+                                    {'net': net_profit, 'gross': gross,
+                                     'fees': fees, 'price': price})
+                except Exception as e:
+                    log.warning("[DB] Grid kapanis kaydedilemedi: {0}".format(e))
+
+            state.add_trade({
+                'time': datetime.now().strftime('%H:%M:%S'),
+                'side': level.side,
+                'price': round(price, 2),
+                'amount': round(amount, 6),
+                'profit': round(net_profit, 2),
+                'reason': reason_label,
+                'closed': True
+            })
+            self.position_mgr.on_position_close(level.index)
+            self.audit.log_order_close(
+                level.index, level.side, round(price, 2),
+                round(net_profit, 4), reason_label, mode=self.mode)
+            self.risk.record_success()
+            self.prom.inc('bot_trades_total')
+            self.prom.inc_labeled(
+                'bot_trade_result_total', 'win' if net_profit >= 0 else 'loss')
+            return True
+
         except Exception as e:
             log.error("Grid kapatma hatasi: {0}".format(e))
             self.risk.record_error(e)
             self.prom.inc('bot_orders_failed_total')
             self.audit.log_error(e, {'context': 'grid_close', 'level': level.index})
+            return False
 
     def _record_metrics(self, profit):
         """Metriklere kayit (Sharpe, Sortino, Calmar icin)"""
@@ -1709,23 +1938,41 @@ class TradingBot:
         if not self.risk.check_position_size(amount):
             return
 
+        # TOPLAM BTC limiti (mevcut + yeni)
+        try:
+            total_btc = float(self.exchange.get_btc_balance() or 0)
+        except Exception:
+            total_btc = 0.0
+        if not self.risk.check_total_btc(total_btc, amount):
+            return
+
         balance = self.exchange.get_balance()
         if not self.risk.check_balance(Config.ORDER_AMOUNT, balance['free']):
             return
 
         order = self.exchange.create_order(self.trading_symbol, side, amount, price, 'limit')
 
-        if order and order['status'] == 'filled':
+        if order and (order.get('status') or '').lower() == 'filled':
+            # ONEMLI: Market emirlerde order['price'] None gelebilir
+            # (gercek fiyat order['average'] icindedir). None ile
+            # aritmetik yapmak sonraki hesaplarda TypeError veriyordu.
+            fill_price = order.get('price') or order.get('average') or price or 0
+            try:
+                fill_price = float(fill_price)
+            except (TypeError, ValueError):
+                fill_price = float(price or 0)
+            filled_amount = float(order.get('amount') or 0) or amount
+
             self.position = {
                 'side': side,
-                'price': order['price'],
-                'amount': amount,
-                'order_id': order['id'],
+                'price': fill_price,
+                'amount': filled_amount,
+                'order_id': order.get('id'),
                 'time': datetime.now().strftime('%H:%M:%S')
             }
             # Gunluk islem sayaci (legacy tek-pozisyon yolu)
             self.risk.register_open()
-            log.info(f"📥 Pozisyon açıldı: {side.upper()} @ {order['price']:.2f}")
+            log.info(f"📥 Pozisyon açıldı: {side.upper()} @ {fill_price:.2f}")
             state.update(position=self.position)
 
             # Telegram bildirimi
@@ -1799,21 +2046,34 @@ class TradingBot:
 
         order = self.exchange.create_order(self.trading_symbol, close_side, amount, price, 'limit')
 
-        if order and order['status'] == 'filled':
+        if order and (order.get('status') or '').lower() == 'filled':
+            # ONEMLI: order['price'] None olabilir -> fill_price kullan
+            fill_price = order.get('price') or order.get('average') or price or 0
+            try:
+                fill_price = float(fill_price)
+            except (TypeError, ValueError):
+                fill_price = float(price or 0)
+
             if self.position['side'] == 'buy':
-                profit = (order['price'] - entry_price) * amount
+                gross = (fill_price - entry_price) * amount
             else:
-                profit = (entry_price - order['price']) * amount
+                gross = (entry_price - fill_price) * amount
+
+            # KOMISYON: brut kar "kar" sanilmamali
+            fee_rate = float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.001))
+            fees = (entry_price + fill_price) * amount * fee_rate
+            profit = gross - fees
 
             self.risk.record_trade(profit)
 
             trade = {
                 'time': datetime.now().strftime('%H:%M:%S'),
                 'side': self.position['side'],
-                'price': round(order['price'], 2),
+                'price': round(fill_price, 2),
                 'amount': round(amount, 6),
                 'profit': round(profit, 2),
-                'reason': reason
+                'reason': reason,
+                'closed': True
             }
             state.add_trade(trade)
 

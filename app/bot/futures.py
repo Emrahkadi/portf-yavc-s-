@@ -150,6 +150,57 @@ class FuturesExchange:
             log.error("[FUTURES] Pozisyon hatasi: {0}".format(e))
             return []
 
+    def get_btc_balance(self):
+        """
+        BTC bakiyesi (kontrat miktari).
+
+        KRITIK: Bu metot spot Exchange'te var ama FuturesExchange'te
+        YOKDU -> "_reconcile_open_positions" futures modunda
+        "get_btc_balance" AttributeError'i atiyordu ve mutabakat hic
+        calismiyordu (borsadaki pozisyon hic kapanmiyordu).
+        """
+        try:
+            positions = self.get_positions()
+            total = 0.0
+            for p in positions:
+                contracts = float(p.get('contracts') or 0)
+                if contracts <= 0:
+                    continue
+                # Long pozisyon pozitif, short pozisyon negatif
+                if p.get('side') == 'short':
+                    total -= contracts
+                else:
+                    total += contracts
+            return total
+        except Exception as e:
+            log.error("[FUTURES] BTC bakiyesi hatasi: {0}".format(e))
+            return 0.0
+
+    def close_short(self, amount, price=None):
+        """
+        Short pozisyonu kapat (BUY emir).
+
+        run_bot.py grid kapanisinda "close_short" varsa onu kullanir.
+        FuturesExchange'te bu metot YOKDU -> short pozisyonlar hic
+        kapanamiyordu.
+        """
+        try:
+            amount = float(amount or 0)
+            if amount <= 0:
+                log.error("[FUTURES] Short kapatma miktari 0")
+                return False
+            order = self.create_order(self.symbol, 'buy', amount, price, 'market')
+            if order and (order.get('status') or '').lower() == 'filled':
+                log.info("[FUTURES] Short kapatildi: {0:.8f} BTC @ {1:.2f}".format(
+                    amount, price or 0))
+                return True
+            log.warning("[FUTURES] Short kapatma emri basarisiz: {0}".format(
+                (order or {}).get('status', 'None')))
+            return False
+        except Exception as e:
+            log.error("[FUTURES] Short kapatma hatasi: {0}".format(e))
+            return False
+
     # ------------------------------------------------------------------
     def get_ticker(self, symbol=None):
         """Fiyat"""

@@ -241,6 +241,20 @@ class RiskManager:
 
         return True
 
+    def check_total_btc(self, current_total_btc, adding_btc):
+        """
+        TOPLAM BTC limiti kontrolu.
+
+        ONEMLI: Once sadece TEK pozisyonun boyutu kontrol ediliyordu.
+        3 seviye x 0.00012 = 0.00036 > MAX_POSITION_BTC (0.0002) -> limit
+        ASILDI. Artik mevcut toplam + yeni miktar kontrol edilir.
+        """
+        total = float(current_total_btc or 0) + float(adding_btc or 0)
+        if total > Config.MAX_POSITION:
+            log.warning(f"⚠️ Toplam pozisyon aşıldı: {total:.6f} > {Config.MAX_POSITION}")
+            return False
+        return True
+
     def check_position_size(self, amount_btc):
         """Pozisyon boyutu kontrolü"""
         if amount_btc > Config.MAX_POSITION:

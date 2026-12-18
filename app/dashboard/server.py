@@ -146,6 +146,10 @@ class DashboardState:
                 'message': message
             })
             self.data['logs'] = self.data['logs'][:100]
+            # ONEMLI: Loglar sadece bellekte kalirsa PHP dashboard
+            # (dosyadan okur) loglari GOREMEZ. Bot crash'inde de kaybolur.
+            # Burada dosyaya yaziyoruz.
+            self._write_file()
 
     def add_price(self, price):
         """Fiyat gecmisi ekle"""

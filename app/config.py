@@ -36,6 +36,11 @@ class Config:
     # Grid adimi bu esigin + MIN_PROFIT altinda kalirsa islem zarar eder.
     EXCHANGE_FEE_RATE = float(os.getenv("EXCHANGE_FEE_RATE", "0.001"))
 
+    # Seviye bekleme suresi: basarisiz/pending bir emirden sonra ayni
+    # grid seviyesine tekrar emir gonderilmez. Yoksa bekleyen emirler
+    # birikir ve bakiye kilitlenir.
+    GRID_LEVEL_COOLDOWN_SECONDS = float(os.getenv("GRID_LEVEL_COOLDOWN_SECONDS", "60"))
+
     # Dinamik grid
     DYNAMIC_GRID = os.getenv("DYNAMIC_GRID", "true").lower() == "true"
     GRID_PERCENT_RANGE = float(os.getenv("GRID_PERCENT_RANGE", "1.2"))

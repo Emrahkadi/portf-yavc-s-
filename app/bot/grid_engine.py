@@ -62,6 +62,10 @@ class GridEngine:
         self.step = 0
         self.max_open_positions = int(getattr(Config, 'MAX_GRID_POSITIONS', 5))
         self.order_amount = Config.ORDER_AMOUNT
+        # TABAN emir tutari. Kelly gibi dinamik hesaplar order_amount'u
+        # gecici olarak degistirebilir; bu deger her zaman Config'deki
+        # temel tutari tutar (geri donus icin).
+        self.base_order_amount = Config.ORDER_AMOUNT
         # Komisyon payi (2 emir x %0.1). Kâr bunu asmali.
         self.min_profit_pct = float(getattr(Config, 'GRID_MIN_PROFIT_PCT', 0.08))
         # Borsa taker komisyonu (Binance spot %0.10)
@@ -274,8 +278,70 @@ class GridEngine:
                 best = dist
         return best if best is not None else 0.0
 
+    def preview_close(self, level, price):
+        """
+        Pozisyon kapatmanin SONUCLARINI hesapla - state'i DEGISTIRMEZ.
+
+        KRITIK: Once close_position() cagriliyordu, o da level.position'i
+        None yapiyordu. Sonra _execute_grid_close() amount=0 ile emir
+        gonderiyordu -> HICBIR POZISYON KAPANAMIYORDU (canli modda).
+
+        Artik akis:
+            preview = grid_engine.preview_close(level, price)   # hesapla
+            ... emri gonder (amount = preview['amount']) ...
+            grid_engine.commit_close(level, preview)            # basariliysa
+        """
+        if not level.position:
+            return None
+
+        entry = float(level.position.get('price') or 0)
+        amount = float(level.position.get('amount') or 0)
+        if entry <= 0 or amount <= 0:
+            return None
+
+        if level.side == 'buy':
+            gross = (price - entry) * amount
+        else:
+            gross = (entry - price) * amount
+
+        # KOMISYON: Binance spot taker fee %0.10. Al + sat = 2 emir.
+        # Brut kar "kar" sanilmamali - gercek net kar dusulmus olmali.
+        fee_rate = float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.001))
+        entry_fee = entry * amount * fee_rate
+        exit_fee = price * amount * fee_rate
+        fees = entry_fee + exit_fee
+        net = gross - fees
+
+        return {
+            'entry': entry,
+            'amount': amount,
+            'price': price,
+            'gross': gross,
+            'fees': fees,
+            'net': net,
+            'pnl_pct': (net / (entry * amount) * 100) if entry * amount > 0 else 0.0,
+        }
+
+    def commit_close(self, level, preview):
+        """
+        Basarili kapanistan SONRA cagrilir - pozisyonu kapatir.
+        Emir basarisiz olursa cagrilmaz -> pozisyon AÇIK kalir (dogru).
+        """
+        if not preview or not level.position:
+            return preview['net'] if preview else 0.0
+
+        level.profit += preview['net']
+        level.position = None
+        return preview['net']
+
     def close_position(self, level, price):
-        """Seviyede pozisyon kapat, kar hesapla"""
+        """
+        Geriye donuk uyumluluk katmani - state'i hemen degistirir.
+
+        YENI KOD BU FONKSIYONU KULLANMAMALI. Emri gondermeden once
+        miktar hesaplanip emir basarili olduktan sonra commit_close()
+    ile kapatma yapilir.
+        """
         if not level.position:
             return 0.0
 

@@ -16,7 +16,7 @@ class PositionManager:
     - Asili emir takibi
     """
 
-    def __init__(self, exchange=None, levels_config=None):
+    def __init__(self, exchange=None, levels_config=None, db=None):
         self.exchange = exchange
         self.enabled = Config.PARTIAL_CLOSE_ENABLED
         self.oco_enabled = Config.OCO_ENABLED
@@ -26,6 +26,49 @@ class PositionManager:
         self.open_orders = {}      # order_id -> info
         self.oco_orders = {}       # level_index -> {'tp': id, 'sl': id}
         self.partial_close_count = 0
+
+        # --- Kalici depolama (SQLite) ---
+        # ONEMLI: Partial close takibi (remaining, tp_hit) restart'ta
+        # kaybolursa ayni TP seviyesi TEKRAR tetiklenir ve pozisyonun
+        # fazladan bir kismi satilir -> para kaybi.
+        self.db = db
+        self._load_state()
+
+    # ------------------------------------------------------------------
+    def _load_state(self):
+        """Partial close durumunu DB'den geri yukle"""
+        if not self.db:
+            return
+        try:
+            data = self.db.get_model_state('position_manager')
+            if not data:
+                return
+            positions = data.get('positions') or {}
+            restored = 0
+            for key, val in positions.items():
+                try:
+                    self.positions[int(key)] = val
+                    restored += 1
+                except (ValueError, TypeError):
+                    continue
+            self.partial_close_count = int(data.get('partial_close_count', 0) or 0)
+            if restored:
+                log.info("[DB] Partial close durumu geri yuklendi ({0} pozisyon)".format(
+                    restored))
+        except Exception as e:
+            log.warning("[DB] Partial close durumu yuklenemedi: {0}".format(e))
+
+    def _save_state(self):
+        """Partial close durumunu DB'ye yaz"""
+        if not self.db:
+            return
+        try:
+            self.db.set_model_state('position_manager', {
+                'positions': {str(k): v for k, v in self.positions.items()},
+                'partial_close_count': self.partial_close_count,
+            })
+        except Exception as e:
+            log.warning("[DB] Partial close durumu kaydedilemedi: {0}".format(e))
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -58,6 +101,7 @@ class PositionManager:
             'tp_hit': [],
             'opened_at': time.time()
         }
+        self._save_state()
 
     # ------------------------------------------------------------------
     def check_partial_take_profit(self, level_index, current_price):

@@ -340,6 +340,37 @@ if ($path === '/api/binance/check') {
     $decoded2 = json_decode((string)$resp2, true);
     $out['order_test'] = is_array($decoded2) ? $decoded2 : substr((string)$resp2, 0, 400);
 
+    // 3) Imzali hesap sorgusu - fetch_balance'in yaptigi istek
+    $ts3 = (int)round(microtime(true) * 1000);
+    $q3  = "recvWindow=5000&timestamp=$ts3";
+    $sig3 = hash_hmac('sha256', $q3, $secret);
+    $ch3 = curl_init($base . '/api/v3/account?' . $q3 . '&signature=' . $sig3);
+    curl_setopt_array($ch3, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+    ]);
+    $resp3 = curl_exec($ch3);
+    $code3 = (int)curl_getinfo($ch3, CURLINFO_HTTP_CODE);
+    curl_close($ch3);
+    $out['account_http'] = $code3;
+    $d3 = json_decode((string)$resp3, true);
+    if (is_array($d3) && isset($d3['balances'])) {
+        $out['account_ok'] = true;
+        $out['account_usdt'] = '0';
+        $out['account_btc'] = '0';
+        foreach ($d3['balances'] as $b) {
+            if (($b['asset'] ?? '') === 'USDT') { $out['account_usdt'] = $b['free']; }
+            if (($b['asset'] ?? '') === 'BTC')  { $out['account_btc']  = $b['free']; }
+        }
+    } else {
+        $out['account_ok'] = false;
+        $out['account_err'] = is_array($d3) ? $d3 : substr((string)$resp3, 0, 400);
+    }
+
+    // 4) Sunucu dis IP'si (Binance API ile dogrula)
+    $out['binance_sees_ip'] = trim((string)@file_get_contents('https://api.binance.com/sapi/v1/ping'));
+
     json_out($out);
 }
 

@@ -815,6 +815,9 @@ async function update() {
         // Risk ayarlarini senkronla (kullanici degistirmedigi surece)
         syncRiskControls(d.risk_config);
 
+        // Grid hiz bilgi paneli (adim / bekleme mesafesi / komisyon durumu)
+        updateGridInfo(d);
+
         // LLM piyasa analizi
         const lBox = document.getElementById('llmBox');
         if (lBox) {
@@ -1093,6 +1096,92 @@ function syncRiskControls(cfg) {
     setVal('riskDrawdown', cfg.MAX_DRAWDOWN_PERCENT);
     setVal('riskMinConfidence', cfg.MIN_CONFIDENCE);
     setVal('riskConsecLosses', cfg.MAX_CONSECUTIVE_LOSSES);
+    setVal('riskGridRange', cfg.GRID_PERCENT_RANGE);
+    setVal('riskGridLevels', cfg.GRID_LEVELS);
+    setVal('riskGridMinProfit', cfg.GRID_MIN_PROFIT_PCT);
+}
+
+/**
+ * Grid hiz ayarlarini kaydeder (kacik dokunus icin).
+ */
+async function applyGridConfig(btn) {
+    const msg = document.getElementById('gridMsg');
+    const num = function (id) {
+        const el = document.getElementById(id);
+        if (!el) return undefined;
+        const v = parseFloat(el.value);
+        return isNaN(v) ? undefined : v;
+    };
+
+    const payload = {
+        GRID_PERCENT_RANGE: num('riskGridRange'),
+        GRID_LEVELS: num('riskGridLevels'),
+        GRID_MIN_PROFIT_PCT: num('riskGridMinProfit')
+    };
+    Object.keys(payload).forEach(function (k) {
+        if (payload[k] === undefined) delete payload[k];
+    });
+    if (Object.keys(payload).length === 0) {
+        showToast('Guncellecek grid ayari yok', 'error');
+        return;
+    }
+
+    if (btn) setButtonState(btn, true);
+    if (msg) { msg.textContent = 'Kaydediliyor...'; msg.style.color = '#8b98a9'; }
+
+    try {
+        const data = await postCSRF('/api/risk/config', payload);
+        if (msg) {
+            msg.textContent = Object.keys(data.updated || {}).length + ' grid ayari guncellendi.';
+            msg.style.color = '#4dff9e';
+        }
+        showToast('Grid ayarlari guncellendi - bot yeniden baslatilacak', 'success');
+        setTimeout(update, 800);
+    } catch (e) {
+        if (msg) { msg.textContent = 'Hata: ' + e.message; msg.style.color = '#f85149'; }
+        showToast('Hata: ' + e.message, 'error');
+        console.error(e);
+    } finally {
+        if (btn) setTimeout(function () { setButtonState(btn, false); }, 500);
+    }
+}
+
+/**
+ * Grid bilgi panelini guncelle: adim, bekleme mesafesi, komisyon durumu.
+ */
+function updateGridInfo(d) {
+    const box = document.getElementById('gridInfo');
+    if (!box) return;
+    const g = d.grid || {};
+    const price = d.price || 0;
+    const levels = g.levels || [];
+    if (!levels.length || !price) { box.innerHTML = ''; return; }
+
+    const stepPct = g.step_pct || 0;
+    const fee = (d.risk_config && d.risk_config.EXCHANGE_FEE_RATE !== undefined)
+        ? parseFloat(d.risk_config.EXCHANGE_FEE_RATE) : 0.001;
+    const minProfit = (d.risk_config && d.risk_config.GRID_MIN_PROFIT_PCT !== undefined)
+        ? parseFloat(d.risk_config.GRID_MIN_PROFIT_PCT) : 0.08;
+    const required = fee * 2 * 100 + minProfit;
+
+    // En yakin seviyeye mesafe
+    let nearest = null;
+    levels.forEach(function (lv) {
+        const dist = Math.abs(lv - price) / price * 100;
+        if (nearest === null || dist < nearest.dist) nearest = { price: lv, dist: dist };
+    });
+
+    const profitable = stepPct >= required;
+    const color = profitable ? '#4dff9e' : '#f85149';
+
+    box.innerHTML =
+        '<div>Adım: <b style="color:' + color + '">%' + stepPct.toFixed(3) + '</b> ' +
+        '(komisyon eşiği %' + required.toFixed(3) + ') ' +
+        (profitable ? '✅ kârlı' : '❌ zararlı — işlem açılmaz') + '</div>' +
+        '<div>En yakın seviye: <b>$' + (nearest ? nearest.price.toLocaleString('tr-TR') : '-') + '</b> ' +
+        '(mesafe %' + (nearest ? nearest.dist.toFixed(3) : '0') + ')</div>' +
+        '<div>Seviye sayısı: <b>' + (g.level_count || levels.length) + '</b> · ' +
+        'Bekleme: fiyat <b>%' + (nearest ? nearest.dist.toFixed(2) : '0') + '</b> kadar hareket ederse emir gider</div>';
 }
 
 /**
@@ -1244,6 +1333,21 @@ document.addEventListener('DOMContentLoaded', function () {
     if (riskApply) {
         riskApply.addEventListener('click', function () {
             applyRiskConfig(riskApply);
+        });
+    }
+
+    // --- Grid hiz ayarlari ---
+    ['riskGridRange', 'riskGridLevels', 'riskGridMinProfit'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', function () { riskDirty = true; });
+        el.addEventListener('input', function () { riskDirty = true; });
+    });
+
+    const gridApply = document.getElementById('gridApply');
+    if (gridApply) {
+        gridApply.addEventListener('click', function () {
+            applyGridConfig(gridApply);
         });
     }
 });

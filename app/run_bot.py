@@ -251,7 +251,9 @@ class TradingBot:
                 'levels': [round(p, 2) for p in self.strategy.grid_prices],
                 'trend': info['trend'],
                 'volatility': info['volatility'],
-                'rsi': info['rsi']
+                'rsi': info['rsi'],
+                'step_pct': info.get('step_pct', 0),
+                'level_count': info.get('level_count', Config.GRID_LEVELS)
             }
         else:
             self.grid_info = {
@@ -260,7 +262,9 @@ class TradingBot:
                 'levels': [round(p, 2) for p in self.strategy.grid_prices],
                 'trend': self.analyzer.current_regime,
                 'volatility': self.analyzer.calculate_volatility(),
-                'rsi': round(self.analyzer.calculate_rsi(), 1)
+                'rsi': round(self.analyzer.calculate_rsi(), 1),
+                'step_pct': 0,
+                'level_count': Config.GRID_LEVELS
             }
 
         return self.grid_info
@@ -935,6 +939,18 @@ class TradingBot:
         for level in actions['to_open']:
             if not self.grid_engine.can_open(level):
                 continue
+
+            # KOMISYON KORUMASI - grid adimi komisyonu asmazsa islem zarar eder.
+            # (Binance spot: 2 emir = %0.20; adim bunun altinda ZARAR yazar)
+            step_ok, step_pct, required_pct = self.grid_engine.is_step_profitable()
+            if not step_ok:
+                if not getattr(self, '_warned_step', False):
+                    log.warning("[GRID] Adim {0:.3f}% < komisyon+kar esigi {1:.3f}% "
+                                "- islem acilmaz (zarar korumasi)".format(
+                                    step_pct, required_pct))
+                    self._warned_step = True
+                continue
+            self._warned_step = False
 
             # Risk kontrolu
             if not self.risk.can_trade():

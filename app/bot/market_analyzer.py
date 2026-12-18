@@ -120,10 +120,17 @@ class MarketAnalyzer:
         upper = current_price + grid_range / 2 + shift
 
         # Grid seviyesi sayısına göre mesafe
-        level_count = max(5, Config.GRID_LEVELS)
+        # NOT: Eski kod max(5, ...) ile 5 seviyenin altina iniyordu.
+        # Bu, kucuk aralik + az seviye kombinasyonunu (hizli tetikleme)
+        # engelliyordu. Artik 3 seviyeye kadar izin verilir; adim
+        # komisyon esiginin altinda kalirsa islem acilmaz (bkz.
+        # GridEngine.is_step_profitable).
+        level_count = max(3, Config.GRID_LEVELS)
         step = (upper - lower) / (level_count - 1)
 
-        log.info(f"📐 Dinamik Grid: [{lower:.0f} - {upper:.0f}] | Trend: {trend} | Vol: {volatility:.2f}%")
+        log.info(f"📐 Dinamik Grid: [{lower:.0f} - {upper:.0f}] | Adim: {step:.0f} "
+                 f"({(step / current_price * 100):.3f}%) | {level_count} seviye | "
+                 f"Trend: {trend} | Vol: {volatility:.2f}%")
 
         return {
             'lower': round(lower, 2),
@@ -131,7 +138,9 @@ class MarketAnalyzer:
             'step': round(step, 2),
             'trend': trend,
             'volatility': round(volatility, 2),
-            'rsi': round(self.calculate_rsi(), 1)
+            'rsi': round(self.calculate_rsi(), 1),
+            'level_count': level_count,
+            'step_pct': round(step / current_price * 100, 4) if current_price else 0
         }
 
     def get_signal(self, current_price, grid_lower=None, grid_upper=None, grid_levels=None):

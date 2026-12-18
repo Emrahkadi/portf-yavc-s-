@@ -64,6 +64,8 @@ class GridEngine:
         self.order_amount = Config.ORDER_AMOUNT
         # Komisyon payi (2 emir x %0.1). Kâr bunu asmali.
         self.min_profit_pct = float(getattr(Config, 'GRID_MIN_PROFIT_PCT', 0.08))
+        # Borsa taker komisyonu (Binance spot %0.10)
+        self.fee_rate = float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.001))
 
     def setup(self, lower, upper, level_count):
         """
@@ -191,6 +193,42 @@ class GridEngine:
             'trail_activated': False
         }
         level.trades += 1
+
+    def step_pct(self):
+        """Bir grid adiminin yuzde degeri (fiyattan bagimsiz)"""
+        if not self.levels or self.lower <= 0:
+            return 0.0
+        return (self.step / self.lower) * 100
+
+    def is_step_profitable(self):
+        """
+        Grid adimi komisyon + minimum kar payini karsi mi?
+        Binance spot komisyonu 2 emir icin %0.20 (al + sat).
+        Adim bu esigin altindaysa islem ZARAR eder -> acilma.
+        """
+        step_pct = self.step_pct()
+        if step_pct <= 0:
+            return True, step_pct, 0.0
+        # 2 x borsa komisyonu (varsayilan %0.10 taker)
+        fee_pct = self.fee_rate * 2 * 100
+        required = fee_pct + self.min_profit_pct
+        if step_pct < required:
+            return False, step_pct, required
+        return True, step_pct, required
+
+    def nearest_level_distance_pct(self, current_price):
+        """
+        Fiyatin en yakin grid seviyesine olan mesafesi (yuzde).
+        Kacik dokunus icin bu degerin kucuk olmasi gerekir.
+        """
+        if not self.levels or current_price <= 0:
+            return 0.0
+        best = None
+        for level in self.levels:
+            dist = abs(level.price - current_price) / current_price * 100
+            if best is None or dist < best:
+                best = dist
+        return best if best is not None else 0.0
 
     def close_position(self, level, price):
         """Seviyede pozisyon kapat, kar hesapla"""

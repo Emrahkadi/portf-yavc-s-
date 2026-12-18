@@ -32,10 +32,13 @@ class Config:
     MAX_GRID_POSITIONS = int(os.getenv("MAX_GRID_POSITIONS", "5"))
     GRID_MIN_PROFIT_PCT = float(os.getenv("GRID_MIN_PROFIT_PCT", "0.08"))
     GRID_STOP_LOSS_PCT = float(os.getenv("GRID_STOP_LOSS_PCT", "4.0"))
+    # Borsa komisyonu (Binance spot taker %0.10). 2 emir = %0.20.
+    # Grid adimi bu esigin + MIN_PROFIT altinda kalirsa islem zarar eder.
+    EXCHANGE_FEE_RATE = float(os.getenv("EXCHANGE_FEE_RATE", "0.001"))
 
     # Dinamik grid
     DYNAMIC_GRID = os.getenv("DYNAMIC_GRID", "true").lower() == "true"
-    GRID_PERCENT_RANGE = float(os.getenv("GRID_PERCENT_RANGE", "6.0"))
+    GRID_PERCENT_RANGE = float(os.getenv("GRID_PERCENT_RANGE", "1.2"))
     VOLATILITY_LOOKBACK = int(os.getenv("VOLATILITY_LOOKBACK", "24"))
 
     # Risk yönetimi

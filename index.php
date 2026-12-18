@@ -429,6 +429,8 @@ if ($path === '/api/status') {
             'MAX_GRID_POSITIONS', 'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
             'MAX_DRAWDOWN_PERCENT', 'TRAILING_ENABLED', 'KELLY_ENABLED',
             'FUTURES_ENABLED', 'LEVERAGE', 'MARGIN_MODE', 'MIN_CONFIDENCE',
+            'GRID_LEVELS', 'GRID_PERCENT_RANGE', 'GRID_MIN_PROFIT_PCT',
+            'EXCHANGE_FEE_RATE',
         ] as $k) {
             if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $env_raw, $mch)) {
                 $v = trim($mch[1]);
@@ -627,6 +629,10 @@ if ($path === '/api/risk/config') {
         'LEVERAGE'                    => 'int',
         'MARGIN_MODE'                 => 'enum:cros,isolated',
         'MIN_CONFIDENCE'              => 'float',
+        'GRID_LEVELS'                 => 'int',
+        'GRID_PERCENT_RANGE'          => 'float',
+        'GRID_MIN_PROFIT_PCT'         => 'float',
+        'EXCHANGE_FEE_RATE'           => 'float',
     ];
 
     $env_file = __DIR__ . '/.env';
@@ -683,6 +689,18 @@ if ($path === '/api/risk/config') {
         }
         if ($key === 'MAX_CONSECUTIVE_LOSSES' && ($new_val < 1 || $new_val > 20)) {
             json_out(['error' => 'MAX_CONSECUTIVE_LOSSES 1-20 araliginda olmali'], 400);
+        }
+        if ($key === 'GRID_LEVELS' && ($new_val < 3 || $new_val > 20)) {
+            json_out(['error' => 'GRID_LEVELS 3-20 araliginda olmali'], 400);
+        }
+        if ($key === 'GRID_PERCENT_RANGE' && ($new_val < 0.3 || $new_val > 20)) {
+            json_out(['error' => 'GRID_PERCENT_RANGE 0.3-20 araliginda olmali'], 400);
+        }
+        if ($key === 'GRID_MIN_PROFIT_PCT' && ($new_val < 0 || $new_val > 5)) {
+            json_out(['error' => 'GRID_MIN_PROFIT_PCT 0-5 araliginda olmali'], 400);
+        }
+        if ($key === 'EXCHANGE_FEE_RATE' && ($new_val < 0 || $new_val > 0.01)) {
+            json_out(['error' => 'EXCHANGE_FEE_RATE 0-0.01 araliginda olmali'], 400);
         }
 
         // Degeri .env icinde guncelle (yoksa ekle)

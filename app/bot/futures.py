@@ -337,18 +337,39 @@ class FuturesExchange:
             return 0.0, "Gecersiz miktar"
 
         # 4) Son guvenlik: ccxt'in kendi hassasiyet kontrolunden gecir.
-        # amount_to_precision sifira yuvarlarsa Binance emir'i reddeder
-        # ("must be greater than minimum amount precision").
-        # NOT: mock/soyut exchange'lerde bu metod string dondurmez,
-        # bu yuzden try/except ile korunur ve sadece GECERLI sayi
-        # sonucu kullanilir.
+        #
+        # KRITIK: ccxt surumleri arasinda davranis farki var.
+        #   ccxt 4.5.x : amount_to_precision(0.002) -> '0.002' (tick'e uygun)
+        #   ccxt 4.2.20: amount_to_precision(0.002) -> '0.001' (ASAGI yuvarlar!)
+        # Sunucudaki ccxt 4.2.20 asagi yuvarladigi icin 0.002 BTC ->
+        # 0.001 BTC (45.8 USDT) -> Binance "-4164 notional must be no
+        # smaller than 50" ile REDDEDER.
+        #
+        # Bu yuzden ccxt'in yuvarlama sonucu sadece TICK'e uygunsa ve
+        # notional'i koruyorsa kullanilir. Aksi halde KENDI tick
+        # hesabimiz (yukarida yapilan) gecerlidir.
         try:
             rounded = self.exchange.amount_to_precision(self.symbol, new_amount)
             r_val = float(rounded)
-            # Yuvarlama sonucu sifira dustuysa (veya absurd buyukse)
-            # kendi hesaplamamizi koruruz.
-            if 0 < r_val <= new_amount * 1.5:
+            step_f = 0.0
+            precision = req.get('amount_precision')
+            if precision is not None and not is_decimal_places:
+                try:
+                    step_f = float(precision)
+                except (TypeError, ValueError):
+                    step_f = 0.0
+            # ccxt sonucu yalnizca TICK'e uygunsa ve notional'i
+            # koruyorsa kabul edilir.
+            tick_ok = (step_f <= 0 or
+                       abs((r_val / step_f) - round(r_val / step_f)) < 1e-6)
+            notional_ok = (min_notional <= 0 or r_val * price >= min_notional)
+            if 0 < r_val and tick_ok and notional_ok:
                 new_amount = r_val
+            elif r_val < new_amount:
+                # ccxt asagi yuvarladi -> kendi hesabimizi koruyoruz
+                log.warning("[FUTURES] ccxt miktari asagi yuvarladi "
+                            "({0} < {1}) - tick hesabi korunuyor".format(
+                                r_val, new_amount))
         except Exception:
             pass
 

@@ -1,4 +1,7 @@
-ccxt==4.2.20
+# ccxt surum sabitlendi: 4.2.20 -> 4.5.97
+# (amount_to_precision davranisi surume gore degisiyor:
+#  4.2.20 tick'i ASAGI yuvarlar, 4.5.97 yukari yuvarlar)
+ccxt==4.5.97
 python-dotenv==1.0.1
 colorama==0.4.6
 flask==3.1.3

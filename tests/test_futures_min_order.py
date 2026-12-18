@@ -34,6 +34,17 @@ class TestFuturesMinOrder(unittest.TestCase):
             },
             'precision': {'amount': 0.001, 'price': 0.1},
         }
+        # ccxt precisionMode sayisal: TICK_SIZE=4
+        ex.exchange.precisionMode = 4
+        # amount_to_precision gercek davranisi taklit etsin:
+        # tick 0.001 -> asagi yuvarlama (ccxt 4.2.20 davranisi)
+        def _amount_to_precision(symbol, amount):
+            try:
+                step = 0.001
+                return str(round(float(amount) / step) * step)
+            except (TypeError, ValueError):
+                return str(amount)
+        ex.exchange.amount_to_precision = MagicMock(side_effect=_amount_to_precision)
         return ex
 
     def test_get_min_order_requirements(self):
@@ -112,18 +123,27 @@ class TestFuturesMinOrder(unittest.TestCase):
 
     def test_amount_to_precision_round_down_is_corrected(self):
         """
-        KRITIK: ccxt TICK_SIZE modunda AAsagi yuvarlar.
-        0.001093 -> 0.001 (= 45.76 USDT) -> Binance "-4164 notional
-        must be no smaller than 50" ile REDDEDER.
-        Duzeltme: yuvarlama sonrasi notional tekrar kontrol edilir
-        ve gerekiyorsa bir tick daha eklenir.
+        KRITIK: ccxt 4.2.20 (sunucudaki surum) TICK_SIZE modunda
+        AAsagi yuvarlar: 0.002 -> 0.001 (= 45.76 USDT)
+        -> Binance "-4164 notional must be no smaller than 50" ile REDDEDER.
+        Duzeltme: ccxt sonucu notional'i korumuyorsa reddedilir,
+        kendi tick hesabimiz (0.002) korunur.
         """
         ex = self._make_exchange()
-        # amount_to_precision asagi yuvarlayan mock
+        # ccxt 4.2.20 davranisi: asagi yuvarlar
         ex.exchange.amount_to_precision = MagicMock(return_value='0.001')
         new_amount, _ = ex.adjust_amount_to_minimum(0.001093, 45782.9)
         self.assertGreaterEqual(new_amount * 45782.9, 50.0,
                                 "Notional 50 USDT'nin altinda kalmamali")
+        self.assertGreaterEqual(new_amount, 0.002,
+                                "Tick yukari yuvarlanmali (0.002)")
+
+    def test_amount_to_precision_up_is_accepted(self):
+        """ccxt dogru yuvarlarsa (4.5.x) sonucu kabul edilir"""
+        ex = self._make_exchange()
+        ex.exchange.amount_to_precision = MagicMock(return_value='0.002')
+        new_amount, _ = ex.adjust_amount_to_minimum(0.001093, 45782.9)
+        self.assertAlmostEqual(new_amount, 0.002, places=6)
 
     def test_min_notional_is_respected_after_rounding(self):
         """Yuvarlama sonrasi notional >= min_notional"""
@@ -132,6 +152,18 @@ class TestFuturesMinOrder(unittest.TestCase):
             new_amount, _ = ex.adjust_amount_to_minimum(0.000328, price)
             self.assertGreaterEqual(new_amount * price, 50.0,
                                     "Notional {0} USDT'de eksik".format(price))
+
+    def test_ccxt_4_2_20_round_down_scenario(self):
+        """
+        TAM CANLI SENARYO: ccxt 4.2.20 sunucusunda asagi yuvarlar.
+        Bot 0.000328 BTC gonderiyor -> 0.002 olmali (91.5 USDT).
+        """
+        ex = self._make_exchange()
+        ex.exchange.amount_to_precision = MagicMock(return_value='0.001')
+        new_amount, note = ex.adjust_amount_to_minimum(0.000328, 45895.0)
+        self.assertAlmostEqual(new_amount, 0.002, places=6,
+                               msg="Canli senaryoda 0.002 BTC olmali")
+        self.assertGreaterEqual(new_amount * 45895.0, 50.0)
 
     def test_market_lookup_failure_is_safe(self):
         """Market bilgisi alinamazsa hata firlatmamali"""

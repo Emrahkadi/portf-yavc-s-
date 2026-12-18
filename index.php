@@ -295,6 +295,34 @@ if ($path === '/api/diagnostics') {
         $out['start_log_tail'] = array_slice($lines, -40);
     }
 
+    // Bot PID canli mi? (/proc kontrolu)
+    if (is_file($pid_file)) {
+        $pid = (int)trim((string)@file_get_contents($pid_file));
+        $out['pid_alive'] = $pid > 0 && is_dir('/proc/' . $pid);
+        $out['pid_start_time'] = @filemtime($pid_file);
+    }
+
+    // Heartbeat dosyasi (bot ayakta mi?)
+    $hb_file = dirname(CMD_FILE) . '/.heartbeat';
+    $out['heartbeat_exists'] = is_file($hb_file);
+    if (is_file($hb_file)) {
+        $out['heartbeat_age'] = time() - (int)@filemtime($hb_file);
+        $out['heartbeat_content'] = trim((string)@file_get_contents($hb_file));
+    }
+
+    // start.sh kontrolu (LF satir sonu + icerik)
+    $sh_file = __DIR__ . '/deploy/start.sh';
+    $out['start_sh_exists'] = is_file($sh_file);
+    if (is_file($sh_file)) {
+        $sh_raw = @file_get_contents($sh_file);
+        $out['start_sh_crlf'] = substr_count($sh_raw, "\r\n");
+        $out['start_sh_has_heartbeat'] = (strpos($sh_raw, 'HEARTBEAT_FILE') !== false);
+        $out['start_sh_mtime'] = @filemtime($sh_file);
+        $out['start_sh_size'] = strlen($sh_raw);
+        // Bash terafinda hata olur mu? (ilk 3 satir)
+        $out['start_sh_head'] = array_slice(@file($sh_file), 0, 3);
+    }
+
     // Bot death log (SIGTERM/SIGKILL kaydi)
     $death_log = __DIR__ . '/logs/bot_death.log';
     $out['death_log_exists'] = is_file($death_log);

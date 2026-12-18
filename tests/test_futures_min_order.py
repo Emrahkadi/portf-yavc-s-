@@ -1,0 +1,142 @@
+"""
+REGRESSION: Binance Futures minimum emir gereksinimleri.
+
+BUG (2026-12-18 22:25): Bot 5 USDT margin x 3x kaldirac = 15 USDT
+notional (0.000326 BTC) emri gonderiyordu. Binance BTCUSDT Futures
+minimum gereksinimleri:
+    - min amount  : 0.001 BTC
+    - min notional: 50 USDT
+Emir "Quantity 0.000326 less than minimum 0.001" ile REDDEDILIYORDU.
+
+Bu test, miktarin Binance minimumuna yukleltilmesini dogrular.
+"""
+import unittest
+from unittest.mock import MagicMock, patch
+
+from bot.futures import FuturesExchange
+
+
+class TestFuturesMinOrder(unittest.TestCase):
+    """Futures emri Binance minimum gereksinimlerine uymali"""
+
+    def _make_exchange(self, min_amount=0.001, min_notional=50.0):
+        ex = FuturesExchange.__new__(FuturesExchange)
+        ex.symbol = 'BTC/USDT:USDT'
+        ex.exchange = MagicMock()
+        ex.leverage = 3
+        ex.margin_mode = 'isolated'
+        ex.watch_mode = False
+        ex.exchange.market.return_value = {
+            'symbol': 'BTC/USDT:USDT',
+            'limits': {
+                'amount': {'min': min_amount, 'max': 1000.0},
+                'cost': {'min': min_notional, 'max': None},
+            },
+            'precision': {'amount': 0.001, 'price': 0.1},
+        }
+        return ex
+
+    def test_get_min_order_requirements(self):
+        ex = self._make_exchange()
+        req = ex.get_min_order_requirements()
+        self.assertAlmostEqual(req['min_amount'], 0.001, places=6)
+        self.assertAlmostEqual(req['min_notional'], 50.0, places=2)
+
+    def test_amount_below_min_is_raised(self):
+        """0.000326 BTC -> en az 0.001 BTC olmali"""
+        ex = self._make_exchange()
+        new_amount, note = ex.adjust_amount_to_minimum(0.000326, 45782.9)
+        self.assertGreaterEqual(new_amount, 0.001,
+                                "Miktar Binance minimumunun altinda kalmamali")
+        self.assertIn('Miktar Binance minimumuna yuklendi', note)
+
+    def test_min_notional_is_respected(self):
+        """0.002 BTC @ 10000 = 20 USDT -> 0.005 BTC olmali"""
+        ex = self._make_exchange()
+        new_amount, note = ex.adjust_amount_to_minimum(0.002, 10000.0)
+        self.assertGreaterEqual(new_amount * 10000.0, 50.0,
+                                "Notional en az 50 USDT olmali")
+
+    def test_tick_size_rounding(self):
+        """Miktar adim (0.001) kati olmali"""
+        ex = self._make_exchange()
+        new_amount, _ = ex.adjust_amount_to_minimum(0.0035, 50000.0)
+        # 0.0035 -> adim 0.001 -> yukari yuvarla
+        self.assertAlmostEqual(new_amount, 0.004, places=6)
+
+    def test_amount_above_min_unchanged(self):
+        """Yeterli miktar degistirilmemeli"""
+        ex = self._make_exchange()
+        new_amount, note = ex.adjust_amount_to_minimum(0.005, 50000.0)
+        self.assertAlmostEqual(new_amount, 0.005, places=6)
+        self.assertEqual(note, "")
+
+    def test_market_lookup_failure_is_safe(self):
+        """Market bilgisi alinamazsa hata firlatmamali"""
+        ex = self._make_exchange()
+        ex.exchange.market.side_effect = Exception('network')
+        req = ex.get_min_order_requirements()
+        self.assertEqual(req['min_amount'], 0.0)
+        new_amount, _ = ex.adjust_amount_to_minimum(0.0003, 45000.0)
+        self.assertGreater(new_amount, 0)
+
+    def test_grid_open_uses_adjusted_amount(self):
+        """_execute_grid_open minimuma yukleltilmis miktari kullanmali"""
+        import sys
+        sys.path.insert(0, 'app')
+        from run_bot import TradingBot
+
+        bot = TradingBot.__new__(TradingBot)
+        bot.mode = 'live'
+        bot.watch_mode = False
+        bot.cycle_count = 0
+        bot._level_cooldown = {}
+        bot.futures = self._make_exchange()
+        bot.trading_symbol = 'BTC/USDT:USDT'
+        bot.exchange = MagicMock()
+        bot.exchange.get_btc_balance.return_value = 0.0
+        bot.exchange.get_balance.return_value = {'free': 100, 'used': 0,
+                                                 'total': 100}
+        bot.exchange.create_order.return_value = {
+            'status': 'filled', 'price': 45782.9, 'amount': 0.001,
+            'filled': 0.001
+        }
+        bot.grid_engine = MagicMock()
+        bot.grid_engine.order_amount = 5.0
+        bot.grid_engine.base_order_amount = 5.0
+        bot.risk = MagicMock()
+        bot._log_event = MagicMock()
+        bot.prom = MagicMock()
+        bot.slippage = MagicMock()
+        bot.position_mgr = MagicMock()
+        bot.audit = MagicMock()
+        bot.db = None
+        bot.fifo = MagicMock()
+        bot._funding_bias = 0.0
+        bot.last_equity = 0
+        bot._grid_slots = 2
+
+        level = MagicMock()
+        level.index = 2
+        level.price = 45782.9
+        level.side = 'sell'
+        level.trades = 0
+        level.position = None
+
+        def real_open(lvl, price):
+            lvl.position = {'price': price, 'amount': 0.001, 'time': None,
+                            'pnl_pct': 0.0}
+        bot.grid_engine.open_position.side_effect = real_open
+
+        with patch('run_bot.state'), patch('run_bot.log'):
+            bot._execute_grid_open(level, 45782.9)
+
+        bot.exchange.create_order.assert_called_once()
+        args, _ = bot.exchange.create_order.call_args
+        sent_amount = args[2]
+        self.assertGreaterEqual(sent_amount, 0.001,
+                                "Gonderilen miktar Binance minimumunun altinda")
+
+
+if __name__ == '__main__':
+    unittest.main()

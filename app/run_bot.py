@@ -1569,6 +1569,21 @@ class TradingBot:
                 # yoksa limit 3 kat underestimate edilir.
                 real_amount = (order_amount * leverage) / price
                 notional = real_amount * price
+
+                # KRITIK: Binance minimum gereksinimleri (min notional 50
+                # USDT / min amount 0.001 BTC) limit kontrolunden SONRA
+                # uygulanir. Limit hesabinda da gercek emir notional'i
+                # kullanilmali, aksi halde limit yanlis hesaplanir.
+                adj = getattr(self.futures, 'adjust_amount_to_minimum', None)
+                if callable(adj):
+                    try:
+                        min_amount, _note = adj(real_amount, price)
+                        if min_amount > 0:
+                            real_amount = min_amount
+                            notional = real_amount * price
+                    except Exception:
+                        pass
+
                 try:
                     open_notional = sum(
                         float(p.get('contracts') or 0) * price
@@ -1669,6 +1684,20 @@ class TradingBot:
                     level.index,
                     'ALIS' if level.side == 'buy' else 'SATIS',
                     price, self.grid_engine.order_amount, leverage, round(notional, 2)))
+
+                # KRITIK: Binance BTCUSDT Futures minimum gereksinimleri:
+                #   min amount 0.001 BTC, min notional 50 USDT
+                # 5 USDT margin x 3x = 15 USDT (0.000326 BTC) emir
+                # Binance tarafindan REDDEDILIRDI. Miktar burada
+                # gereksinimlere gore yukleltilir.
+                adj = getattr(self.futures, 'adjust_amount_to_minimum', None)
+                if callable(adj):
+                    new_amount, note = adj(amount, price)
+                    if note:
+                        log.warning("[FUTURES] Seviye {0} - {1}".format(
+                            level.index, note))
+                    if new_amount > 0:
+                        amount = new_amount
             else:
                 amount = self.grid_engine.order_amount / price
 

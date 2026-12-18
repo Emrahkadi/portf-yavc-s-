@@ -176,6 +176,94 @@ class FuturesExchange:
             log.error("[FUTURES] BTC bakiyesi hatasi: {0}".format(e))
             return 0.0
 
+    def get_min_order_requirements(self, price=None):
+        """
+        Binance Futures minimum emir gereksinimleri.
+
+        KRITIK (2026-12-18): BTCUSDT Futures'ta Binance minimum
+        gereksinimleri uygular:
+            - min amount  : 0.001 BTC  (tick/adim 0.001)
+            - min notional: 50 USDT
+        Grid botu 5 USDT margin x 3x = 15 USDT notional (0.000326 BTC)
+        gonderiyordu -> emir Binance tarafindan REDDEDILIYORDU
+        ("Quantity 0.000326 less than minimum 0.001").
+
+        Bu metot gereksinimleri dondurur; run_bot emri gondermeden
+        once kontrol edip gerekirse miktari yukseltir.
+        """
+        out = {'min_amount': 0.0, 'min_notional': 0.0,
+               'amount_precision': None, 'price_precision': None}
+        try:
+            market = self.exchange.market(self.symbol)
+        except Exception:
+            return out
+        try:
+            limits = market.get('limits') or {}
+            amount_lim = (limits.get('amount') or {}).get('min')
+            cost_lim = (limits.get('cost') or {}).get('min')
+            if amount_lim is not None:
+                out['min_amount'] = float(amount_lim)
+            if cost_lim is not None:
+                out['min_notional'] = float(cost_lim)
+            precision = market.get('precision') or {}
+            out['amount_precision'] = precision.get('amount')
+            out['price_precision'] = precision.get('price')
+        except Exception as e:
+            log.warning("[FUTURES] Minimum emir gereksinimleri alinamadi: {0}".format(e))
+        return out
+
+    def adjust_amount_to_minimum(self, amount, price=None):
+        """
+        Miktari Binance minimum gereksinimlerine gore yukseltir.
+
+        returns: (yeni_miktar, uygulama_mesaji)
+        Yeni miktar 0 ise emir gonderilmemelidir.
+        """
+        req = self.get_min_order_requirements(price)
+        min_amount = req.get('min_amount') or 0.0
+        min_notional = req.get('min_notional') or 0.0
+
+        try:
+            amount = float(amount or 0)
+        except (TypeError, ValueError):
+            return 0.0, "Gecersiz miktar"
+        if price is None or price <= 0:
+            return amount, ""
+        price = float(price)
+
+        new_amount = amount
+        notes = []
+
+        # 1) Minimum miktar
+        if min_amount > 0 and new_amount < min_amount:
+            notes.append("min amount {0} -> {1}".format(
+                round(new_amount, 6), min_amount))
+            new_amount = min_amount
+
+        # 2) Minimum notional
+        if min_notional > 0:
+            needed = min_notional / price
+            if new_amount < needed:
+                notes.append("min notional {0} USDT -> {1} BTC".format(
+                    min_notional, round(needed, 6)))
+                new_amount = needed
+
+        # 3) Adim (tick) duzeltmesi
+        step = req.get('amount_precision')
+        if step is not None and isinstance(step, (int, float)) and step > 0:
+            import math
+            new_amount = math.ceil(new_amount / step) * step
+            new_amount = round(new_amount, 8)
+
+        if new_amount <= 0:
+            return 0.0, "Gecersiz miktar"
+
+        msg = ""
+        if notes:
+            msg = "Miktar Binance minimumuna yuklendi ({0})".format('; '.join(notes))
+            log.warning("[FUTURES] {0}".format(msg))
+        return new_amount, msg
+
     def close_short(self, amount, price=None):
         """
         Short pozisyonu kapat (BUY emir).

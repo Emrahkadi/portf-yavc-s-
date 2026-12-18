@@ -1673,8 +1673,7 @@ class TradingBot:
                     level.index, side_text, price))
                 # Pozisyonu sanal olarak ac (state guncelleme)
                 self.grid_engine.open_position(level, price)
-                self.grid_engine.levels[level.index].position['time'] = (
-                    datetime.now().strftime('%H:%M:%S'))
+                level.position['time'] = datetime.now().strftime('%H:%M:%S')
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
@@ -1696,16 +1695,13 @@ class TradingBot:
             # Limit emir gonderilmiyor - fiyat seviyeye dokundugu an piyasa emri
             # (gercek borsada limit emir de fiyat seviyeye gelince dolar,
             #  ama market emir slippage olmadan aninda gerceklesir)
-            # SON KONTROL: toplam BTC limiti ve bakiye (emir gonderilmeden once)
-            try:
-                total_btc = float(self.exchange.get_btc_balance() or 0)
-            except Exception:
-                total_btc = 0.0
-            if total_btc + amount > Config.MAX_POSITION:
-                log.warning("[GRID] Toplam BTC limiti asildi ({0:.6f} + {1:.6f} > {2:.6f}) "
-                            "- Seviye {3} atlandi".format(
-                                total_btc, amount, Config.MAX_POSITION, level.index))
-                return
+            # SON KONTROL: bakiye (emir gonderilmeden once)
+            # ONEMLI: Toplam BTC limiti kontrolu BIR USTTE (asil karar noktasinda)
+            # yapiliyor. Burada TEKRAR yapilmamaliydi:
+            #  - Futures'ta BTC limiti anlamsiz (notional kullanilir)
+            #  - Buradaki kopya, limit asildiginda return ediyordu ama
+            #    _cooldown_level CAGRILMIYORDU -> ayni seviye her dongude
+            #    tekrar denenir -> MUKERRER EMIR gonderilirdi.
             bal_now = self.exchange.get_balance()
             # order_amount bu fonksiyonda tanimli degil (disaridan geliyor) -
             # grid engine'in gecerli tutarini kullan.
@@ -1714,7 +1710,25 @@ class TradingBot:
                 log.warning("[GRID] Alim icin USDT yetersiz (rezervli): {0:.2f} < {1:.2f} - "
                             "Seviye {2} atlandi".format(
                                 bal_now['free'], eff_order_amount * 1.05, level.index))
-                return
+                self._cooldown_level(level.index)
+                return False
+
+            # MUKERRER EMIR KORUMASI
+            # ONEMLI: Emir gonderilmeden ONCE seviye kilitlenir.
+            # Onceki kodda emir gonderiliyor, sonra pozisyon ataniyordu.
+            # Arada bir istisna olursa (veya emir gonderilirken seviye
+            # guncellenirse) ayni seviye icin IKINCI emir gonderilebiliyordu
+            # (2026-12-18 22:11'de "Seviye 2 SATIS" iki kez loglandi).
+            # Kilit, emir sonucu ne olursa olsun 60 sn boyunca seviyeyi
+            # tekrar denemeyi engeller.
+            #
+            # AYRICA: Ayni seviye icin zaten bekleyen bir emir varsa
+            # (cooldown aktif) YENI EMIR GONDERILMEZ.
+            if self._level_in_cooldown(level.index):
+                log.info("[GRID] Seviye {0} cooldown'da - tekrar emir gonderilmiyor".format(
+                    level.index))
+                return False
+            self._cooldown_level(level.index)
 
             order = self.exchange.create_order(
                 self.trading_symbol, level.side, amount, price, 'market')
@@ -1765,13 +1779,16 @@ class TradingBot:
 
             self.grid_engine.open_position(level, fill_price)
             # Emirde kullanilan GERCEK (yuvarlatilmis) miktar saklanir,
-            # aksi halde kapatma emri farkli miktar yuzünden basarisiz olur
+            # aksi halde kapatma emri farkli miktar yuzunden basarisiz olur
             filled_amount = float(order.get('amount') or 0) or amount
-            self.grid_engine.levels[level.index].position['amount'] = filled_amount
+            # ONEMLI: level nesnesi UZERINDE yaz, index ile degil.
+            # Grid rebuild sonrasi levels[index] farkli bir nesne olabilir ->
+            # pozisyon yanlis seviyeye yazilir, level.position None kalir ve
+            # ayni seviye her dongude TEKRAR emir gonderir (mukerrer emir).
+            level.position['amount'] = filled_amount
             # Pozisyon slotu tuketildi - ayni dongude baska seviye acilmasin
             self._grid_slots = max(0, getattr(self, '_grid_slots', 1) - 1)
-            self.grid_engine.levels[level.index].position['time'] = (
-                datetime.now().strftime('%H:%M:%S'))
+            level.position['time'] = datetime.now().strftime('%H:%M:%S')
 
             # FIFO - gercek borsa muhacebesi
             try:
@@ -1873,6 +1890,12 @@ class TradingBot:
             return True
         cd.pop(level_index, None)
         return False
+
+    def _clear_level_cooldown(self, level_index):
+        """Seviye cooldown kaydini sil (pozisyon kapaninca)."""
+        cd = getattr(self, '_level_cooldown', None)
+        if cd:
+            cd.pop(level_index, None)
 
     def _execute_grid_close(self, level, price, profit=None, force=False, reason=None):
         """
@@ -1983,6 +2006,9 @@ class TradingBot:
 
             # --- 3) BASARILI: state'i guncelle ---
             self.grid_engine.commit_close(level, preview)
+            # Cooldown'u temizle: kapanan seviye yeniden acilabilsin.
+            # (Aksi halde acilis -> kapanis sonrasi seviye 90 sn bekler.)
+            self._clear_level_cooldown(level.index)
             self.risk.record_trade(net_profit)
             self._learn(net_profit, entry_price)
             self._record_metrics(net_profit)

@@ -14,6 +14,9 @@ let refreshTimer = null;
 let visibilityPaused = false;
 let futuresDirty = false;   // futures formunda kullanici degisikligi var mi
 let riskDirty = false;      // risk formunda kullanici degisikligi var mi
+let futListLev = null;      // coin listesi hangi kaldirac ile yuklendi? (null = hic yuklenmedi)
+let futListSeq = 0;         // istek sira numarasi (yaris durumu korumasi)
+let futRealLev = 0;         // sunucudaki gercek kaldirac (0 = henuz bilinmiyor)
 
 // --- CSRF token'ini sayfa acilisinda al ---
 async function initCsrf() {
@@ -1070,15 +1073,21 @@ function syncFuturesControls(fu) {
     if (!chk) return;
 
     chk.checked = !!fu.enabled;
+    // Sunucudaki gercek kaldiraci sakla (.env LEVERAGE degeri)
+    const realLev = parseInt(fu.leverage, 10) || 0;
+    if (realLev > 0) futRealLev = realLev;
     if (lev) {
         const newLev = String(fu.leverage || 1);
         // ONEMLI: Kaldirac degistiyse coin listesi yeniden hesaplanmali
         // (min margin = notional / kaldirac). Liste ilk yuklemede
         // state sync ONCESI cagrildigi icin yanlis kaldiracla
-        // hesaplaniyordu (1x gorunumu).
-        const changed = lev.value !== newLev;
+        // (varsayilan 1x) hesaplaniyordu.
+        // futListLev: listenin SU AN hangi kaldirac ile yuklendigini
+        // tutar. Gercek kaldirac ile listenin kaldiraci farkliysa
+        // liste yeniden yuklenir. (onceki "changed" kontrolu ise
+        // DOM degeri zaten esit oldugu icin tetiklenmiyordu.)
         lev.value = newLev;
-        if (changed && sym && sym.options.length > 1) {
+        if (futListLev === null || String(futListLev) !== newLev) {
             loadFuturesSymbols();
         }
     }
@@ -1102,17 +1111,34 @@ async function loadFuturesSymbols() {
     // istege gecirilir - .env yazilmaz (POST yaris kosulu olusturuyordu).
     let url = '/api/futures/symbols';
     const levEl = document.getElementById('futLeverage');
-    if (levEl) {
+    let reqLev = 0;
+    // Kaldirac kaynagi:
+    //  - kullanici formu degistirdiyse -> DOM secimi (yeni tercih)
+    //  - degistirmediyse -> sunucudaki gercek kaldirac
+    //  - henuz bilinmiyorsa -> DOM secimi
+    if (!futuresDirty && futRealLev > 0) {
+        reqLev = futRealLev;
+    } else if (levEl) {
         const v = parseInt(levEl.value, 10);
-        if (v > 0) url += '?leverage=' + v;
+        if (v > 0) reqLev = v;
     }
+    if (reqLev > 0) url += '?leverage=' + reqLev;
+
+    // Yaris durumu korumasi: eski istek yeni istekten sonra
+    // donerse yanlis kaldiracla hesaplanmis liste DOM'a yazilir.
+    const seq = ++futListSeq;
 
     try {
         const res = await fetch(url, { credentials: 'same-origin' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        if (seq !== futListSeq) return;   // daha yeni istek var, bu sonucu at
         let list = data.symbols || [];
         if (!list.length) return;
+
+        // Listenin hangi kaldirac ile yuklendigini kaydet.
+        // Sunucu query ile override ediyor -> data.leverage guvenilir.
+        futListLev = parseInt(data.leverage, 10) || reqLev || 1;
 
         const bal = parseFloat(data.balance) || 0;
         // Kaldirac: sunucudan gelen deger (query ile override edildi)
@@ -1231,7 +1257,10 @@ async function applyFuturesConfig(btn) {
         showToast('Futures ayarlari guncellendi - bot yeniden baslatilacak', 'success');
         setTimeout(function () {
             update();
-            // Kaldirac degisince min margin degisir -> listeyi tazele
+            // Kaldirac degisince min margin degisir -> listeyi tazele.
+            // NOT: update() state'i cektiginde yeni kaldirac gorunur ve
+            // syncFuturesControls listeyi otomatik yeniler (futListLev
+            // eski degerle eslesmezse). Yine de dogrula.
             loadFuturesSymbols();
         }, 500);
     } catch (e) {

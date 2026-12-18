@@ -259,14 +259,19 @@ class FuturesExchange:
         precision = req.get('amount_precision')
         mode = req.get('precision_mode')
         # ccxt precisionMode sayisal: TICK_SIZE=4, DECIMAL_PLACES=2
-        is_decimal_places = (mode == 2 or mode == 'DECIMAL_PLACES')
-        if precision is not None and not is_decimal_places:
+        # Guvenilir olmadigi icin DEGERDEN tespit:
+        #   precision < 1  -> adim degeri (0.001)
+        #   precision >= 1 -> basamak sayisi (3)
+        try:
+            p_val = float(precision) if precision is not None else None
+        except (TypeError, ValueError):
+            p_val = None
+        is_decimal_places = (p_val is not None and p_val >= 1)
+        if p_val is not None and not is_decimal_places and p_val > 0:
             try:
-                step = float(precision)
-                if step > 0:
-                    import math
-                    amount = math.ceil(amount / step) * step
-                    amount = round(amount, 8)
+                import math
+                amount = math.ceil(amount / p_val) * p_val
+                amount = round(amount, 8)
             except (TypeError, ValueError):
                 pass
 
@@ -312,26 +317,39 @@ class FuturesExchange:
         # KRITIK: ccxt precisionMode'a gore yorumlanir:
         #   TICK_SIZE     -> precision = adim degeri (0.001) -> yukarı yuvarla
         #   DECIMAL_PLACES-> precision = ondalik basamak sayisi (3) -> 3 basamaga yuvarla
-        #   (TICK_SIZE varsayilan moddur.)
+        #
+        # AMA precisionMode her iki ccxt surumunde de guvenilir degil
+        # (4.2.20 farkli davranabiliyor). Bu yuzden DEGERDEN tespit
+        # ediyoruz: precision < 1 ise ADIM degeri, >= 1 ise BASAMAK
+        # sayisidir. BTCUSDT icin 0.001 -> adim.
         precision = req.get('amount_precision')
         mode = req.get('precision_mode')
-        is_decimal_places = (mode == 2 or mode == 'DECIMAL_PLACES')
-        if precision is not None:
-            if is_decimal_places:
+        is_decimal_places = False
+        try:
+            p_val = float(precision) if precision is not None else None
+        except (TypeError, ValueError):
+            p_val = None
+
+        if p_val is not None:
+            if p_val >= 1:
+                # Ondalik basamak sayisi (3 -> 0.001 yuvarla)
+                is_decimal_places = True
                 try:
-                    digits = int(precision)
-                    new_amount = round(new_amount, digits)
+                    new_amount = round(new_amount, int(p_val))
                 except (TypeError, ValueError):
                     pass
             else:
+                # Adim degeri (0.001 -> yukarı yuvarla)
                 try:
-                    step = float(precision)
+                    step = p_val
                     if step > 0:
                         import math
                         new_amount = math.ceil(new_amount / step) * step
                         new_amount = round(new_amount, 8)
                 except (TypeError, ValueError):
                     pass
+        elif mode == 2 or mode == 'DECIMAL_PLACES':
+            is_decimal_places = True
 
         if new_amount <= 0:
             return 0.0, "Gecersiz miktar"
@@ -352,12 +370,8 @@ class FuturesExchange:
             rounded = self.exchange.amount_to_precision(self.symbol, new_amount)
             r_val = float(rounded)
             step_f = 0.0
-            precision = req.get('amount_precision')
-            if precision is not None and not is_decimal_places:
-                try:
-                    step_f = float(precision)
-                except (TypeError, ValueError):
-                    step_f = 0.0
+            if p_val is not None and not is_decimal_places:
+                step_f = p_val
             # ccxt sonucu yalnizca TICK'e uygunsa ve notional'i
             # koruyorsa kabul edilir.
             tick_ok = (step_f <= 0 or
@@ -378,13 +392,9 @@ class FuturesExchange:
         # (= 45.76 USDT) -> Binance "-4164 notional must be no smaller
         # than 50" ile REDDEDER.
         if min_notional > 0 and price > 0:
-            step = req.get('amount_precision')
             step_f = 0.0
-            if step and not is_decimal_places:
-                try:
-                    step_f = float(step)
-                except (TypeError, ValueError):
-                    step_f = 0.0
+            if p_val is not None and not is_decimal_places:
+                step_f = p_val
             guard = 0
             while (new_amount * price < min_notional and step_f > 0
                    and guard < 100):
@@ -654,6 +664,48 @@ class FuturesExchange:
                     'amount': amount, 'filled': amount}
 
         params = params or {}
+
+        # KRITIK: Miktar TICK'e YUKARI yuvarlanir ve ccxt'e string
+        # olarak gecirilir.
+        # ccxt 4.2.20 amount_to_precision TICK_SIZE modunda ASAGI
+        # yuvarlar: 0.002 -> 0.001 (45.8 USDT) -> Binance reddi
+        # ("-4164 notional must be no smaller than 50").
+        # ccxt'e onceden yuvarlanmis DEGER vererek bu sorun
+        # tamamen ortadan kaldiriyoruz.
+        try:
+            req = self.get_min_order_requirements(price)
+            precision = req.get('amount_precision')
+            try:
+                p_val = float(precision) if precision is not None else None
+            except (TypeError, ValueError):
+                p_val = None
+            if p_val is not None and p_val < 1 and p_val > 0:
+                import math
+                rounded = math.ceil(float(amount) / p_val) * p_val
+                rounded = round(rounded, 8)
+                if rounded > 0 and rounded != float(amount):
+                    log.info("[FUTURES] Miktar tick'e yuklendi: {0} -> {1}".format(
+                        amount, rounded))
+                    amount = rounded
+
+                # Notional kontrolu - tick'e yuvarlamadan SONRA.
+                # 0.001 BTC tick kati ama 45.9 USDT < min 50 USDT ->
+                # bir tick daha eklenir (0.002 BTC).
+                min_notional = float(req.get('min_notional') or 0)
+                if min_notional > 0 and price:
+                    guard = 0
+                    while (float(amount) * float(price) < min_notional
+                           and guard < 100):
+                        amount = round(float(amount) + p_val, 8)
+                        guard += 1
+                    if guard:
+                        log.info("[FUTURES] Notional icin +{0} tick: {1}".format(
+                            guard, amount))
+
+                amount = str(amount)
+        except Exception:
+            pass
+
         try:
             # KRITIK: ccxt 4.x imzasi:
             #   create_order(symbol, type, side, amount, price, params)

@@ -145,6 +145,48 @@ class TestFuturesMinOrder(unittest.TestCase):
         new_amount, _ = ex.adjust_amount_to_minimum(0.001093, 45782.9)
         self.assertAlmostEqual(new_amount, 0.002, places=6)
 
+    def test_create_order_rounds_amount_up_to_tick(self):
+        """
+        KRITIK: create_order miktari TICK'e YUKARI yuvarlayip string
+        olarak gecirir. Boylece ccxt 4.2.20'nin ASAGI yuvarlamasi
+        (0.002 -> 0.001) devreye girmez ve Binance -4164 hatasi olusmaz.
+        """
+        ex = self._make_exchange()
+        sent = {}
+
+        def fake_create(symbol, type_, side, amount, price=None, params=None):
+            sent.update(dict(symbol=symbol, type=type_, side=side,
+                             amount=amount, price=price))
+            return {'id': '1', 'status': 'filled', 'price': price,
+                    'amount': amount, 'filled': amount}
+        ex.exchange.create_order = fake_create
+
+        with patch('bot.futures.log'):
+            ex.create_order('BTC/USDT:USDT', 'sell', 0.000327, 45939.0,
+                            'market')
+
+        self.assertIn('amount', sent)
+        amt = float(sent['amount'])
+        self.assertGreaterEqual(amt * 45939.0, 50.0,
+                                "Gonderilen notional 50 USDT'nin altinda olmamali")
+        self.assertAlmostEqual(amt, 0.002, places=6)
+
+    def test_create_order_keeps_tick_multiple_amount(self):
+        """Zaten tick kati olan miktar degistirilmemeli"""
+        ex = self._make_exchange()
+        sent = {}
+
+        def fake_create(symbol, type_, side, amount, price=None, params=None):
+            sent.update(dict(amount=amount))
+            return {'id': '1', 'status': 'filled'}
+        ex.exchange.create_order = fake_create
+
+        with patch('bot.futures.log'):
+            ex.create_order('BTC/USDT:USDT', 'sell', 0.002, 45939.0,
+                            'market')
+
+        self.assertAlmostEqual(float(sent['amount']), 0.002, places=6)
+
     def test_min_notional_is_respected_after_rounding(self):
         """Yuvarlama sonrasi notional >= min_notional"""
         ex = self._make_exchange()

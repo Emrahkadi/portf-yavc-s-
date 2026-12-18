@@ -12,6 +12,9 @@ import json
 import argparse
 import threading
 import gc
+import traceback
+import signal
+import atexit
 from datetime import datetime
 
 try:
@@ -29,6 +32,54 @@ def _get_rss_mb():
         return round(p.memory_info().rss / 1024 / 1024, 1)
     except Exception:
         return None
+
+def _log_death(reason, signum=None):
+    """Olum aninda son durumu logla - gercek sebebi bulmak icin."""
+    try:
+        rss = _get_rss_mb()
+        uptime = 0
+        try:
+            with open('/tmp/bot_started_at', 'r') as f:
+                started = float(f.read().strip())
+                uptime = int((time.time() - started) / 60)
+        except Exception:
+            pass
+        msg = "[DEATH] Bot sonlandi: {0}".format(reason)
+        if signum is not None:
+            msg += " (signal={0})".format(signum)
+        if rss is not None:
+            msg += " | RSS={0} MB".format(rss)
+        msg += " | uptime={0} dk".format(uptime)
+        # Hem stdout'a hem dosyaya yaz
+        try:
+            sys.stderr.write(msg + "\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+        try:
+            with open('/tmp/bot_death.log', 'a') as f:
+                f.write("{0} | {1}\n".format(datetime.now().isoformat(), msg))
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+def _signal_handler(signum, frame):
+    """SIGTERM/SIGINT yakalandiginda logla."""
+    sig_name = {signal.SIGTERM: 'SIGTERM', signal.SIGINT: 'SIGINT',
+                signal.SIGHUP: 'SIGHUP', signal.SIGKILL: 'SIGKILL'}.get(signum, str(signum))
+    _log_death("Signal alindi: {0}".format(sig_name), signum)
+    sys.exit(0)
+
+# Signal handler'lari kaydet
+try:
+    signal.signal(signal.SIGTERM, _signal_handler)
+    signal.signal(signal.SIGHUP, _signal_handler)
+except Exception:
+    pass
+
+# Normal cikista da logla
+atexit.register(_log_death, "Process exit (atexit)")
 
 from config import Config
 from bot.demo_exchange import DemoExchange
@@ -293,6 +344,12 @@ class TradingBot:
 
         self.started_at = datetime.now()
         self.running = True
+        # Olum loglamasi icin baslangic zamanini kaydet
+        try:
+            with open('/tmp/bot_started_at', 'w') as f:
+                f.write(str(time.time()))
+        except Exception:
+            pass
         self._run_loop()
 
     def stop(self):

@@ -1065,11 +1065,107 @@ function syncFuturesControls(fu) {
     const chk = document.getElementById('futEnabled');
     const lev = document.getElementById('futLeverage');
     const mar = document.getElementById('futMargin');
+    const sym = document.getElementById('futSymbol');
     if (!chk) return;
 
     chk.checked = !!fu.enabled;
     if (lev) lev.value = String(fu.leverage || 1);
     if (mar) mar.value = fu.margin_mode || 'isolated';
+    if (sym && fu.symbol && sym.options.length > 1) {
+        sym.value = fu.symbol;
+    }
+}
+
+/**
+ * Islem yapilabilecek coin listesini Binance API'den ceker ve
+ * dropdown'a doldurur. Her coin icin gereken minimum margin ve
+ * bakiyeye gore uygunluk gosterilir.
+ */
+async function loadFuturesSymbols() {
+    const sel = document.getElementById('futSymbol');
+    if (!sel) return;
+
+    // Kaldirac degistiginde sunucuya bildir (min margin = notional/kaldirac
+    // oldugu icin liste tazelenmeli)
+    let leverageOverride = null;
+    const levEl = document.getElementById('futLeverage');
+    if (levEl) {
+        const v = parseInt(levEl.value, 10);
+        if (v > 0) leverageOverride = v;
+    }
+
+    try {
+        let res;
+        if (leverageOverride) {
+            res = await postCSRF('/api/futures/symbols', { leverage: leverageOverride });
+        } else {
+            res = await fetch('/api/futures/symbols', { credentials: 'same-origin' });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            res = await res.json();
+        }
+        const data = res;
+        let list = data.symbols || [];
+        if (!list.length) return;
+
+        const bal = parseFloat(data.balance) || 0;
+        const lev = parseInt(data.leverage, 10) || 1;
+        const prev = sel.value || data.current || '';
+
+        // Bakiyeye uymayanlari ve bakiye bilinmiyorsa gizle.
+        // 500+ coin'in hepsi gosterilirse dropdown kullanilamaz.
+        const POPULAR = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE',
+            'AVAX', 'LINK', 'DOT', 'LTC', 'TRX', 'NEAR', 'ATOM', 'APT',
+            'ARB', 'OP', 'SUI', 'INJ', 'FIL', 'ICP', 'ETC', 'UNI', 'AAVE',
+            'IMX', 'WIF', 'PEPE', 'SHIB', 'TIA', 'SEI'];
+        let visible = list.filter(function (s) {
+            if (s.active) return true;
+            if (s.affordable === false) return false;
+            return true;
+        });
+        // Populer olmayanlar cok fazlaysa sadece populerleri goster
+        if (visible.length > 60) {
+            const pop = visible.filter(function (s) {
+                return POPULAR.indexOf(s.base) !== -1;
+            });
+            if (pop.length >= 10) visible = pop;
+        }
+
+        sel.innerHTML = '';
+        visible.forEach(function (s) {
+            const opt = document.createElement('option');
+            opt.value = s.symbol;
+
+            let label = s.base;
+            if (s.price) label += ' @ $' + fmt(s.price, s.price < 1 ? 4 : 2);
+            label += '  | min ' + fmt(s.min_margin, 2) + ' USDT';
+            if (s.affordable === true) {
+                label += '  [OK]';
+            } else if (s.affordable === false) {
+                label += '  [bakiye yetersiz]';
+            }
+            if (s.active) label += '  *aktif*';
+
+            opt.textContent = label;
+            sel.appendChild(opt);
+        });
+
+        if (prev) sel.value = prev;
+
+        const msg = document.getElementById('futMsg');
+        if (msg) {
+            const aff = visible.filter(function (s) { return s.affordable === true; }).length;
+            msg.textContent = bal > 0
+                ? 'Bakiye: ' + fmt(bal, 2) + ' USDT · ' + lev + 'x kaldıraç · ' +
+                  aff + '/' + visible.length + ' coin uygun'
+                : visible.length + ' coin listelendi';
+            msg.style.color = '#8b98a9';
+        }
+    } catch (e) {
+        if (sel && sel.options.length <= 1) {
+            sel.innerHTML = '<option value="">Yuklenemedi</option>';
+        }
+        console.error('Sembol listesi alinamadi:', e);
+    }
 }
 
 /**
@@ -1079,12 +1175,14 @@ async function applyFuturesConfig(btn) {
     const chk = document.getElementById('futEnabled');
     const lev = document.getElementById('futLeverage');
     const mar = document.getElementById('futMargin');
+    const sym = document.getElementById('futSymbol');
     const msg = document.getElementById('futMsg');
     if (!chk) return;
 
     const enabled = chk.checked;
     const leverage = parseInt(lev ? lev.value : '1', 10) || 1;
     const margin = mar ? mar.value : 'isolated';
+    const symbol = sym ? sym.value : '';
 
     if (leverage < 1 || leverage > 5) {
         showToast('Kaldıraç 1-5 aralığında olmalı', 'error');
@@ -1093,6 +1191,7 @@ async function applyFuturesConfig(btn) {
 
     if (enabled && !confirm(
         'Futures modu ACILACAK\n\n' +
+        '• Coin: ' + (symbol || 'BTC') + '\n' +
         '• Kaldıraç: ' + leverage + 'x\n' +
         '• Margin: ' + margin + '\n' +
         '• Bot yeniden başlatılacak\n\n' +
@@ -1101,7 +1200,6 @@ async function applyFuturesConfig(btn) {
         chk.checked = !enabled;
         return;
     }
-
     if (btn) setButtonState(btn, true);
     if (msg) msg.textContent = 'Kaydediliyor...';
 
@@ -1109,16 +1207,25 @@ async function applyFuturesConfig(btn) {
         const data = await postCSRF('/api/futures/config', {
             enabled: enabled,
             leverage: leverage,
-            margin_mode: margin
+            margin_mode: margin,
+            symbol: symbol
         });
 
         futuresDirty = false;
         if (msg) {
-            msg.textContent = data.message || 'Ayarlar guncellendi.';
+            var extra = '';
+            if (data.auto_adjustments && data.auto_adjustments.length) {
+                extra = ' (otomatik: ' + data.auto_adjustments.join(', ') + ')';
+            }
+            msg.textContent = (data.message || 'Ayarlar guncellendi.') + extra;
             msg.style.color = '#4dff9e';
         }
         showToast('Futures ayarlari guncellendi - bot yeniden baslatilacak', 'success');
-        setTimeout(update, 500);
+        setTimeout(function () {
+            update();
+            // Kaldirac degisince min margin degisir -> listeyi tazele
+            loadFuturesSymbols();
+        }, 500);
     } catch (e) {
         if (msg) {
             msg.textContent = 'Hata: ' + e.message;
@@ -1368,11 +1475,19 @@ document.addEventListener('DOMContentLoaded', function () {
     const futChk = document.getElementById('futEnabled');
     const futLev = document.getElementById('futLeverage');
     const futMar = document.getElementById('futMargin');
+    const futSym = document.getElementById('futSymbol');
     const futApply = document.getElementById('futApply');
 
-    [futChk, futLev, futMar].forEach(function (el) {
+    [futChk, futLev, futMar, futSym].forEach(function (el) {
         if (!el) return;
-        el.addEventListener('change', function () { futuresDirty = true; });
+        el.addEventListener('change', function () {
+            futuresDirty = true;
+            // Kaldirac degisince gereken minimum margin degisir ->
+            // coin listesini tazele (min margin = notional / kaldirac)
+            if (el === futLev) {
+                loadFuturesSymbols();
+            }
+        });
     });
 
     if (futApply) {
@@ -1380,6 +1495,9 @@ document.addEventListener('DOMContentLoaded', function () {
             applyFuturesConfig(futApply);
         });
     }
+
+    // Coin listesini bir kez yukle (Binance API'den)
+    loadFuturesSymbols();
 
     // --- Risk ayarlari kontrolleri ---
     const riskIds = ['riskWatchMode', 'riskOrderAmount', 'riskMaxPosition',

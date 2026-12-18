@@ -14,10 +14,17 @@ class MarketAnalyzer:
         self.exchange = exchange
         self.candles = []
         self.current_regime = 'UNKNOWN'
+        # Aktif trading sembolu (futures modunda BTC/USDT:USDT vb olabilir)
+        self.symbol = Config.FUTURES_SYMBOL if Config.FUTURES_ENABLED else Config.SYMBOL
 
     def fetch_analysis_data(self, symbol=None, timeframe=None, limit=None):
         """Analiz için mum verisi çek"""
-        symbol = symbol or Config.SYMBOL
+        # ONEMLI: Futures modunda Config.SYMBOL (spot BTC/USDT) degil
+        # FUTURES_SYMBOL kullanilir. Aksi halde analyzer futures
+        # sembolunun degil spot sembolunun mumlarini analyze eder ve
+        # grid araligi yanlis coin icin hesaplanir.
+        if symbol is None:
+            symbol = self.symbol
         timeframe = timeframe or Config.TRADING_TIMEFRAME
         limit = limit or Config.VOLATILITY_LOOKBACK
 

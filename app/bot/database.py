@@ -204,6 +204,7 @@ class Database:
         with self.lock:
             self.conn.executescript(SCHEMA)
             self._fix_legacy_indexes()
+            self._add_missing_columns()
             row = self.conn.execute(
                 'SELECT version FROM schema_meta LIMIT 1').fetchone()
             if row is None:
@@ -211,6 +212,35 @@ class Database:
                     'INSERT INTO schema_meta (version, applied_at) VALUES (?, ?)',
                     (SCHEMA_VERSION, datetime.now().isoformat()))
             self.conn.commit()
+
+    def _add_missing_columns(self):
+        """
+        Eksik kolonlari ekle (ALTER TABLE).
+
+        ONEMLI (2026-12-19): positions tablosuna 'symbol' kolonu eklendi.
+        Coin secimi ile sembol degistiginde DB'deki eski pozisyonlar
+        YENI sembolun pozisyonlari gibi gorunuyordu -> mutabakat yanlis
+        seviyeye bagliyordu. symbol kolonu ile pozisyonun ait oldugu
+        sembol saklanir ve eski pozisyonlar filtrelenir.
+        """
+        additions = [
+            ('positions', 'symbol', "TEXT DEFAULT ''"),
+            ('trades', 'symbol', "TEXT DEFAULT ''"),
+        ]
+        for table, column, decl in additions:
+            try:
+                cols = self.conn.execute(
+                    'PRAGMA table_info({0})'.format(table)).fetchall()
+                names = [c['name'] for c in cols]
+                if column in names:
+                    continue
+                self.conn.execute(
+                    'ALTER TABLE {0} ADD COLUMN {1} {2}'.format(
+                        table, column, decl))
+                log.info("[DB] {0}.{1} kolonu eklendi".format(table, column))
+            except sqlite3.Error as e:
+                log.warning("[DB] Kolon eklenemedi {0}.{1}: {2}".format(
+                    table, column, e))
 
     def _fix_legacy_indexes(self):
         """
@@ -312,14 +342,14 @@ class Database:
         return self._execute(
             """INSERT INTO trades
                (source, ts, time_text, side, price, amount, cost, profit,
-                profit_pct, reason, closed, level_index, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                profit_pct, reason, closed, level_index, created_at, symbol)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             ('bot', ts, trade.get('time') or '', trade.get('side') or 'buy',
              float(trade.get('price') or 0), float(trade.get('amount') or 0),
              float(trade.get('cost') or 0), float(trade.get('profit') or 0),
              float(trade.get('profit_pct') or 0), trade.get('reason') or '',
              1 if trade.get('closed') else 0, trade.get('level_index'),
-             datetime.now().isoformat())) is not None
+             datetime.now().isoformat(), trade.get('symbol') or '')) is not None
 
     def recent_trades(self, limit=50, source=None):
         """
@@ -376,7 +406,8 @@ class Database:
         return row[0]['c'] if row else 0
 
     # ---------------- POZISYONLAR ----------------
-    def open_position(self, level_index, side, price, amount, ts=None, status='open'):
+    def open_position(self, level_index, side, price, amount, ts=None, status='open',
+                      symbol=''):
         """Grid pozisyonu ac (DB'ye yaz)"""
         ts = ts or int(time.time() * 1000)
         # Ayni seviyede acik pozisyon varsa once kapat
@@ -386,10 +417,10 @@ class Database:
             (ts, datetime.now().isoformat(), price, level_index))
         return self._execute(
             """INSERT INTO positions
-               (level_index, side, entry_price, amount, opened_ts, opened_at, status)
-               VALUES (?,?,?,?,?,?,?)""",
+               (level_index, side, entry_price, amount, opened_ts, opened_at, status, symbol)
+               VALUES (?,?,?,?,?,?,?,?)""",
             (level_index, side, price, amount, ts,
-             datetime.now().isoformat(), status)) is not None
+             datetime.now().isoformat(), status, symbol or '')) is not None
 
     def close_position(self, level_index, price, profit, ts=None):
         """Grid pozisyonu kapat"""
@@ -399,10 +430,25 @@ class Database:
                close_price=?, profit=? WHERE level_index=? AND status!='closed'""",
             (ts, datetime.now().isoformat(), price, profit, level_index)) is not None
 
-    def open_positions(self):
-        """Acik pozisyonlar"""
-        rows = self._query(
-            "SELECT * FROM positions WHERE status!='closed' ORDER BY opened_ts DESC")
+    def open_positions(self, symbol=None):
+        """
+        Acik pozisyonlar.
+
+        ONEMLI (2026-12-19): Coin secimi ile sembol degistiginde DB'deki
+        eski pozisyonlar (eski coin) YENI sembolun pozisyonlari gibi
+        gorunuyordu -> mutabakat yanlis seviyeye bagliyordu ve bot
+        olmayan bir pozisyonu kapatmaya calisiyordu. Simdi symbol
+        parametresi ile filtrelenebilir.
+        """
+        if symbol:
+            rows = self._query(
+                "SELECT * FROM positions WHERE status!='closed' "
+                "AND (symbol=? OR symbol='') ORDER BY opened_ts DESC",
+                (symbol,))
+        else:
+            rows = self._query(
+                "SELECT * FROM positions WHERE status!='closed' "
+                "ORDER BY opened_ts DESC")
         return [dict(r) for r in rows]
 
     # ---------------- OLAY GUNLUGU ----------------

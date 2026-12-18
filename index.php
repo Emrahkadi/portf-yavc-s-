@@ -47,6 +47,20 @@ const CMD_FILE   = __DIR__ . '/data/bot_cmd.json';
 const WEB_DIR    = __DIR__ . '/assets';
 const MAX_AGE    = 15; // saniye (stale state toleransi)
 
+/**
+ * Populer coin siralamasi (dashboard dropdown'unda one cikanlar).
+ * Binance'de 500+ perpetual var; kullaniciya en likit olanlar
+ * gosterilmeli (dusuk hacimli coinlerde slippage yasar).
+ */
+const POPULAR_COINS = array(
+    'BTC' => 1, 'ETH' => 2, 'SOL' => 3, 'BNB' => 4, 'XRP' => 5,
+    'ADA' => 6, 'DOGE' => 7, 'AVAX' => 8, 'LINK' => 9, 'DOT' => 10,
+    'LTC' => 11, 'TRX' => 12, 'NEAR' => 13, 'ATOM' => 14, 'APT' => 15,
+    'ARB' => 16, 'OP' => 17, 'SUI' => 18, 'INJ' => 19, 'FIL' => 20,
+    'ICP' => 21, 'ETC' => 22, 'UNI' => 23, 'AAVE' => 24, 'IMX' => 25,
+    'WIF' => 26, 'PEPE' => 27, 'SHIB' => 28, 'TIA' => 29, 'SEI' => 30,
+);
+
 $path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 $path = '/' . trim(rawurldecode($path), '/');
 if ($path === '//') {
@@ -238,6 +252,377 @@ function state_meta(): array
         'exists'   => is_readable(STATE_FILE),
         'file_age' => $mtime ? (time() - $mtime) : null,
     ];
+}
+
+/**
+ * .env dosyasindan tek bir anahtar degeri oku.
+ */
+function env_value(string $key, ?string $default = null): ?string
+{
+    static $env = null;
+    if ($env === null) {
+        $env = [];
+        $file = __DIR__ . '/.env';
+        if (is_readable($file)) {
+            foreach (explode("\n", (string)file_get_contents($file)) as $line) {
+                $line = trim($line);
+                if ($line === '' || $line[0] === '#') {
+                    continue;
+                }
+                $eq = strpos($line, '=');
+                if ($eq === false) {
+                    continue;
+                }
+                $env[trim(substr($line, 0, $eq))] = trim(substr($line, $eq + 1));
+            }
+        }
+    }
+    $v = $env[$key] ?? null;
+    if ($v === null || $v === '') {
+        return $default;
+    }
+    return trim($v, " \t\"'");
+}
+
+/**
+ * Binance Futures (fapi) icin islem yapilabilecek sembol katalogu.
+ *
+ * ONEMLI: Kullanicinin bakiyesi kucuk (orn. 20 USDT). BTC futures'ta
+ * Binance minimum gereksinimleri min 0.001 BTC + 50 USDT notional
+ * gerektirir -> 3x kaldiracla bile ~30 USDT margin gerekir. Bu yuzden
+ * kucuk bakiye ile BTC islem yapilamaz, ancak ETH/SOL/XRP gibi alt
+ * coinlerde minimum notional 5-20 USDT -> uygun.
+ *
+ * Bu fonksiyon:
+ *   1. Binance public fapi/exchangeInfo'den PERPETUAL sembolleri + step/min
+ *      bilgisini ceker (cache'lenir).
+ *   2. /fapi/v1/ticker/price ile anlik fiyatlari alir.
+ *   3. Her sembol icin gereken GERCEK minimum margin'i hesaplar:
+ *      min_margin = (ceil(max(minQty, minNotional/price) / step) * step * price) / lev
+ *   4. Kullanicinin free bakiyesine gore uygunluk isaretler.
+ *
+ * @return array
+ */
+function futures_symbol_catalog(): array
+{
+    $leverage = (int)(env_value('LEVERAGE', '1') ?: 1);
+    if ($leverage < 1) {
+        $leverage = 1;
+    }
+    $current = env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT');
+    $configured = env_value('FUTURES_SYMBOLS', '');
+    $configured_list = array_values(array_filter(array_map('trim',
+        explode(',', (string)$configured))));
+
+    // --- Bakiye (state uzerinden; API anahtari gerekmez) ---
+    // ONEMLI: futures panelinde 'balance' TOPLAM bakiyedir (float),
+    // 'free' ise kullanilabilir bakiyedir. Emir acmak icin FREE
+    // bakiye kullanilir.
+    $balance = 0.0;
+    $state = read_state();
+    $fu = $state['futures'] ?? [];
+    if (isset($fu['free'])) {
+        $balance = (float)$fu['free'];
+    } elseif (isset($fu['balance'])) {
+        $b = $fu['balance'];
+        if (is_array($b)) {
+            $balance = (float)($b['free'] ?? $b['total'] ?? 0);
+        } else {
+            $balance = (float)$b;
+        }
+    } elseif (isset($state['balance'])) {
+        $balance = (float)$state['balance'];
+    }
+
+    // --- ExchangeInfo (cache'li, 10 dk) ---
+    $cache_file = __DIR__ . '/data/.futures_symbols_cache.json';
+    $markets = null;
+    if (is_readable($cache_file)) {
+        $raw = @file_get_contents($cache_file);
+        $decoded = $raw !== false ? json_decode((string)$raw, true) : null;
+        if (is_array($decoded) && isset($decoded['ts'], $decoded['markets'])
+            && (time() - (int)$decoded['ts']) < 600) {
+            $markets = $decoded['markets'];
+        }
+    }
+
+    if ($markets === null) {
+        $markets = fetch_futures_markets();
+        if ($markets !== null) {
+            @file_put_contents($cache_file, json_encode([
+                'ts' => time(), 'markets' => $markets,
+            ]), LOCK_EX);
+        }
+    }
+
+    if (!$markets) {
+        // Binance API erisilemezse statik yedek liste dondur
+        return [
+            'symbols' => fallback_symbol_list($current, $configured_list,
+                                               $balance, $leverage),
+            'current' => $current,
+            'balance' => $balance,
+            'leverage' => $leverage,
+            'source' => 'fallback',
+        ];
+    }
+
+    // --- Fiyatlar (tek istek) ---
+    $prices = fetch_futures_prices(array_keys($markets));
+
+    $symbols = [];
+    foreach ($markets as $sym => $info) {
+        $price = (float)($prices[$sym] ?? 0);
+        $step  = (float)($info['step'] ?? 0.001);
+        $minq  = (float)($info['min_qty'] ?? $step);
+        $minn  = (float)($info['min_notional'] ?? 5);
+
+        if ($step <= 0) {
+            $step = 0.001;
+        }
+        if ($price <= 0) {
+            $min_margin = 0.0;
+        } else {
+            // Minimum gerekli miktar: adim ve notional kısıtlarının max'ı
+            $need_qty = max($minq, $minn / $price);
+            // Adıma yukarı yuvarla (Binance aşağı yuvarlamayı reddeder)
+            $steps = ceil($need_qty / $step);
+            $real_qty = $steps * $step;
+            $min_margin = ($real_qty * $price) / $leverage;
+        }
+
+        $base = (string)($info['base'] ?? '');
+        $ccxt = (string)($info['ccxt'] ?? $sym);
+        // BTCUSDT -> BTC, 1000BONKUSDT -> BONK
+        $display_base = preg_replace('/USDT$/', '', $base);
+        $display_base = preg_replace('/^1000/', '', (string)$display_base);
+        if ($display_base === '' || $display_base === null) {
+            $display_base = $base;
+        }
+        $symbols[] = [
+            'symbol'       => $ccxt,
+            'base'         => $display_base,
+            'display'      => $display_base . ' / USDT Perpetual',
+            'price'        => $price > 0 ? round($price, 8) : null,
+            'min_qty'      => $minq,
+            'step'         => $step,
+            'min_notional' => $minn,
+            'min_margin'   => round($min_margin, 4),
+            'affordable'   => $balance > 0 ? ($min_margin <= $balance) : null,
+            'active'       => ($ccxt === $current),
+            'configured'   => in_array($ccxt, $configured_list, true),
+        ];
+    }
+
+    // Uygun olanlar once, sonra aktif olan, sonra alfabetik
+    usort($symbols, function ($a, $b) {
+        if ($a['active'] !== $b['active']) {
+            return $a['active'] ? -1 : 1;
+        }
+        // Populer coinler one (kullanicinin ilk tercihi)
+        $pop_key = preg_replace('/^1000/', '', $a['base']);
+        $pop_key = ($pop_key === '') ? $a['base'] : $pop_key;
+        $pb_key = preg_replace('/^1000/', '', $b['base']);
+        $pb_key = ($pb_key === '') ? $b['base'] : $pb_key;
+        $pa = isset(POPULAR_COINS[$pop_key]) ? POPULAR_COINS[$pop_key] : 999;
+        $pb = isset(POPULAR_COINS[$pb_key]) ? POPULAR_COINS[$pb_key] : 999;
+        if ($pa !== $pb) {
+            return $pa - $pb;
+        }
+        $aa = $a['affordable'] === true ? 0 : ($a['affordable'] === null ? 1 : 2);
+        $bb = $b['affordable'] === true ? 0 : ($b['affordable'] === null ? 1 : 2);
+        if ($aa !== $bb) {
+            return $aa - $bb;
+        }
+        return strcmp($a['base'], $b['base']);
+    });
+
+    return [
+        'symbols' => $symbols,
+        'current' => $current,
+        'balance' => $balance,
+        'leverage' => $leverage,
+        'source'  => 'binance',
+    ];
+}
+
+/**
+ * Binance public API'ye GET istegi.
+ *
+ * ONEMLI: User-Agent header'i sart. Binance default PHP UA'yi
+ * ("Forbidden" / 403) engelleyebilir. Ayrica SSL sertifika
+ * dogrulamasi basarisiz olursa (bazi hosting'lerde cacert.pem
+ * eksik olabilir) iki kez denenir.
+ *
+ * @return array|null  cozulmus JSON veya null
+ */
+function binance_public_get(string $url): ?array
+{
+    $ua = 'Mozilla/5.0 (compatible; TradingBot/1.0; +https://emrahkadi.com)';
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 20,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_USERAGENT      => $ua,
+        CURLOPT_HTTPHEADER     => ['Accept: application/json'],
+        CURLOPT_FOLLOWLOCATION => true,
+    ]);
+    $raw = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+
+    if ($code !== 200 || !$raw) {
+        // SSL dogrulama hatasi olabilir -> dogrulama olmadan dene
+        if ($err && (stripos($err, 'ssl') !== false || stripos($err, 'certificate') !== false)) {
+            $ch2 = curl_init($url);
+            curl_setopt_array($ch2, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT        => 20,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_USERAGENT      => $ua,
+                CURLOPT_HTTPHEADER     => ['Accept: application/json'],
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_SSL_VERIFYHOST => 0,
+            ]);
+            $raw = curl_exec($ch2);
+            $code = (int)curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+            curl_close($ch2);
+        }
+        if ($code !== 200 || !$raw) {
+            return null;
+        }
+    }
+
+    $decoded = json_decode((string)$raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+/**
+ * Binance fapi exchangeInfo'den PERPETUAL sembol + filtre bilgisi.
+ * @return array|null
+ */
+function fetch_futures_markets(): ?array
+{
+    $decoded = binance_public_get('https://fapi.binance.com/fapi/v1/exchangeInfo');
+    if (!$decoded || !isset($decoded['symbols'])) {
+        return null;
+    }
+
+    $out = [];
+    foreach ($decoded['symbols'] as $s) {
+        if (($s['status'] ?? '') !== 'TRADING') {
+            continue;
+        }
+        if (($s['contractType'] ?? '') !== 'PERPETUAL') {
+            continue;
+        }
+        $name = (string)($s['symbol'] ?? '');
+        // Sadece USDT perpetual (basit liste, kucuk ve anlasilir)
+        if (substr($name, -4) !== 'USDT' || strlen($name) <= 4) {
+            continue;
+        }
+        $step = 0.001;
+        $min_qty = 0.001;
+        $min_notional = 5.0;
+        foreach (($s['filters'] ?? []) as $f) {
+            $ft = $f['filterType'] ?? '';
+            if ($ft === 'LOT_SIZE') {
+                $step = (float)($f['stepSize'] ?? 0.001);
+                $min_qty = (float)($f['minQty'] ?? $step);
+            } elseif ($ft === 'MIN_NOTIONAL') {
+                $min_notional = (float)($f['notional'] ?? $f['minNotional'] ?? 5.0);
+            }
+        }
+        $ccxt_symbol = $name . '/USDT:USDT';
+        $out[$name] = [
+            'base'         => $name,          // BTCUSDT
+            'ccxt'         => $ccxt_symbol,   // BTC/USDT:USDT
+            'step'         => $step,
+            'min_qty'      => $min_qty,
+            'min_notional' => $min_notional,
+        ];
+    }
+    return $out ?: null;
+}
+
+/**
+ * Toplu fiyat sorgusu (fapi ticker/price).
+ * @param array $symbols  ["BTCUSDT", ...]
+ * @return array  ["BTCUSDT" => 12345.6, ...]
+ */
+function fetch_futures_prices(array $symbols): array
+{
+    if (!$symbols) {
+        return [];
+    }
+    $decoded = binance_public_get('https://fapi.binance.com/fapi/v1/ticker/price');
+    if (!$decoded) {
+        return [];
+    }
+    $want = array_flip($symbols);
+    $out = [];
+    foreach ($decoded as $row) {
+        $sym = (string)($row['symbol'] ?? '');
+        if (isset($want[$sym])) {
+            $out[$sym] = (float)($row['price'] ?? 0);
+        }
+    }
+    return $out;
+}
+
+/**
+ * Binance API erisilemezse kullanilan statik yedek sembol listesi.
+ */
+function fallback_symbol_list(string $current, array $configured, float $balance,
+                            int $leverage): array
+{
+    $rows = [
+        ['BTC/USDT:USDT', 'BTC', 45798.0, 0.001, 0.001, 50.0],
+        ['ETH/USDT:USDT', 'ETH', 1520.0, 0.001, 0.001, 20.0],
+        ['SOL/USDT:USDT', 'SOL', 57.9, 0.01, 0.01, 5.0],
+        ['BNB/USDT:USDT', 'BNB', 444.0, 0.01, 0.01, 5.0],
+        ['XRP/USDT:USDT', 'XRP', 0.77, 0.1, 0.1, 5.0],
+        ['DOGE/USDT:USDT', 'DOGE', 0.05, 1.0, 0.001, 5.0],
+        ['ADA/USDT:USDT', 'ADA', 0.13, 1.0, 0.001, 5.0],
+        ['AVAX/USDT:USDT', 'AVAX', 6.06, 1.0, 0.001, 5.0],
+        ['LINK/USDT:USDT', 'LINK', 14.0, 0.01, 0.01, 20.0],
+        ['LTC/USDT:USDT', 'LTC', 90.0, 0.001, 0.001, 20.0],
+        ['TRX/USDT:USDT', 'TRX', 0.13, 1.0, 1.0, 5.0],
+        ['DOT/USDT:USDT', 'DOT', 3.5, 0.1, 0.1, 5.0],
+        ['NEAR/USDT:USDT', 'NEAR', 2.3, 1.0, 1.0, 5.0],
+        ['ATOM/USDT:USDT', 'ATOM', 2.9, 0.01, 0.01, 5.0],
+        ['APT/USDT:USDT', 'APT', 3.6, 0.1, 0.1, 5.0],
+        ['ARB/USDT:USDT', 'ARB', 0.3, 0.1, 0.1, 5.0],
+        ['OP/USDT:USDT', 'OP', 0.5, 0.1, 0.1, 5.0],
+        ['SUI/USDT:USDT', 'SUI', 1.4, 0.1, 0.1, 5.0],
+        ['INJ/USDT:USDT', 'INJ', 8.0, 0.1, 0.1, 5.0],
+        ['PEPE/USDT:USDT', 'PEPE', 0.000006, 1.0, 0.000001, 5.0],
+        ['WIF/USDT:USDT', 'WIF', 0.7, 1.0, 0.001, 5.0],
+    ];
+    $out = [];
+    foreach ($rows as $r) {
+        list($sym, $base, $price, $step, $minq, $minn) = $r;
+        $need = max($minq, $minn / max($price, 0.000001));
+        $real = ceil($need / $step) * $step;
+        $margin = ($real * $price) / max(1, $leverage);
+        $out[] = [
+            'symbol'       => $sym,
+            'base'         => $base,
+            'display'      => $base . ' / USDT Perpetual',
+            'price'        => $price,
+            'min_qty'      => $minq,
+            'step'         => $step,
+            'min_notional' => $minn,
+            'min_margin'   => round($margin, 4),
+            'affordable'   => $balance > 0 ? ($margin <= $balance) : null,
+            'active'       => ($sym === $current),
+            'configured'   => in_array($sym, $configured, true),
+        ];
+    }
+    return $out;
 }
 
 // ============================================================
@@ -548,11 +933,18 @@ if ($path === '/api/diagnostics') {
     if (is_file($env_file)) {
         $raw = file_get_contents($env_file);
         $cfg = [];
-        foreach (['WATCH_MODE', 'MAX_POSITION_BTC', 'MAX_GRID_POSITIONS',
+        foreach (['WATCH_MODE', 'MAX_POSITION_BTC', 'MAX_POSITION_USDT',
+                  'MAX_GRID_POSITIONS',
                   'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES',
                   'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
                   'MAX_DRAWDOWN_PERCENT', 'ORDER_AMOUNT_USDT',
-                  'USE_BINANCE_TR', 'USE_TESTNET', 'SYMBOL'] as $k) {
+                  'USE_BINANCE_TR', 'USE_TESTNET', 'SYMBOL',
+                  'FUTURES_ENABLED', 'LEVERAGE', 'MAX_LEVERAGE',
+                  'MARGIN_MODE', 'FUTURES_SYMBOL', 'FUTURES_SYMBOLS',
+                  'GRID_LEVELS', 'GRID_PERCENT_RANGE',
+                  'MIN_MARGIN_USDT', 'ISOLATED_MARGIN_PCT',
+                  'DYNAMIC_GRID', 'GRID_LOWER_PRICE', 'GRID_UPPER_PRICE',
+                  'TRADING_SYMBOL', 'TRADING_SYMBOLS'] as $k) {
             if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $raw, $m)) {
                 $cfg[$k] = trim($m[1]);
             }
@@ -630,6 +1022,8 @@ if ($path === '/api/status') {
             'FUTURES_ENABLED', 'LEVERAGE', 'MARGIN_MODE', 'MIN_CONFIDENCE',
             'GRID_LEVELS', 'GRID_PERCENT_RANGE', 'GRID_MIN_PROFIT_PCT',
             'EXCHANGE_FEE_RATE',
+            'FUTURES_SYMBOL', 'MAX_LEVERAGE', 'MIN_MARGIN_USDT',
+            'DYNAMIC_GRID', 'GRID_LOWER_PRICE', 'GRID_UPPER_PRICE',
         ] as $k) {
             if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $env_raw, $mch)) {
                 $v = trim($mch[1]);
@@ -781,6 +1175,44 @@ if ($path === '/api/restart') {
     json_out(['status' => 'restart', 'ok' => true]);
 }
 
+// --- /api/futures/symbols (GET) - islem yapilabilecek coin listesi ---
+// Kullanicinin bakiyesine gore uygun sembolleri listeler.
+// Binance public API (fapi) kullanilir - API anahtari gerekmez.
+if ($path === '/api/futures/symbols') {
+    // GET: katalog  |  POST: kaldiraci guncelle (liste tazelemek icin)
+    // NOT: CSRF kontrolu global olarak POST isteklerinde yapilir
+    // (index.php basinda $isWrite kontrolu).
+    if ($method === 'POST') {
+        $body = json_decode(file_get_contents('php://input'), true);
+        $lev = isset($body['leverage']) ? (int)$body['leverage'] : null;
+        if ($lev !== null && ($lev < 1 || $lev > 5)) {
+            json_out(['error' => 'kaldirac 1-5 araliginda olmali'], 400);
+        }
+        if ($lev !== null) {
+            $env_file = __DIR__ . '/.env';
+            if (is_file($env_file)) {
+                $env_content = file_get_contents($env_file);
+                if (preg_match('/^LEVERAGE=.*$/m', $env_content)) {
+                    $env_content = preg_replace('/^LEVERAGE=.*$/m',
+                                                 'LEVERAGE=' . $lev, $env_content);
+                } else {
+                    $env_content = rtrim($env_content, "\r\n") . "\nLEVERAGE=" . $lev . "\n";
+                }
+                @file_put_contents($env_file, $env_content, LOCK_EX);
+            }
+        }
+    }
+    $catalog = futures_symbol_catalog();
+    json_out([
+        'ok' => true,
+        'symbols' => $catalog['symbols'],
+        'current' => $catalog['current'],
+        'balance' => $catalog['balance'],
+        'leverage' => $catalog['leverage'],
+        'source' => $catalog['source'],
+    ]);
+}
+
 // --- /api/futures/state (GET) - futures canli durum ---
 if ($path === '/api/futures/state') {
     $state = read_state();
@@ -789,6 +1221,8 @@ if ($path === '/api/futures/state') {
         'enabled' => !empty($futures['enabled']),
         'leverage' => isset($futures['leverage']) ? (int)$futures['leverage'] : 1,
         'margin_mode' => isset($futures['margin_mode']) ? $futures['margin_mode'] : 'cross',
+        'symbol' => isset($futures['symbol']) ? $futures['symbol']
+                    : env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT'),
         'funding' => isset($futures['funding']) ? $futures['funding'] : null,
         'open_interest' => isset($futures['open_interest']) ? $futures['open_interest'] : null,
         'positions' => isset($futures['positions']) ? $futures['positions'] : [],
@@ -954,6 +1388,9 @@ if ($path === '/api/futures/config') {
     $enabled = isset($body['enabled']) ? (bool)$body['enabled'] : null;
     $leverage = isset($body['leverage']) ? (int)$body['leverage'] : null;
     $margin_mode = isset($body['margin_mode']) ? (string)$body['margin_mode'] : null;
+    $symbol = isset($body['symbol']) ? trim((string)$body['symbol']) : null;
+    // Mevcut sembol (degisiklik kontrolu icin)
+    $old_symbol = env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT');
 
     // Dogrulama
     if ($leverage !== null && ($leverage < 1 || $leverage > 5)) {
@@ -961,6 +1398,29 @@ if ($path === '/api/futures/config') {
     }
     if ($margin_mode !== null && !in_array($margin_mode, ['cross', 'isolated'], true)) {
         json_out(['error' => 'margin_mode cross veya isolated olmali'], 400);
+    }
+    if ($symbol !== null && $symbol !== '') {
+        // Sembol formati: BASE/USDT:USDT (ccxt perpetual)
+        if (!preg_match('#^[A-Z0-9]{2,15}/USDT:USDT$#', $symbol)) {
+            json_out(['error' => 'gecersiz sembol (orn. ETH/USDT:USDT)'], 400);
+        }
+        // Sembol degisiyorsa acik pozisyon olup olmadigini kontrol et.
+        // Eski coin'de acik pozisyon varsa uyari dondur - cunku bot
+        // yeni sembolde calisacak ve eski pozisyon yonetimde kalir.
+        if ($old_symbol !== $symbol) {
+            $state_now = read_state();
+            $open_pos = $state_now['positions'] ?? [];
+            if (is_array($open_pos) && count($open_pos) > 0) {
+                json_out([
+                    'error' => 'Acik pozisyonlar var ({0} adet). Sembol degistirmeden ' .
+                               'once bu pozisyonlari kapatin - aksi halde borsada ' .
+                               'orphan pozisyon kalir.'.count($open_pos),
+                    'open_positions' => count($open_pos),
+                    'current_symbol' => $old_symbol,
+                    'requested_symbol' => $symbol,
+                ], 409);
+            }
+        }
     }
 
     // .env dosyasini guncelle
@@ -970,26 +1430,112 @@ if ($path === '/api/futures/config') {
     }
     $env_content = file_get_contents($env_file);
 
-    if ($enabled !== null) {
-        $env_content = preg_replace(
-            '/^FUTURES_ENABLED=.*$/m',
-            'FUTURES_ENABLED=' . ($enabled ? 'true' : 'false'),
-            $env_content
-        );
+    // KRITIK: preg_replace sadece VAR OLAN satirlari degistirir.
+    // .env icinde LEVERAGE/MARGIN_MODE/FUTURES_ENABLED satirlari
+    // YOKSA (ilk kurulumda eklenmemis olabilir) ayar hicbir etkisi
+    // olmadan kaybolur -> kullanici "kaldiraci degistiremiyorum"
+    // diyor. Bu yuzden eksik satirlar dosyanin sonuna EKLENIR.
+    $env_lines = array(
+        'FUTURES_ENABLED' => $enabled !== null
+            ? ($enabled ? 'true' : 'false') : null,
+        'LEVERAGE' => $leverage !== null ? (string)$leverage : null,
+        'MARGIN_MODE' => $margin_mode !== null ? $margin_mode : null,
+        'FUTURES_SYMBOL' => $symbol !== null && $symbol !== '' ? $symbol : null,
+    );
+
+    $appended = array();
+    foreach ($env_lines as $key => $value) {
+        if ($value === null) {
+            continue;
+        }
+        $pattern = '/^' . preg_quote($key, '/') . '=.*$/m';
+        if (preg_match($pattern, $env_content)) {
+            $env_content = preg_replace($pattern, $key . '=' . $value, $env_content);
+        } else {
+            // Satir yok -> dosyanin sonuna ekle
+            $env_content = rtrim($env_content, "\r\n") . "\n" . $key . '=' . $value . "\n";
+            $appended[] = $key;
+        }
     }
-    if ($leverage !== null) {
-        $env_content = preg_replace(
-            '/^LEVERAGE=.*$/m',
-            'LEVERAGE=' . $leverage,
-            $env_content
-        );
-    }
-    if ($margin_mode !== null) {
-        $env_content = preg_replace(
-            '/^MARGIN_MODE=.*$/m',
-            'MARGIN_MODE=' . $margin_mode,
-            $env_content
-        );
+
+    // ONEMLI (2026-12-19): Sembol degistiginde risk limitleri
+    // otomatik uyarlanir.
+    //
+    // Sorun: MAX_POSITION_BTC BTC'ye ozgudur. ETH'ye gecildiginde
+    // 0.0002 BTC x 1520 USDT = 0.30 USDT notional -> limit Binance
+    // minimumunun (21.34 USDT) cok altinda kalir ve bot hicbir zaman
+    // emir gonderemez.
+    //
+    // Cozum: Sembol degistiginde:
+    //   1) MAX_POSITION_USDT yoksa veya 0 ise -> bakiyeye gore
+    //      uygun bir deger hesaplanir (free x kaldirac, 2 pozisyon
+    //      icin paylasilir).
+    //   2) ORDER_AMOUNT_USDT -> sembolun minimum margin'ina gore
+    //      yukleltilir (Binance min notional / kaldirac).
+    $auto_notes = array();
+    if ($symbol !== null && $symbol !== '' && $symbol !== $old_symbol) {
+        $lev_eff = $leverage !== null ? $leverage
+            : (int)(env_value('LEVERAGE', '1') ?: 1);
+        if ($lev_eff < 1) {
+            $lev_eff = 1;
+        }
+
+        // Yeni sembolun Binance minimum gereksinimleri
+        $cat = futures_symbol_catalog();
+        $min_margin = 0.0;
+        $min_notional = 0.0;
+        foreach ($cat['symbols'] as $s) {
+            if ($s['symbol'] === $symbol) {
+                $min_margin = (float)$s['min_margin'];
+                $min_notional = (float)$s['min_notional'];
+                break;
+            }
+        }
+
+        $free_bal = (float)$cat['balance'];
+
+        // --- ORDER_AMOUNT_USDT: min margin'in uzerine cik ---
+        if ($min_margin > 0) {
+            $current_order = (float)(env_value('ORDER_AMOUNT_USDT', '5') ?: 5);
+            $needed = $min_margin * 1.15;   // %15 emniyet payi
+            if ($needed < $current_order) {
+                $needed = $current_order;
+            }
+            if ($needed > $free_bal * $lev_eff && $free_bal > 0) {
+                // Bakiyeyi asacakse bakiyeye sigacak sekilde kisalt
+                $needed = max($min_margin, $free_bal * $lev_eff);
+            }
+            $new_order = round($needed, 2);
+            if ($new_order > 0 && $new_order != $current_order) {
+                $env_content = (preg_match('/^ORDER_AMOUNT_USDT=.*$/m', $env_content))
+                    ? preg_replace('/^ORDER_AMOUNT_USDT=.*$/m',
+                                   'ORDER_AMOUNT_USDT=' . $new_order, $env_content)
+                    : rtrim($env_content, "\r\n") . "\nORDER_AMOUNT_USDT=" . $new_order . "\n";
+                $auto_notes[] = 'ORDER_AMOUNT_USDT=' . $new_order
+                    . ' (min margin ' . round($min_margin, 2) . ' USDT)';
+            }
+        }
+
+        // --- MAX_POSITION_USDT: 2 pozisyona sigacak sekilde ---
+        if ($min_notional > 0) {
+            $current_max = (float)(env_value('MAX_POSITION_USDT', '0') ?: 0);
+            $suggest = $min_notional * 2;   // en az 2 pozisyon
+            if ($free_bal > 0) {
+                $by_balance = $free_bal * $lev_eff;
+                if ($by_balance < $suggest) {
+                    $suggest = $by_balance;
+                }
+            }
+            $suggest = round($suggest, 2);
+            if ($suggest > 0 && ($current_max <= 0 || $current_max < $suggest)) {
+                $env_content = (preg_match('/^MAX_POSITION_USDT=.*$/m', $env_content))
+                    ? preg_replace('/^MAX_POSITION_USDT=.*$/m',
+                                   'MAX_POSITION_USDT=' . $suggest, $env_content)
+                    : rtrim($env_content, "\r\n") . "\nMAX_POSITION_USDT=" . $suggest . "\n";
+                $auto_notes[] = 'MAX_POSITION_USDT=' . $suggest
+                    . ' (min notional ' . $min_notional . ' USDT)';
+            }
+        }
     }
 
     if (@file_put_contents($env_file, $env_content, LOCK_EX) === false) {
@@ -1008,6 +1554,9 @@ if ($path === '/api/futures/config') {
         'enabled' => $enabled,
         'leverage' => $leverage,
         'margin_mode' => $margin_mode,
+        'symbol' => $symbol,
+        'appended' => $appended,
+        'auto_adjustments' => $auto_notes,
         'restart_required' => true,
         'message' => 'Ayarlar guncellendi. Bot yeniden baslatilacak.'
     ]);

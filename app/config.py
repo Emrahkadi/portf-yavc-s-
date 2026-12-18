@@ -164,6 +164,13 @@ class Config:
     # ---- Binance Futures (kaldiracli) ----
     FUTURES_ENABLED = os.getenv("FUTURES_ENABLED", "false").lower() == "true"
     FUTURES_SYMBOL = os.getenv("FUTURES_SYMBOL", "BTC/USDT:USDT")
+    # Coin secimi: dashboard'dan secilen sembol listesi (virgulle ayrilir).
+    # Her biri ccxt perpetual formatinda olmali, orn. "ETH/USDT:USDT".
+    # BOS string ise Binance'in PERPETUAL sembol listesinden otomatik
+    # secilir (fiyat/balancesa gore uygun olanlar).
+    FUTURES_SYMBOLS = [s.strip() for s in
+                        os.getenv("FUTURES_SYMBOLS", "").split(",")
+                        if s.strip()]
     LEVERAGE = int(os.getenv("LEVERAGE", "1"))
     MAX_LEVERAGE = int(os.getenv("MAX_LEVERAGE", "3"))
     MARGIN_MODE = os.getenv("MARGIN_MODE", "cross")          # cross | isolated

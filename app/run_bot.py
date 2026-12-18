@@ -154,7 +154,13 @@ class TradingBot:
             depth=Config.ORDERBOOK_DEPTH,
             imbalance_threshold=Config.ORDERBOOK_IMBALANCE_THRESHOLD)
         self.fifo = FifoTracker()
-        self.ws_feed = WebSocketFeed(symbols=Config.TRADING_SYMBOLS,
+        # WebSocket sembol listesi: futures modunda aktif sembol de eklenir.
+        # Aksi halde ws_feed.get_price(trading_symbol) None doner ve
+        # fiyat yine REST API'den alinir (calisir ama yavas).
+        _ws_symbols = list(Config.TRADING_SYMBOLS or [])
+        if Config.FUTURES_ENABLED and Config.FUTURES_SYMBOL not in _ws_symbols:
+            _ws_symbols.append(Config.FUTURES_SYMBOL)
+        self.ws_feed = WebSocketFeed(symbols=_ws_symbols,
                                      enabled=Config.WEBSOCKET_ENABLED)
 
         # --- Risk & yonetim motorlari ---
@@ -221,6 +227,11 @@ class TradingBot:
                 self.position_mgr.exchange = self.exchange
                 # Futures sembolunu kullan
                 self.trading_symbol = Config.FUTURES_SYMBOL
+                # ONEMLI: Analyzer'in sembol parametresi de esitlenmeli.
+                # Aksi halde analyzer Config.SYMBOL (spot BTC/USDT)
+                # mumlarini analyze eder ve grid araligi yanlis coin icin
+                # hesaplanir (orn. ETH fiyatina BTC gridi).
+                self.analyzer.symbol = self.trading_symbol
 
         else:
             raise ValueError("Gecersiz mod: {0}".format(self.mode))
@@ -228,7 +239,7 @@ class TradingBot:
         self.strategy = GridStrategy()
 
         # Analiz verisini yükle
-        self.analyzer.fetch_analysis_data()
+        self.analyzer.fetch_analysis_data(self.trading_symbol)
 
         # Başlangıç grid hesapla
         self._update_grid()
@@ -337,7 +348,7 @@ class TradingBot:
 
             if self.db:
                 try:
-                    db_open = self.db.open_positions()
+                    db_open = self.db.open_positions(self.trading_symbol)
                     if db_open:
                         log.warning("[GRID] MUTABAKAT: DB'de {0} acik pozisyon var "
                                     "ama borsada BTC yok - kayitlar temizleniyor".format(
@@ -365,7 +376,9 @@ class TradingBot:
         db_positions = []
         if self.db:
             try:
-                db_positions = self.db.open_positions()
+                # ONEMLI: Sembol filtresi. Coin secimi ile sembol
+                # degistiginde eski coin'in pozisyonlari yuklenmemeli.
+                db_positions = self.db.open_positions(self.trading_symbol)
             except Exception:
                 db_positions = []
 
@@ -486,7 +499,8 @@ class TradingBot:
         if self.db:
             try:
                 self.db.open_position(best.index, best.side, price, pos_amount,
-                                      status='reconciled')
+                                      status='reconciled',
+                                      symbol=self.trading_symbol)
             except Exception as e:
                 log.warning("[DB] Mutabakat pozisyonu kaydedilemedi: {0}".format(e))
 
@@ -1006,10 +1020,11 @@ class TradingBot:
             self._sync_exchange_history()
 
         # 2. Analiz verisi tazele (canli modda her dongu, paper'da aralikli)
+        # Sembol her zaman aktif trading sembolune bagli olmalidir.
         if self.mode == 'live':
-            self.analyzer.fetch_analysis_data()
+            self.analyzer.fetch_analysis_data(self.trading_symbol)
         elif self.mode == 'paper' and self.cycle_count % 4 == 1:
-            self.analyzer.fetch_analysis_data()
+            self.analyzer.fetch_analysis_data(self.trading_symbol)
 
         # 3. Grid guncelle - SADECE baslangicta veya buyuk degisiklikte
         # (cok sık guncelleme acik pozisyonlari bozuyor)
@@ -1618,9 +1633,22 @@ class TradingBot:
                 if cfg_max_usdt > 0:
                     max_notional = cfg_max_usdt
                 else:
-                    # Limit tanimli degilse: kaldiracli toplam risk limiti.
-                    # Margin = MAX_POSITION_BTC * fiyat (temel pozisyon) x kaldirac
-                    max_notional = (Config.MAX_POSITION * price * leverage)
+                    # ONEMLI: BTC tabanli limit (MAX_POSITION_BTC) alt
+                    # coinlerde anlamsizdir. orn. MAX_POSITION_BTC=0.0002,
+                    # ETH fiyati 1520 -> 0.0002 x 1520 x 3 = 0.91 USDT,
+                    # ama ETH'nin Binance minimumu 21.34 USDT. Limit
+                    # minimuma yukseltilse bile kullanici bakiyesi
+                    # (orn. 20.94 USDT) bu notional'i kaldiramaz.
+                    # Bu yuzden limit serbest bakiyeye gore belirlenir:
+                    # en fazla free x kaldirac (marginin tamamini kullan).
+                    try:
+                        free_bal = float(balance.get('free') or 0)
+                    except Exception:
+                        free_bal = 0.0
+                    if free_bal > 0:
+                        max_notional = free_bal * leverage
+                    else:
+                        max_notional = (Config.MAX_POSITION * price * leverage)
 
                 # KRITIK: Limit, Binance minimum notional'inin ALTINDA
                 # olamaz. Aksi halde bot hicbir zaman emir gonderemez
@@ -1909,7 +1937,8 @@ class TradingBot:
             if self.db:
                 try:
                     self.db.open_position(level.index, level.side,
-                                         fill_price, filled_amount)
+                                         fill_price, filled_amount,
+                                         symbol=self.trading_symbol)
                     self.db.add_bot_trade({
                         'time': datetime.now().strftime('%H:%M:%S'),
                         'side': level.side,
@@ -1919,6 +1948,7 @@ class TradingBot:
                         'reason': 'GRID_L{0}'.format(level.index),
                         'closed': False,
                         'level_index': level.index,
+                        'symbol': self.trading_symbol,
                     })
                     self._log_event('open',
                                     'Seviye {0} {1} @ {2:.2f}'.format(

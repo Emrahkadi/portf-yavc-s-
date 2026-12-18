@@ -28,6 +28,11 @@ class Exchange:
         self.price_step = None
         self.watch_mode = False
         self._last_price = 0
+        # Binance -2015 (yetki/IP) hatasi durumunda emir gonderimini
+        # durdururuz: ayni hatayi saniyede bir kez tekrarlamak Binance
+        # IP ban riski yaratir ve gerekirse islem yapilamaz.
+        self.permission_error = None
+        self._perm_error_logged = False
         self.connect()
 
     def connect(self):
@@ -411,6 +416,9 @@ class Exchange:
 
     def create_order(self, symbol, side, amount, price=None, type='limit'):
         """Emir olustur - guvenlik kontrolleri ile"""
+        # Yetki hatasi varsa emir gonderme (Binance IP ban riski)
+        if self.permission_error:
+            return None
         try:
             errors, rounded_amount, rounded_price = self.validate_order(
                 symbol, side, amount, price or 0)
@@ -439,12 +447,35 @@ class Exchange:
         except ccxt.InvalidOrder as e:
             log.error("[HATA] Gecersiz emir: {0}".format(e))
             return None
-        except ccxt.NetworkError as e:
-            log.error("[HATA] Ag hatasi: {0}".format(e))
-            return None
         except Exception as e:
+            self._handle_permission_error(e)
             log.error("[HATA] Emir hatasi: {0}".format(e))
             return None
+
+    def _handle_permission_error(self, exc):
+        """
+        Binance -2015 (Invalid API-key, IP, or permissions) tespiti.
+
+        ccxt bu hatayi AuthenticationError, DDoSProtection veya NetworkError
+        olarak siniflandirabilir. Hata metninde '-2015' gecerse bu, bakiye
+        OK ama ISLEM YETKISI eksik (Binance panelinde
+        "Enable Spot & Margin Trading" kapali) demektir.
+
+        Bu durumda emir gonderimi durdurulur: ayni hatanin tekrar tekrar
+        atilmasi Binance tarafinda IP ban riski yaratir.
+        """
+        msg = str(exc)
+        if '-2015' not in msg and '2015' not in msg:
+            return False
+        self.permission_error = msg
+        if not self._perm_error_logged:
+            self._perm_error_logged = True
+            log.error(
+                "[HATA] Binance -2015: API anahtari ISLEM YETKISINE sahip degil "
+                "(bakiye okunabiliyor, emir gonderilemiyor). "
+                "Binance panelinde 'Enable Spot & Margin Trading' acik olmali. "
+                "Emir gonderimi durduruldu.")
+        return True
 
     def cancel_order(self, order_id, symbol=None):
         """Emir iptal"""

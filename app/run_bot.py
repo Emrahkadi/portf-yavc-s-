@@ -775,6 +775,7 @@ class TradingBot:
         state.update(
             price=round(price, 2),
             balance=round(balance['total'], 2),
+            permission_error=getattr(self.exchange, 'permission_error', None),
             profit=round(stats['profit'], 2),
             profit_pct=round(stats['profit_pct'], 2),
             daily_pnl=round(stats.get('daily_pnl', 0), 2),

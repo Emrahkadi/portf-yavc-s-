@@ -577,7 +577,12 @@ async function update() {
             (risk.can_trade
                 ? '<span class="profit">Islem yapabilir</span>'
                 : '<span class="loss">Duraklatildi</span>') +
-            '</div>'
+            '</div>' +
+            (d.permission_error
+                ? '<div class="loss" style="margin-top:8px">&#9888; Binance yetki hatasi (-2015): ' +
+                  'bakiye okunuyor ama emir gonderilemiyor. Binance panelinde ' +
+                  '<b>Enable Spot &amp; Margin Trading</b> acik olmali.</div>'
+                : '')
         ].join('');
 
         // Grid kutusu

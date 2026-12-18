@@ -444,6 +444,11 @@ async function update() {
             window.location.href = '/login.php?next=' + encodeURIComponent(location.pathname);
             return;
         }
+        if (res.status === 429) {
+            // Rate limit - hata sayma, sadece bir sonraki turda tekrar dene
+            await new Promise(function (r) { setTimeout(r, 3000); });
+            return;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
 
         const d = await res.json();
@@ -919,6 +924,9 @@ async function update() {
         if (fetchFailures === 3) {
             showToast('Sunucu baglantisi sorunu - yeniden deneniyor', 'error');
         }
+        // 429 = rate limit. Bu bir hata degil, sunucu cok istek aldigini
+        // soyluyor. Agresif backoff yapmak yerine sadece birak ve
+        // bir sonraki turda tekrar dene.
         const st = document.getElementById('status');
         if (st && fetchFailures > 5) {
             st.textContent = 'Baglanti hatasi';
@@ -1287,9 +1295,10 @@ document.addEventListener('DOMContentLoaded', function () {
     // Akilli yenileme: hata durumunda yavaslar
     function scheduleUpdate() {
         clearTimeout(refreshTimer);
+        // Normal aralik 5 sn (2 sn sunucu rate-limit'ine takiliyordu -> 429)
         const delay = fetchFailures > 0
-            ? Math.min(30000, 2000 * Math.pow(2, fetchFailures))
-            : 2000;
+            ? Math.min(60000, 5000 * Math.pow(2, fetchFailures))
+            : 5000;
         refreshTimer = setTimeout(function () {
             if (!visibilityPaused) update();
             scheduleUpdate();

@@ -351,6 +351,36 @@ class TradingBot:
         log.warning("[GRID] MUTABAKAT: Seviye {0} gercek pozisyon olarak yuklendi "
                     "- {1:.6f} BTC @ {2:.2f}".format(best.index, btc_balance, price))
 
+        # Bu pozisyonu ISLEM GECMISI'ne de ekle. Yoksa dashboard'da
+        # "Henuz islem yok" gorunur ve kullanici borsada BTC oldugunu
+        # gorup bot'un neden bos durdugunu anlamaz.
+        # TEKRAR KONTROLU: her yeniden baslatmada ayni pozisyon icin
+        # yeni kayit eklenmesin (islem gecmisi duplicate ile dolar).
+        reason_tag = 'GRID_L{0}_RECONCILE'.format(best.index)
+        try:
+            existing = state.data.get('trades', [])
+            already = any(
+                (tr.get('reason') or '').startswith('GRID_L{0}_RECONCILE'.format(best.index))
+                and tr.get('closed') is not True
+                for tr in existing
+            )
+            if already:
+                log.info("[GRID] Mutabakat pozisyonu islem gecmisinde zaten var "
+                        "(duplicate eklenmedi)")
+            else:
+                state.add_trade({
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'side': 'buy',
+                    'price': round(price, 2),
+                    'amount': round(btc_balance, 6),
+                    'profit': 0,
+                    'reason': reason_tag,
+                    'closed': False
+                })
+                log.info("[GRID] Mutabakat pozisyonu islem gecmisine eklendi")
+        except Exception as e:
+            log.warning("[GRID] Islem gecmisine eklenemedi: {0}".format(e))
+
     def _update_grid_pnl(self, price):
         """Acik grid pozisyonlarinin PnL'sini guncelle"""
         for level in self.grid_engine.get_open_levels():
@@ -465,13 +495,39 @@ class TradingBot:
         warnings = []
 
         balance = self.exchange.get_balance()
-        if not self.watch_mode:
-            if balance['total'] < 20:
-                errors.append("Bakiye cok az: {0:.2f} USDT".format(balance['total']))
 
+        # TOPLAM VARLIK (equity): sadece USDT'ye bakmak yaniltici.
+        # Bot BTC tutiyorsa o da varliktir. Ornegin bakiye 5 USDT +
+        # 0.00036 BTC (~15.8 USDT) => toplam ~21 USDT.
+        # Sadece USDT'ye bakan kontrol bu durumu "bakiye cok az" sayip
+        # botu olduruyordu (ve borsadaki BTC hic kapanmiyordu).
+        equity = balance['total']
+        try:
+            btc_qty = float(self.exchange.get_btc_balance() or 0)
+            ticker = self.exchange.get_ticker(self.trading_symbol)
+            btc_price = float(ticker['last']) if ticker else 0.0
+            if btc_price > 0:
+                equity += btc_qty * btc_price
+        except Exception:
+            pass
+
+        if not self.watch_mode:
+            if equity < 20:
+                errors.append("Toplam varlik cok az: {0:.2f} USDT "
+                              "({1:.2f} USDT + {2:.6f} BTC)".format(
+                                  equity, balance['total'], btc_qty))
+            elif balance['total'] < 10 and btc_qty <= 0:
+                warnings.append("Alim icin kullanilabilir USDT dusuk: {0:.2f}".format(
+                    balance['total']))
+
+            # Alim yapilacak kadar USDT yoksa bu bir HATA degil - bot
+            # mevcut pozisyonlari kapatmaya devam edebilir. Sadece alim
+            # engellenir. Botu tumden oldurmek, borsadaki BTC'nin
+            # hic kapanmamasi demektir.
             if Config.ORDER_AMOUNT > balance['free']:
-                errors.append("Emir tutari bakiyeden yuksek: {0} > {1:.2f}".format(
-                    Config.ORDER_AMOUNT, balance['free']))
+                warnings.append("Emir tutari bakiyeden yuksek: {0} > {1:.2f} "
+                               "(alim yapilamaz, satis yapilabilir)".format(
+                                   Config.ORDER_AMOUNT, balance['free']))
         else:
             log.info("[WATCH] Preflight bakiye kontrolu atlandi (0 USDT olsa bile izlenebilir)")
 
@@ -483,9 +539,10 @@ class TradingBot:
                 warnings.append("Canli modda emir tutari yuksek: {0} USDT".format(
                     Config.ORDER_AMOUNT))
 
-            if Config.DAILY_LOSS_LIMIT > balance['total'] * 0.1:
-                warnings.append("Gunluk kayip limiti bakiyenin %10'unu asiyor: {0} USDT".format(
-                    Config.DAILY_LOSS_LIMIT))
+            if Config.DAILY_LOSS_LIMIT > equity * 0.1:
+                warnings.append("Gunluk kayip limiti varligin %10'unu asiyor: {0} USDT "
+                                "(varlik {1:.2f})".format(
+                                    Config.DAILY_LOSS_LIMIT, equity))
 
         if Config.DYNAMIC_GRID and self.grid_info['lower'] <= 0:
             warnings.append("Dinamik grid hesaplanamadi, sabit grid kullanilacak")
@@ -495,6 +552,10 @@ class TradingBot:
 
         for err in errors:
             log.error("[HATA] {0}".format(err))
+
+        # main() bu listeyi kullanarak "fatal" mi "yumuşak" mi oldugunu
+        # ayirt ediyor.
+        self._preflight_errors = list(errors)
 
         return len(errors) == 0
 
@@ -1076,9 +1137,14 @@ class TradingBot:
                 # Rezerv: gercek tutar + %5 pay
                 required = order_amount * 1.05
                 if balance['free'] < required:
-                    log.warning("[GRID] Bakiye yetersiz (rezervli): {0:.2f} < {1:.2f} - "
-                                "Seviye {2} atlandi".format(
-                                    balance['free'], required, level.index))
+                    # Tekrarlanan log spam'i onle - sadece bakiye degisince logla
+                    if not getattr(self, '_warned_grid_balance', False) or \
+                            abs(balance['free'] - getattr(self, '_grid_balance_free', 0)) > 0.5:
+                        self._warned_grid_balance = True
+                        self._grid_balance_free = balance['free']
+                        log.warning("[GRID] Alim icin USDT yetersiz: {0:.2f} < {1:.2f} "
+                                    "- Seviye {2} atlandi (bot calismaya devam eder)".format(
+                                        balance['free'], required, level.index))
                     break
 
             # Pozisyon boyutu kontrolu
@@ -1210,10 +1276,13 @@ class TradingBot:
                                 total_btc, amount, Config.MAX_POSITION, level.index))
                 return
             bal_now = self.exchange.get_balance()
-            if bal_now['free'] < order_amount * 1.05:
-                log.warning("[GRID] Bakiye yetersiz (rezervli): {0:.2f} < {1:.2f} - "
+            # order_amount bu fonksiyonda tanimli degil (disaridan geliyor) -
+            # grid engine'in gecerli tutarini kullan.
+            eff_order_amount = self.grid_engine.order_amount
+            if bal_now['free'] < eff_order_amount * 1.05:
+                log.warning("[GRID] Alim icin USDT yetersiz (rezervli): {0:.2f} < {1:.2f} - "
                             "Seviye {2} atlandi".format(
-                                bal_now['free'], order_amount * 1.05, level.index))
+                                bal_now['free'], eff_order_amount * 1.05, level.index))
                 return
 
             order = self.exchange.create_order(
@@ -1645,10 +1714,25 @@ Ornekler:
     # Pre-flight kontrol
     print("\n[ONKONTROL] Guvenlik kontrolleri yapiliyor...")
     if not bot._preflight_check():
-        if args.mode == 'live' and not args.watch:
-            print("\n[HATA] Onkontrol basarisiz - canli mod baslatilmadi.\n")
+        # ONEMLI: Onkontrol basarisiz olsa bile canli modda botu TAMEN
+        # oldurmek yanlisti. Bot, borsada ACIK pozisyonlari kapatmak icin
+        # ayakta kalmalidir. Preflight hatasi:
+        #   - API anahtari eksik  -> GERCEKTEN durmali
+        #   - varlik yetersiz      -> sadece ALIM engellenmeli
+        # Onceki davranis: her yeniden baslatmada bot olup borsadaki BTC
+        # hic kapanmiyordu (sonsuz dongu).
+        fatal = True
+        for err in getattr(bot, '_preflight_errors', []):
+            if 'anahtar' in err.lower():
+                continue
+            fatal = False
+        if fatal and args.mode == 'live' and not args.watch:
+            print("\n[HATA] Onkontrol basarisiz (kritik) - canli mod baslatilmadi.\n")
             return
-        if args.watch:
+        if args.mode == 'live' and not args.watch:
+            print("\n[UYARI] Onkontrol uyarilari var - bot calismaya devam ediyor "
+                  "(yalnizca alim kisitli).\n")
+        elif args.watch:
             print("\n[WATCH] Onkontrol uyarilari var ama izleme modunda devam ediliyor.\n")
         else:
             print("\n[UYARI] Onkontrol uyarilari var, devam ediliyor.\n")

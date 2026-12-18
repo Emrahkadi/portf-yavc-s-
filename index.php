@@ -325,28 +325,66 @@ if ($path === '/api/binance/check') {
     // 2) Sunucu IP'si Binance'in gördugu IP ile ayni mi? (spot test order)
     // NOT: PERCENT_PRICE_BY_SIDE filtresi fiyatin piyasadan %5-15 uzerinde
     // olmamasi icin gercek piyasa fiyatini kullanmaliyiz.
-    $px = (float)trim((string)@file_get_contents(
-        'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT'));
-    if ($px <= 0) { $px = 40000.0; }
+    // ONEMLI: file_get_contents JSON dondurunce
+    //   {"symbol":"BTCUSDT","price":"44000.00"}
+    // (float) cast'i HER ZAMAN 0 verir (string'den once sayiya cikarilmaz).
+    // Bu yuzden 40000 fallback'i hep kullaniliyordu ve order/test
+    // yanlis sekilde "Filter failure: NOTIONAL" donuyordu.
+    $px = 0.0;
+    $px_raw = @file_get_contents(
+        'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT');
+    if ($px_raw !== false && $px_raw !== '') {
+        $px_json = json_decode((string)$px_raw, true);
+        if (is_array($px_json) && isset($px_json['price'])) {
+            $px = (float)$px_json['price'];
+        } else {
+            $px = (float)trim((string)$px_raw);
+        }
+    }
+    if ($px <= 0) {
+        // curl ile dene
+        $ch_px = curl_init('https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT');
+        curl_setopt_array($ch_px, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 10,
+        ]);
+        $px_raw2 = curl_exec($ch_px);
+        curl_close($ch_px);
+        if ($px_raw2 !== false) {
+            $px_json2 = json_decode((string)$px_raw2, true);
+            if (is_array($px_json2) && isset($px_json2['price'])) {
+                $px = (float)$px_json2['price'];
+            }
+        }
+    }
+    if ($px <= 0) { $px = 0.0; }
     $out['market_price'] = $px;
-    $test_price = number_format(round($px, 2), 2, '.', '');
+    $out['market_price_source'] = ($px > 0) ? 'live' : 'unavailable';
     $ts  = (int)round(microtime(true) * 1000);
-    $q2  = "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00012&price=$test_price&recvWindow=5000&timestamp=$ts";
-    $sig = hash_hmac('sha256', $q2, $secret);
-    $ch2 = curl_init($base . '/api/v3/order/test');
-    curl_setopt_array($ch2, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_POST           => true,
-        CURLOPT_TIMEOUT        => 15,
-        CURLOPT_POSTFIELDS     => $q2 . '&signature=' . $sig,
-        CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
-    ]);
-    $resp2 = curl_exec($ch2);
-    $code2 = (int)curl_getinfo($ch2, CURLINFO_HTTP_CODE);
-    curl_close($ch2);
-    $out['order_test_http'] = $code2;
-    $decoded2 = json_decode((string)$resp2, true);
-    $out['order_test'] = is_array($decoded2) ? $decoded2 : substr((string)$resp2, 0, 400);
+    if ($px > 0) {
+        $test_price = number_format(round($px, 2), 2, '.', '');
+        $q2  = "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00012&price=$test_price&recvWindow=5000&timestamp=$ts";
+        $sig = hash_hmac('sha256', $q2, $secret);
+        $ch2 = curl_init($base . '/api/v3/order/test');
+        curl_setopt_array($ch2, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_TIMEOUT        => 15,
+            CURLOPT_POSTFIELDS     => $q2 . '&signature=' . $sig,
+            CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+        ]);
+        $resp2 = curl_exec($ch2);
+        $code2 = (int)curl_getinfo($ch2, CURLINFO_HTTP_CODE);
+        curl_close($ch2);
+        $out['order_test_http'] = $code2;
+        $decoded2 = json_decode((string)$resp2, true);
+        $out['order_test'] = is_array($decoded2) ? $decoded2 : substr((string)$resp2, 0, 400);
+    } else {
+        // Fiyat alinamadi - order/test anlamli olmaz (yanlis fiyat ile
+        // PERCENT_PRICE_BY_SIDE filtresine takilir ve hatali sonuc verir).
+        $out['order_test_http'] = 0;
+        $out['order_test'] = 'market price alinamadi - test atlandi';
+    }
 
     // 3) Imzali hesap sorgusu - fetch_balance'in yaptigi istek
     $ts3 = (int)round(microtime(true) * 1000);

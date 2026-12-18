@@ -407,6 +407,18 @@ class Exchange:
 
         balance = self.get_balance()
         if side == 'buy' and balance['free'] < cost * 1.005:
+            # Ayni mesaj her dongude tekrarlanmasin - sadece ilk kez ve
+            # bakiye belirgin degistiginde logla (spam ve log dosyasi buyumesi).
+            btc_bal = self.get_btc_balance()
+            equity = balance['total'] + (btc_bal * ref_price if ref_price > 0 else 0)
+            if not getattr(self, '_warned_low_balance', False) or \
+                    abs(equity - getattr(self, '_low_balance_equity', 0)) > 1.0:
+                self._warned_low_balance = True
+                self._low_balance_equity = equity
+                log.warning("[BKIYE] Alim icin yetersiz USDT: {0:.2f} < {1:.2f} "
+                            "(toplam varlik {2:.2f} USDT). Bot calismaya devam eder, "
+                            "satis yapabilir.".format(
+                                balance['free'], cost * 1.005, equity))
             errors.append("Bakiye yetersiz: {0:.2f} < {1:.2f}".format(
                 balance['free'], cost * 1.005))
 

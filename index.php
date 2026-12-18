@@ -323,14 +323,22 @@ if ($path === '/api/binance/check') {
     }
 
     // 2) Sunucu IP'si Binance'in gördugu IP ile ayni mi? (spot test order)
+    // NOT: PERCENT_PRICE_BY_SIDE filtresi fiyatin piyasadan %5-15 uzerinde
+    // olmamasi icin gercek piyasa fiyatini kullanmaliyiz.
+    $px = (float)trim((string)@file_get_contents(
+        'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT'));
+    if ($px <= 0) { $px = 40000.0; }
+    $out['market_price'] = $px;
+    $test_price = number_format(round($px, 2), 2, '.', '');
     $ts  = (int)round(microtime(true) * 1000);
-    $sig = hash_hmac('sha256', "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00001&price=100&recvWindow=5000&timestamp=$ts", $secret);
+    $q2  = "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00012&price=$test_price&recvWindow=5000&timestamp=$ts";
+    $sig = hash_hmac('sha256', $q2, $secret);
     $ch2 = curl_init($base . '/api/v3/order/test');
     curl_setopt_array($ch2, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST           => true,
         CURLOPT_TIMEOUT        => 15,
-        CURLOPT_POSTFIELDS     => "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00001&price=100&recvWindow=5000&timestamp=$ts&signature=$sig",
+        CURLOPT_POSTFIELDS     => $q2 . '&signature=' . $sig,
         CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
     ]);
     $resp2 = curl_exec($ch2);

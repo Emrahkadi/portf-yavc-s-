@@ -50,6 +50,14 @@ data/ratelimit/
 *.sqlite
 *.sqlite3
 
+# app/ altindaki runtime state (bot calistiginda uretilir)
+app/data/
+app/.port
+app/logs/
+
+# Ekran goruntuleri (belge disi)
+screenshots/
+
 # Web dashboard dosyalari (public_html/web -> PHP dashboard)
 web/app.js
 web/index.html

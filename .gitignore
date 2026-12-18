@@ -55,6 +55,13 @@ app/data/
 app/.port
 app/logs/
 
+# SQLite veritabani (runtime verisi - sunucuda olusur)
+*.db
+*.db-wal
+*.db-shm
+data/bot.db
+app/data/bot.db
+
 # Ekran goruntuleri (belge disi)
 screenshots/
 

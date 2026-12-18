@@ -12,7 +12,7 @@ from bot.logger import log
 class RiskManager:
     """Risk kontrolü"""
 
-    def __init__(self):
+    def __init__(self, db=None):
         self.daily_loss = 0.0
         self.daily_profit = 0.0
         self.daily_reset = date.today()
@@ -24,6 +24,14 @@ class RiskManager:
         self.max_consecutive_losses = 0
         self.total_profit = 0.0
         self.watch_mode = False
+
+        # --- Kalici depolama (SQLite) ---
+        # ONEMLI: Risk sayaclari restart'ta hafizada kayboluyordu.
+        # Bu durumda MAX_DAILY_TRADES / MAX_CONSECUTIVE_LOSSES
+        # limitleri her restart'ta sifirlaniyor ve BOT RISK KORUMASINI
+        # ATLIYORDU. Sayaclar artik DB'den geri yuklenir.
+        self.db = db
+        self._load_counters()
 
         # --- Max drawdown ---
         self.equity_peak = 0.0        # En yuksek bakiye (equity)
@@ -48,6 +56,52 @@ class RiskManager:
             self.daily_trades = 0
             self.consecutive_losses = 0
             self.daily_reset = today
+            self._save_counters()
+
+    # ------------------------------------------------------------------
+    # Kalici sayaclar (SQLite)
+    # ------------------------------------------------------------------
+    def _load_counters(self):
+        """Risk sayaclarini DB'den geri yukle"""
+        if not self.db:
+            return
+        try:
+            c = self.db.get_risk_counters()
+            if not c:
+                return
+            self.daily_loss = float(c.get('daily_loss', 0) or 0)
+            self.daily_profit = float(c.get('daily_pnl', 0) or 0)
+            self.daily_trades = int(c.get('daily_trades', 0) or 0)
+            self.consecutive_losses = int(c.get('consecutive_losses', 0) or 0)
+            self.total_trades = int(c.get('total_trades', 0) or 0)
+            self.total_profit = float(c.get('total_profit', 0) or 0)
+            self.winning_trades = int(c.get('wins', 0) or 0)
+            self.losing_trades = int(c.get('losses', 0) or 0)
+            log.info("🗄️ Risk sayaclari yuklendi: {0} islem (bugun {1}), "
+                     "{2} ardışık kayıp".format(
+                         self.total_trades, self.daily_trades,
+                         self.consecutive_losses))
+        except Exception as e:
+            log.warning("[DB] Risk sayaclari yuklenemedi: {0}".format(e))
+
+    def _save_counters(self):
+        """Risk sayaclarini DB'ye yaz"""
+        if not self.db:
+            return
+        try:
+            self.db.save_risk_counters({
+                'counter_date': date.today().strftime('%Y-%m-%d'),
+                'daily_trades': self.daily_trades,
+                'daily_loss': self.daily_loss,
+                'daily_pnl': self.daily_profit,
+                'consecutive_losses': self.consecutive_losses,
+                'total_trades': self.total_trades,
+                'total_profit': self.total_profit,
+                'wins': self.winning_trades,
+                'losses': self.losing_trades,
+            })
+        except Exception as e:
+            log.warning("[DB] Risk sayaclari kaydedilemedi: {0}".format(e))
 
     # ------------------------------------------------------------------
     # Max drawdown
@@ -223,6 +277,8 @@ class RiskManager:
             self.consecutive_losses += 1
             self.max_consecutive_losses = max(self.max_consecutive_losses, self.consecutive_losses)
             log.warning(f"❌ Zararlı işlem: {profit:.2f} USDT (Ardışık: {self.consecutive_losses})")
+        # Kalici kayit - restart limitleri atlamasin
+        self._save_counters()
 
     def register_open(self):
         """
@@ -234,6 +290,7 @@ class RiskManager:
         """
         self.reset_daily()
         self.daily_trades += 1
+        self._save_counters()
         log.info("📊 Günlük işlem: {0}/{1}".format(
             self.daily_trades, Config.MAX_DAILY_TRADES))
 

@@ -541,6 +541,32 @@ class Exchange:
             log.error("[HATA] Acik emirler alinamadi: {0}".format(e))
             return []
 
+    def fetch_trade_history(self, symbol=None, limit=50):
+        """
+        Borsadaki GERCEK islem gecmisini getir.
+
+        Neden bu onemli: botun kendi ic hafizasi restart'ta silinir ve
+        borsada olan emirler dashboard'da gorunmez. Kaynak olarak
+        BORSA kullanilirsa gecmis her zaman dogru ve kalicidir.
+        """
+        symbol = symbol or self.symbol
+        try:
+            trades = self.exchange.fetch_my_trades(symbol, limit)
+        except Exception as e:
+            log.error("[HATA] Islem gecmisi alinamadi: {0}".format(e))
+            return []
+        return trades or []
+
+    def fetch_order_history(self, symbol=None, limit=50):
+        """Borsadaki emir gecmisi (dolu/iptal) - fiyat + toplam tutar"""
+        symbol = symbol or self.symbol
+        try:
+            orders = self.exchange.fetch_my_orders(symbol, limit)
+        except Exception as e:
+            log.error("[HATA] Emir gecmisi alinamadi: {0}".format(e))
+            return []
+        return orders or []
+
     def cancel_all_orders(self, symbol=None):
         """Tum acik emirleri iptal - EMERGENCY STOP"""
         symbol = symbol or self.symbol

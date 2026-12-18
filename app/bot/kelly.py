@@ -82,8 +82,15 @@ class KellySizer:
         if avg_win <= 0 or avg_loss <= 0 or win_rate_pct <= 0:
             base = base_amount if base_amount else Config.ORDER_AMOUNT
             amount = min(base, balance * self.max_cap_pct)
-            amount = max(amount, self.min_amount) if amount >= self.min_amount else 0.0
-            info['reason'] = 'yetersiz veri - varsayilan'
+            # ONEMLI: Cap ile kuculen tutar minimumun altinda kalinca
+            # 0 donmek "emir tutari 0" hatasina yol acardi ve bot
+            # hic emir gondermiyordu. Bunun yerine taban tutar kullanilir
+            # (Binance MIN_NOTIONAL = 5 USDT).
+            if amount < self.min_amount:
+                amount = base
+                info['reason'] = 'yetersiz veri - taban tutar'
+            else:
+                info['reason'] = 'yetersiz veri - varsayilan'
             info['capped'] = True
             self.last_size = amount
             return (amount, info)
@@ -95,7 +102,9 @@ class KellySizer:
             # Beklenen zarar - minimum tutarla devam et ya da dur
             base = base_amount if base_amount else Config.ORDER_AMOUNT
             amount = min(base, balance * self.max_cap_pct)
-            info['reason'] = 'kelly <= 0 (riskli) - minimum tutar'
+            if amount < self.min_amount:
+                amount = base
+            info['reason'] = 'kelly <= 0 (riskli) - taban tutar'
             info['capped'] = True
             self.last_size = amount
             return (amount, info)
@@ -121,8 +130,13 @@ class KellySizer:
 
         # Minimum emir tutari (Binance 5 USDT)
         if amount < self.min_amount:
-            info['reason'] = 'min tutarin altinda ({0:.2f})'.format(amount)
-            amount = 0.0
+            # ONEMLI: 0 donmek yerine TABAN tutari kullan. 0 tutarla
+            # emir gondermek "Miktar 0.0 minimum altinda" hatasina
+            # yol acardi ve bot hic islem yapmiyordu.
+            base = base_amount if base_amount else Config.ORDER_AMOUNT
+            amount = base
+            info['reason'] = 'kelly cap altinda - taban tutar'
+            info['capped'] = True
         else:
             amount = round(amount, 2)
             if not info['reason']:

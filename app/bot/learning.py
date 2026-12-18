@@ -54,28 +54,61 @@ class OnlineLearner:
     # ---------------- Durum kaydetme ----------------
 
     def _load_state(self):
+        # ONEMLI: Once SQLite'a bak. DB restart'larda modeli korur.
+        # JSON dosyasi yedek olarak kalir (migration / geri donus).
+        data = None
         try:
-            if os.path.exists(self.state_file):
-                with open(self.state_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-
-                self.signal_stats = data.get('signal_stats', self.signal_stats)
-                self.weights = np.array(data.get('weights', list(self.weights)))
-                self.samples = deque(data.get('samples', []), maxlen=500)
-                log.info("[ML] Kayitli model yuklendi")
+            from bot.database import get_db
+            db = get_db()
+            if db:
+                data = db.get_model_state('learning')
+                if data:
+                    log.info("[DB] Ogrenme modeli DB'den yuklendi")
         except Exception as e:
-            log.warning("[ML] Model yuklenemedi: {0}".format(e))
+            log.warning("[DB] Ogrenme modeli DB'den yuklenemedi: {0}".format(e))
+
+        if not data:
+            try:
+                if os.path.exists(self.state_file):
+                    with open(self.state_file, 'r', encoding='utf-8') as f:
+                        data = json.load(f)
+                    log.info("[ML] Kayitli model yuklendi (JSON)")
+            except Exception as e:
+                log.warning("[ML] Model yuklenemedi: {0}".format(e))
+
+        if not data:
+            return
+
+        try:
+            self.signal_stats = data.get('signal_stats', self.signal_stats)
+            self.weights = np.array(data.get('weights', list(self.weights)))
+            self.samples = deque(data.get('samples', []), maxlen=500)
+        except Exception as e:
+            log.warning("[ML] Model verisi bozuk: {0}".format(e))
 
     def _save_state(self):
+        payload = {
+            'signal_stats': self.signal_stats,
+            'weights': list(map(float, self.weights)),
+            'samples': list(self.samples),
+            'updated_at': datetime.now().isoformat()
+        }
+        # Once DB'ye yaz (kalici kaynak)
         try:
-            os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+            from bot.database import get_db
+            db = get_db()
+            if db:
+                db.set_model_state('learning', payload)
+        except Exception as e:
+            log.warning("[DB] Ogrenme modeli kaydedilemedi: {0}".format(e))
+
+        # JSON yedek
+        try:
+            d = os.path.dirname(self.state_file)
+            if d:
+                os.makedirs(d, exist_ok=True)
             with open(self.state_file, 'w', encoding='utf-8') as f:
-                json.dump({
-                    'signal_stats': self.signal_stats,
-                    'weights': list(map(float, self.weights)),
-                    'samples': list(self.samples),
-                    'updated_at': datetime.now().isoformat()
-                }, f)
+                json.dump(payload, f)
         except Exception as e:
             log.warning("[ML] Model kaydedilemedi: {0}".format(e))
 

@@ -370,19 +370,32 @@ class TelegramCommandListener:
         lines = ["<b>SON ISLEMLER</b>\n"]
         total_profit = 0
         for t in reversed(trades):
-            side = "ALIS" if t['side'] == 'buy' else "SATIS"
-            profit = t.get('profit', 0)
-            total_profit += profit
-            emoji = "+" if profit >= 0 else ""
-            lines.append(
-                "{0} {1} @ ${2:,.2f} | {3}${4:.2f}"
-            ).format(
-                t['time'][-8:-3],
-                side,
-                t['price'],
-                emoji,
-                profit
-            )
+            # ONEMLI: Eski kayitlarda price/time None olabilir (market
+            # emirlerde order['price'] None geliyordu). ".format" None
+            # uzerinde cagrilinca hata veriyordu ve komut komple
+            # basarisiz oluyordu.
+            try:
+                side = "ALIS" if t.get('side') == 'buy' else "SATIS"
+                profit = float(t.get('profit') or 0)
+                total_profit += profit
+                emoji = "+" if profit >= 0 else ""
+
+                t_price = t.get('price')
+                t_price = float(t_price) if t_price is not None else 0.0
+                t_time = str(t.get('time') or '')
+                t_time = t_time[-8:-3] if len(t_time) >= 5 else t_time
+
+                lines.append(
+                    "{0} {1} @ ${2:,.2f} | {3}${4:.2f}"
+                ).format(
+                    t_time,
+                    side,
+                    t_price,
+                    emoji,
+                    profit
+                )
+            except Exception:
+                continue
 
         total_emoji = "+" if total_profit >= 0 else ""
         lines.append("\n<b>Son 10 toplam: {0}${1:.2f}</b>".format(total_emoji, total_profit))

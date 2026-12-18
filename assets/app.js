@@ -734,6 +734,43 @@ async function update() {
             gBox.innerHTML = guardHtml;
         }
 
+        // --- Veri katmani (SQLite) ---
+        // Binance = para defteri (sadece okunur)
+        // SQLite = bot karar gecmisi + ic durum (kalici)
+        const dbBox = document.getElementById('dbBox');
+        if (dbBox) {
+            const db = d.db_stats || {};
+            const evts = d.db_events || [];
+            let dbHtml =
+                '<div class="learn-row"><span>Toplam Kayıt</span><span>' +
+                (db.trades || 0) + '</span></div>' +
+                '<div class="learn-row"><span>Borsa Kaydı</span><span>' +
+                (db.exchange_trades || 0) + '</span></div>' +
+                '<div class="learn-row"><span>Açık Pozisyon</span><span>' +
+                (db.open_positions || 0) + '</span></div>' +
+                '<div class="learn-row"><span>Toplam Kâr</span><span>$' +
+                fmt(db.total_profit, 2) + '</span></div>' +
+                '<div class="learn-row"><span>Bot Olayı</span><span>' +
+                (db.events || 0) + '</span></div>';
+
+            if (evts.length) {
+                dbHtml += '<div style="margin-top:8px;font-size:12px" class="muted">' +
+                    'Son kararlar:</div>';
+                for (let i = 0; i < Math.min(evts.length, 6); i++) {
+                    const e = evts[i];
+                    const cat = e.category || 'info';
+                    const cls = cat === 'open' ? 'profit'
+                        : (cat === 'close' ? 'muted'
+                        : (cat === 'block' ? 'warn' : 'muted'));
+                    dbHtml += '<div class="learn-row" style="font-size:12px">' +
+                        '<span class="' + cls + '">' + (e.time || '') + '</span>' +
+                        '<span style="max-width:60%;text-align:right">' +
+                        (e.message || '') + '</span></div>';
+                }
+            }
+            dbBox.innerHTML = dbHtml;
+        }
+
         // Teknik gostergeler
         const iBox = document.getElementById('indBox');
         if (iBox) {

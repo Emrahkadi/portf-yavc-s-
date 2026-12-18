@@ -90,6 +90,7 @@ from bot.telegram import get_notifier, get_command_listener
 from bot.adaptive import AdaptiveEngine
 from bot.learning import OnlineLearner
 from bot.grid_engine import GridEngine
+from bot.database import get_db
 from bot.trailing import TrailingStop, MultiTakeProfit
 from bot.kelly import KellySizer
 from bot.metrics import PerformanceMetrics
@@ -122,7 +123,15 @@ class TradingBot:
         self.mode = mode
         self.exchange = None
         self.analyzer = MarketAnalyzer()
-        self.risk = RiskManager()
+
+        # --- Kalici veri katmani (SQLite) ---
+        # Binance = para defteri (sadece okunur)
+        # SQLite = bot karar gecmisi + ic durum (yazilir)
+        # ONEMLI: RiskManager'a DB verilmeden once olusturulursa
+        # risk sayaclari DB'ye yazilmaz ve her restart'ta sifirlanir.
+        self.db = get_db()
+
+        self.risk = RiskManager(db=self.db)
         self.adaptive = AdaptiveEngine()
         self.learner = OnlineLearner()
         self.grid_engine = GridEngine()
@@ -318,6 +327,45 @@ class TradingBot:
                      "(borsa: {2:.6f})".format(len(already_open), total, btc_balance))
             return
 
+        # --- ADIM 1: DB'de kayitli acik pozisyon var mi? ---
+        # DB gercek giris fiyatini korudugu icin en dogru yol budur.
+        db_positions = []
+        if self.db:
+            try:
+                db_positions = self.db.open_positions()
+            except Exception:
+                db_positions = []
+
+        if db_positions:
+            log.info("[DB] Mutabakat: {0} acik pozisyon DB'den geri yukleniyor".format(
+                len(db_positions)))
+            loaded = 0
+            for p in db_positions:
+                lv = None
+                for candidate in self.grid_engine.levels:
+                    if candidate.index == p.get('level_index'):
+                        lv = candidate
+                        break
+                if lv is None:
+                    continue
+                try:
+                    entry = float(p.get('entry_price') or 0)
+                    amt = float(p.get('amount') or 0)
+                    if entry <= 0 or amt <= 0:
+                        continue
+                    self.grid_engine.open_position(lv, entry)
+                    lv.position['amount'] = amt
+                    lv.position['time'] = p.get('opened_at') or datetime.now().strftime('%H:%M:%S')
+                    loaded += 1
+                    log.info("[DB] Seviye {0} geri yuklendi: {1:.6f} BTC @ {2:.2f}".format(
+                        lv.index, amt, entry))
+                except Exception:
+                    continue
+            if loaded > 0:
+                log.warning("[GRID] MUTABAKAT: {0} pozisyon DB'den geri yuklendi".format(loaded))
+                return
+
+        # --- ADIM 2: DB'de kayit yok -> borsadaki BTC'yi en yakin seviyeye bagla ---
         # Borsada BTC var ama grid hafizasi bos -> gercek pozisyon olustur
         log.warning("[GRID] MUTABAKAT: Borsada {0:.6f} BTC var ama grid hafizasi bos! "
                     "Pozisyon geri yukleniyor.".format(btc_balance))
@@ -350,6 +398,14 @@ class TradingBot:
             datetime.now().strftime('%H:%M:%S'))
         log.warning("[GRID] MUTABAKAT: Seviye {0} gercek pozisyon olarak yuklendi "
                     "- {1:.6f} BTC @ {2:.2f}".format(best.index, btc_balance, price))
+
+        # DB'ye kaydet (restart sonrasi geri yuklenebilsin)
+        if self.db:
+            try:
+                self.db.open_position(best.index, best.side, price, btc_balance,
+                                      status='reconciled')
+            except Exception as e:
+                log.warning("[DB] Mutabakat pozisyonu kaydedilemedi: {0}".format(e))
 
         # Bu pozisyonu ISLEM GECMISI'ne de ekle. Yoksa dashboard'da
         # "Henuz islem yok" gorunur ve kullanici borsada BTC oldugunu
@@ -713,6 +769,136 @@ class TradingBot:
         except Exception:
             return 'YATAY'
 
+    def _sync_exchange_history(self):
+        """
+        BORSA islem gecmisini SQLite'a yaz ve dashboard'a yansit.
+
+        HIBRIT MODEL:
+          - SQLite kalici ve sorgulanabilir kaynak (restart'ta silinmez)
+          - Dashboard state sadece GORUNUM katmani (goruntuleme)
+
+        Botun kendi 'trades' listesi restart'ta silinirdi ve borsada
+        gerceklesen emirler dashboard'da gorunmezdi.
+        """
+        if self.watch_mode or not hasattr(self.exchange, 'fetch_trade_history'):
+            return
+        try:
+            trades = self.exchange.fetch_trade_history(self.trading_symbol, limit=50)
+        except Exception as e:
+            log.warning("[GECMIS] Borsa gecmisi alinamadi: {0}".format(e))
+            return
+        if not trades:
+            return
+
+        rows = []
+        for t in trades:
+            try:
+                ts = t.get('timestamp') or t.get('datetime')
+                if ts is None:
+                    continue
+                if isinstance(ts, (int, float)):
+                    ts_ms = int(ts) if ts > 1e11 else int(ts * 1000)
+                    time_str = datetime.fromtimestamp(ts_ms / 1000.0).strftime('%H:%M:%S')
+                else:
+                    ts_ms = int(time.time() * 1000)
+                    time_str = str(ts)
+                side = (t.get('side') or '').lower()
+                amount = float(t.get('amount') or 0)
+                price = float(t.get('price') or 0)
+                cost = float(t.get('cost') or (amount * price))
+                fee_cost = 0.0
+                fee_obj = t.get('fee') or {}
+                if isinstance(fee_obj, dict):
+                    fee_cost = float(fee_obj.get('cost') or 0)
+                rows.append({
+                    'exchange_id': str(t.get('order') or ''),
+                    'ts': ts_ms,
+                    'time_text': time_str,
+                    'side': side,
+                    'price': round(price, 2),
+                    'amount': round(amount, 6),
+                    'cost': round(cost, 2),
+                    'fee': round(fee_cost, 6),
+                    'reason': 'EXCHANGE',
+                    'raw': t,
+                })
+            except Exception:
+                continue
+
+        if not rows:
+            return
+
+        # SQLite'a yaz (idempotent - UNIQUE index sayesinde tekrar yazilmez)
+        new_count = 0
+        if self.db:
+            for r in rows:
+                try:
+                    if self.db.upsert_exchange_trade(r):
+                        new_count += 1
+                except Exception:
+                    pass
+            # Senkronizasyon ilerlemesini kaydet
+            try:
+                last_ts = max(r['ts'] for r in rows)
+                self.db.set_sync_state('last_exchange_ts', last_ts)
+                self.db.set_sync_state('last_sync_at', datetime.now().isoformat())
+            except Exception:
+                pass
+
+        # Dashboard gorunum katmanini DB uzerinden yeniden olustur
+        self._publish_trades_to_state()
+
+        if new_count:
+            log.info("[GECMIS] Borsadan {0} islem okundu, {1} kayit DB'ye yazildi".format(
+                len(rows), new_count))
+
+    def _publish_trades_to_state(self):
+        """
+        SQLite'taki islemleri dashboard state'ine yaz (gorunum katmani).
+
+        ONEMLI: Sadece veri DEGISTIGINDE yaz. Her dongude 50 satir
+        yazmak disk ve PHP tarafinda gereksiz yuk yaratiyordu.
+        """
+        if not self.db:
+            return
+        try:
+            rows = self.db.recent_trades(limit=50)
+        except Exception:
+            return
+        if not rows:
+            return
+        out = []
+        for r in rows:
+            item = {
+                'time': r['time'],
+                'side': r['side'],
+                'price': r['price'],
+                'amount': r['amount'],
+                'profit': r['profit'],
+                'reason': r['reason'],
+                'closed': r['closed'],
+            }
+            if r['source'] == 'binance':
+                item['source'] = 'BINANCE'
+            out.append(item)
+
+        # Degisiklik kontrolu - sadece yeni islem varsa yaz
+        signature = [(i['time'], i['side'], i['price'], i['amount'], i['closed'])
+                     for i in out]
+        if getattr(self, '_published_trade_sig', None) == signature:
+            return
+        self._published_trade_sig = signature
+        state.update(trades=out)
+
+    def _log_event(self, category, message, level_index=None, data=None):
+        """Bot karar/olay gunlugune yaz (neden oyle yaptigini anlatir)"""
+        if not self.db:
+            return
+        try:
+            self.db.log_event(category, message, level_index, data)
+        except Exception:
+            pass
+
     def _cycle(self):
         """Tek döngü"""
         # 1. Fiyat al
@@ -722,6 +908,11 @@ class TradingBot:
 
         price = ticker['last']
         balance = self.exchange.get_balance()
+
+        # 1b. Borsa islem gecmisini senkronize et (her 10 dongude bir).
+        # Kaynak olarak BORSA kullanildiginda gecmis restart'larda silinmez.
+        if self.mode == 'live' and self.cycle_count % 10 == 0:
+            self._sync_exchange_history()
 
         # 2. Analiz verisi tazele (canli modda her dongu, paper'da aralikli)
         if self.mode == 'live':
@@ -909,6 +1100,10 @@ class TradingBot:
             daily_pnl=round(stats.get('daily_pnl', 0), 2),
             total_trades=stats.get('total_trades', 0),
             win_rate=stats.get('win_rate', 0),
+            db_stats=(self.db.stats() if self.db else {}),
+            db_events=([{'time': e.get('time_text'), 'category': e.get('category'),
+                         'message': e.get('message')} for e in
+                        self.db.recent_events(limit=25)] if self.db else []),
             metrics=self.metrics.get_status(),
             orderbook=self.orderbook.get_status(),
             kelly=self.kelly.get_status(),
@@ -1083,6 +1278,9 @@ class TradingBot:
             if actions['to_open']:
                 log.info("[GRID] Pozisyon limiti dolu ({0}/{1}) - yeni acilis yok".format(
                     open_count, max_positions))
+                self._log_event('block', 'Pozisyon limiti dolu ({0}/{1})'.format(
+                    open_count, max_positions), None,
+                    {'open_count': open_count, 'max': max_positions})
             actions['to_open'] = []
 
         for level in actions['to_open']:
@@ -1101,6 +1299,9 @@ class TradingBot:
                     log.warning("[GRID] Adim {0:.3f}% < komisyon+kar esigi {1:.3f}% "
                                 "- islem acilmaz (zarar korumasi)".format(
                                     step_pct, required_pct))
+                    self._log_event('block', 'Grid adimi karsiliksiz ({0:.3f}% < {1:.3f}%)'.format(
+                        step_pct, required_pct), level.index,
+                        {'step_pct': step_pct, 'required': required_pct})
                     self._warned_step = True
                 continue
             self._warned_step = False
@@ -1163,6 +1364,9 @@ class TradingBot:
                 log.warning("[GRID] Toplam BTC limiti asildi: {0:.6f} + {1:.6f} > {2:.6f} "
                             "- Seviye {3} atlandi".format(
                                 total_btc, amount, Config.MAX_POSITION, level.index))
+                self._log_event('block', 'Toplam BTC limiti asildi', level.index, {
+                    'total_btc': total_btc, 'amount': amount,
+                    'max': Config.MAX_POSITION})
                 continue
 
             # FUNDING BIAS - futures modunda funding'e karsi yonu engelle
@@ -1289,7 +1493,16 @@ class TradingBot:
                 self.trading_symbol, level.side, amount, price, 'market')
 
             if order and order['status'] == 'filled':
-                self.grid_engine.open_position(level, order['price'])
+                # ONEMLI: Market emirlerde order['price'] None gelebilir
+                # (gercek fiyat order['average'] icindedir). None ile
+                # aritmetik yapmak hata veriyordu.
+                fill_price = order.get('price') or order.get('average') or price or 0
+                try:
+                    fill_price = float(fill_price)
+                except (TypeError, ValueError):
+                    fill_price = float(price or 0)
+
+                self.grid_engine.open_position(level, fill_price)
                 # Emirde kullanilan GERCEK (yuvarlatilmis) miktar saklanir,
                 # aksi halde kapatma emri farkli miktar yuzünden basarisiz olur
                 filled_amount = float(order.get('amount') or 0) or amount
@@ -1302,22 +1515,48 @@ class TradingBot:
                 # FIFO - gercek borsa muhacebesi
                 try:
                     if level.side == 'buy':
-                        self.fifo.add(order['price'], filled_amount,
+                        self.fifo.add(fill_price, filled_amount,
                                       datetime.now().strftime('%H:%M:%S'))
                     else:
-                        self.fifo.add_short(order['price'], filled_amount,
+                        self.fifo.add_short(fill_price, filled_amount,
                                             datetime.now().strftime('%H:%M:%S'))
                 except Exception:
                     pass
 
                 side_text = 'ALIS' if level.side == 'buy' else 'SATIS'
                 log.info("[GRID] Seviye {0} {1} @ {2:.2f} ({3})".format(
-                    level.index, side_text, order['price'], level.trades))
+                    level.index, side_text, fill_price, level.trades))
+
+                # --- Kalici kayit: SQLite ---
+                # Pozisyon ve islem kaydi DB'ye yazilir. Restart'ta
+                # buradan geri yuklenir.
+                if self.db:
+                    try:
+                        self.db.open_position(level.index, level.side,
+                                             fill_price, filled_amount)
+                        self.db.add_bot_trade({
+                            'time': datetime.now().strftime('%H:%M:%S'),
+                            'side': level.side,
+                            'price': round(fill_price, 2),
+                            'amount': round(filled_amount, 8),
+                            'cost': round(fill_price * filled_amount, 2),
+                            'reason': 'GRID_L{0}'.format(level.index),
+                            'closed': False,
+                            'level_index': level.index,
+                        })
+                        self._log_event('open',
+                                        'Seviye {0} {1} @ {2:.2f}'.format(
+                                            level.index, side_text, fill_price),
+                                        level.index,
+                                        {'amount': filled_amount,
+                                         'price': fill_price})
+                    except Exception as e:
+                        log.warning("[DB] Grid acilis kaydedilemedi: {0}".format(e))
 
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
-                    'price': round(order['price'], 2),
+                    'price': round(fill_price, 2),
                     'amount': round(filled_amount, 8),
                     'profit': 0,
                     'reason': 'GRID_L{0}'.format(level.index),
@@ -1327,7 +1566,7 @@ class TradingBot:
                 # artiriliyordu -> MAX_DAILY_TRADES hic uygulanmiyordu.)
                 self.risk.register_open()
                 self.position_mgr.on_position_open(
-                    level.index, order['price'], amount, side=level.side)
+                    level.index, fill_price, amount, side=level.side)
                 self.audit.log_order_open(
                     level.index, level.side, round(order['price'], 2),
                     round(amount, 8), mode=self.mode)
@@ -1406,13 +1645,37 @@ class TradingBot:
                     level.index, side_text, price, emoji, profit,
                     ' [STOP]' if force else ''))
 
+                # --- Kalici kayit: SQLite ---
+                if self.db:
+                    try:
+                        self.db.close_position(level.index, price, profit)
+                        self.db.add_bot_trade({
+                            'time': datetime.now().strftime('%H:%M:%S'),
+                            'side': level.side,
+                            'price': round(price, 2),
+                            'amount': round(amount, 6),
+                            'cost': round(price * amount, 2),
+                            'profit': round(profit, 2),
+                            'reason': reason_label,
+                            'closed': True,
+                            'level_index': level.index,
+                        })
+                        self._log_event('close',
+                                        'Seviye {0} {1} @ {2:.2f} K/Z {3:+.2f}'.format(
+                                            level.index, side_text, price, profit),
+                                        level.index,
+                                        {'profit': profit, 'price': price})
+                    except Exception as e:
+                        log.warning("[DB] Grid kapanis kaydedilemedi: {0}".format(e))
+
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
                     'price': round(price, 2),
                     'amount': round(amount, 6),
                     'profit': round(profit, 2),
-                    'reason': reason_label
+                    'reason': reason_label,
+                    'closed': True
                 })
                 self.position_mgr.on_position_close(level.index)
                 self.audit.log_order_close(

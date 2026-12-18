@@ -55,36 +55,67 @@ class AdaptiveEngine:
     # ---------------- Kalicilik ----------------
 
     def _load_state(self):
-        """Durumu dosyadan yukle"""
+        """Durumu yukle - once DB, sonra JSON yedek"""
+        data = None
         try:
-            if os.path.exists(self.state_file):
-                with open(self.state_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-
-                self.stats = defaultdict(
-                    lambda: {'wins': 0, 'losses': 0, 'profit': 0.0},
-                    {k: dict(v) for k, v in data.get('stats', {}).items()}
-                )
-                self.current_strategy = data.get('current_strategy')
-                self.total_trades = data.get('total_trades', 0)
-                log.info("[ADAPTIVE] Kayitli durum yuklendi ({0} islem)".format(self.total_trades))
+            from bot.database import get_db
+            db = get_db()
+            if db:
+                data = db.get_model_state('adaptive')
+                if data:
+                    log.info("[DB] Adaptif durum DB'den yuklendi")
         except Exception as e:
-            log.warning("[ADAPTIVE] Durum yuklenemedi: {0}".format(e))
+            log.warning("[DB] Adaptif durum DB'den yuklenemedi: {0}".format(e))
+
+        if not data:
+            try:
+                if os.path.exists(self.state_file):
+                    with open(self.state_file, 'r', encoding='utf-8') as f:
+                        data = json.load(f)
+                    log.info("[ADAPTIVE] Kayitli durum yuklendi (JSON)")
+            except Exception as e:
+                log.warning("[ADAPTIVE] Durum yuklenemedi: {0}".format(e))
+
+        if not data:
+            return
+
+        try:
+            self.stats = defaultdict(
+                lambda: {'wins': 0, 'losses': 0, 'profit': 0.0},
+                {k: dict(v) for k, v in data.get('stats', {}).items()}
+            )
+            self.current_strategy = data.get('current_strategy')
+            self.total_trades = data.get('total_trades', 0)
+            log.info("[ADAPTIVE] Kayitli durum yuklendi ({0} islem)".format(self.total_trades))
+        except Exception as e:
+            log.warning("[ADAPTIVE] Durum verisi bozuk: {0}".format(e))
 
     def _save_state(self):
-        """Durumu dosyaya kaydet"""
+        """Durumu kaydet - once DB, sonra JSON yedek"""
+        since = self.current_strategy_since
+        since_str = since.isoformat() if hasattr(since, 'isoformat') else since
+        payload = {
+            'stats': {k: dict(v) for k, v in self.stats.items()},
+            'current_strategy': self.current_strategy,
+            'current_strategy_since': since_str,
+            'total_trades': self.total_trades,
+            'updated_at': datetime.now().isoformat()
+        }
+
         try:
-            os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
-            since = self.current_strategy_since
-            since_str = since.isoformat() if hasattr(since, 'isoformat') else since
+            from bot.database import get_db
+            db = get_db()
+            if db:
+                db.set_model_state('adaptive', payload)
+        except Exception as e:
+            log.warning("[DB] Adaptif durum kaydedilemedi: {0}".format(e))
+
+        try:
+            d = os.path.dirname(self.state_file)
+            if d:
+                os.makedirs(d, exist_ok=True)
             with open(self.state_file, 'w', encoding='utf-8') as f:
-                json.dump({
-                    'stats': {k: dict(v) for k, v in self.stats.items()},
-                    'current_strategy': self.current_strategy,
-                    'current_strategy_since': since_str,
-                    'total_trades': self.total_trades,
-                    'updated_at': datetime.now().isoformat()
-                }, f, indent=2)
+                json.dump(payload, f, indent=2)
         except Exception as e:
             log.warning("[ADAPTIVE] Durum kaydedilemedi: {0}".format(e))
 

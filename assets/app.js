@@ -13,6 +13,7 @@ let fetchFailures = 0;
 let refreshTimer = null;
 let visibilityPaused = false;
 let futuresDirty = false;   // futures formunda kullanici degisikligi var mi
+let riskDirty = false;      // risk formunda kullanici degisikligi var mi
 
 // --- CSRF token'ini sayfa acilisinda al ---
 async function initCsrf() {
@@ -811,6 +812,9 @@ async function update() {
         // Futures kontrollerini senkronla (kullanici degistirmedigi surece)
         syncFuturesControls(fu);
 
+        // Risk ayarlarini senkronla (kullanici degistirmedigi surece)
+        syncRiskControls(d.risk_config);
+
         // LLM piyasa analizi
         const lBox = document.getElementById('llmBox');
         if (lBox) {
@@ -1062,6 +1066,106 @@ async function applyFuturesConfig(btn) {
 }
 
 /**
+ * Risk ayarlari formunu mevcut .env degerleriyle doldurur.
+ * Kullanici degisiklik yapmadigi surece (dirty=false) guncellemez.
+ */
+function syncRiskControls(cfg) {
+    if (!cfg) return;
+    if (riskDirty) return;
+
+    const setVal = function (id, v) {
+        const el = document.getElementById(id);
+        if (el && v !== undefined && v !== null) el.value = v;
+    };
+    const setChk = function (id, v) {
+        const el = document.getElementById(id);
+        if (el && v !== undefined && v !== null) el.checked = !!v;
+    };
+
+    setChk('riskWatchMode', cfg.WATCH_MODE);
+    setVal('riskOrderAmount', cfg.ORDER_AMOUNT_USDT);
+    setVal('riskMaxPosition', cfg.MAX_POSITION_BTC);
+    setVal('riskDailyLoss', cfg.DAILY_LOSS_LIMIT_USDT);
+    setVal('riskDailyTrades', cfg.MAX_DAILY_TRADES);
+    setVal('riskGridPositions', cfg.MAX_GRID_POSITIONS);
+    setVal('riskTakeProfit', cfg.TAKE_PROFIT_PERCENT);
+    setVal('riskStopLoss', cfg.STOP_LOSS_PERCENT);
+    setVal('riskDrawdown', cfg.MAX_DRAWDOWN_PERCENT);
+}
+
+/**
+ * Risk ayarlarini kaydeder (.env guncellenir, bot yeniden baslatilir).
+ * Sadece sunucu tarafindaki whitelist'e izin verilen anahtarlar gonderilir.
+ */
+async function applyRiskConfig(btn) {
+    const msg = document.getElementById('riskMsg');
+    const watchChk = document.getElementById('riskWatchMode');
+
+    const num = function (id) {
+        const el = document.getElementById(id);
+        if (!el) return undefined;
+        const v = parseFloat(el.value);
+        return isNaN(v) ? undefined : v;
+    };
+
+    const payload = {
+        WATCH_MODE: watchChk ? watchChk.checked : undefined,
+        ORDER_AMOUNT_USDT: num('riskOrderAmount'),
+        MAX_POSITION_BTC: num('riskMaxPosition'),
+        DAILY_LOSS_LIMIT_USDT: num('riskDailyLoss'),
+        MAX_DAILY_TRADES: num('riskDailyTrades'),
+        MAX_GRID_POSITIONS: num('riskGridPositions'),
+        TAKE_PROFIT_PERCENT: num('riskTakeProfit'),
+        STOP_LOSS_PERCENT: num('riskStopLoss'),
+        MAX_DRAWDOWN_PERCENT: num('riskDrawdown')
+    };
+
+    // undefined degerleri temizle
+    Object.keys(payload).forEach(function (k) {
+        if (payload[k] === undefined) delete payload[k];
+    });
+
+    if (Object.keys(payload).length === 0) {
+        showToast('Guncellecek ayar yok', 'error');
+        return;
+    }
+
+    const goingLive = payload.WATCH_MODE === false;
+    if (goingLive && !confirm(
+        'CANLI ISLEM MODU ACILACAK\n\n' +
+        '• Izleme modu kapatilacak, gercek emirler gonderilecek\n' +
+        '• Bot yeniden baslatılacak\n\n' +
+        'Onaylıyor musunuz?')) {
+        return;
+    }
+
+    if (btn) setButtonState(btn, true);
+    if (msg) { msg.textContent = 'Kaydediliyor...'; msg.style.color = '#8b98a9'; }
+
+    try {
+        const data = await postCSRF('/api/risk/config', payload);
+        riskDirty = false;
+        if (msg) {
+            msg.textContent = data.updated
+                ? Object.keys(data.updated).length + ' ayar guncellendi.'
+                : 'Ayarlar guncellendi.';
+            msg.style.color = '#4dff9e';
+        }
+        showToast('Risk ayarlari guncellendi - bot yeniden baslatilacak', 'success');
+        setTimeout(update, 800);
+    } catch (e) {
+        if (msg) {
+            msg.textContent = 'Hata: ' + e.message;
+            msg.style.color = '#f85149';
+        }
+        showToast('Hata: ' + e.message, 'error');
+        console.error(e);
+    } finally {
+        if (btn) setTimeout(function () { setButtonState(btn, false); }, 500);
+    }
+}
+
+/**
  * Sayfa acilisinda baslat.
  */
 document.addEventListener('DOMContentLoaded', function () {
@@ -1117,6 +1221,24 @@ document.addEventListener('DOMContentLoaded', function () {
     if (futApply) {
         futApply.addEventListener('click', function () {
             applyFuturesConfig(futApply);
+        });
+    }
+
+    // --- Risk ayarlari kontrolleri ---
+    const riskIds = ['riskWatchMode', 'riskOrderAmount', 'riskMaxPosition',
+                     'riskDailyLoss', 'riskDailyTrades', 'riskGridPositions',
+                     'riskTakeProfit', 'riskStopLoss', 'riskDrawdown'];
+    riskIds.forEach(function (id) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', function () { riskDirty = true; });
+        el.addEventListener('input', function () { riskDirty = true; });
+    });
+
+    const riskApply = document.getElementById('riskApply');
+    if (riskApply) {
+        riskApply.addEventListener('click', function () {
+            applyRiskConfig(riskApply);
         });
     }
 });

@@ -319,6 +319,34 @@ if ($path === '/api/status') {
     $out = array_merge($defaults, $s);
     $out['server_time'] = time();
     $out['state_age'] = $m['age'];
+
+    // --- Risk ayarlari (.env'den) - dashboard formunu doldurmak icin ---
+    $env_file = __DIR__ . '/.env';
+    if (is_file($env_file)) {
+        $env_raw = file_get_contents($env_file);
+        $risk_cfg = [];
+        foreach ([
+            'WATCH_MODE', 'ORDER_AMOUNT_USDT', 'MAX_POSITION_BTC',
+            'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES', 'MAX_CONSECUTIVE_LOSSES',
+            'MAX_GRID_POSITIONS', 'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
+            'MAX_DRAWDOWN_PERCENT', 'TRAILING_ENABLED', 'KELLY_ENABLED',
+            'FUTURES_ENABLED', 'LEVERAGE', 'MARGIN_MODE',
+        ] as $k) {
+            if (preg_match('/^' . preg_quote($k, '/') . '=(.*)$/m', $env_raw, $mch)) {
+                $v = trim($mch[1]);
+                if ($v === 'true') {
+                    $v = true;
+                } elseif ($v === 'false') {
+                    $v = false;
+                } elseif (is_numeric($v)) {
+                    $v = (strpos($v, '.') !== false) ? (float)$v : (int)$v;
+                }
+                $risk_cfg[$k] = $v;
+            }
+        }
+        $out['risk_config'] = $risk_cfg;
+    }
+
     json_out($out);
 }
 
@@ -452,6 +480,121 @@ if ($path === '/api/futures/state') {
         'balance' => isset($futures['balance']) ? $futures['balance'] : null,
         'funding_bias' => isset($futures['funding_bias']) ? (float)$futures['funding_bias'] : 0,
         'updated_at' => isset($futures['updated_at']) ? $futures['updated_at'] : null
+    ]);
+}
+
+// --- /api/risk/config (POST) - risk ayarlarini degistir (whitelist) ---
+if ($path === '/api/risk/config') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $body = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($body)) {
+        json_out(['error' => 'JSON body gerekli'], 400);
+    }
+
+    // Sadece izin verilen risk anahtarlari
+    $allowed = [
+        'WATCH_MODE'                  => 'bool',
+        'ORDER_AMOUNT_USDT'           => 'float',
+        'MAX_POSITION_BTC'            => 'float',
+        'DAILY_LOSS_LIMIT_USDT'       => 'float',
+        'MAX_DAILY_TRADES'            => 'int',
+        'MAX_CONSECUTIVE_LOSSES'      => 'int',
+        'MAX_GRID_POSITIONS'          => 'int',
+        'TAKE_PROFIT_PERCENT'         => 'float',
+        'STOP_LOSS_PERCENT'           => 'float',
+        'MAX_DRAWDOWN_PERCENT'        => 'float',
+        'TRAILING_ENABLED'            => 'bool',
+        'TRAILING_STOP_PERCENT'       => 'float',
+        'KELLY_ENABLED'               => 'bool',
+        'FUTURES_ENABLED'             => 'bool',
+        'LEVERAGE'                    => 'int',
+        'MARGIN_MODE'                 => 'enum:cros,isolated',
+    ];
+
+    $env_file = __DIR__ . '/.env';
+    if (!is_file($env_file)) {
+        json_out(['error' => '.env bulunamadi'], 500);
+    }
+    $env_content = file_get_contents($env_file);
+    $updated = [];
+
+    foreach ($body as $key => $value) {
+        $key = strtoupper((string)$key);
+        if (!isset($allowed[$key])) {
+            continue; // bilinmeyen anahtar yok sayilir
+        }
+        $rule = $allowed[$key];
+
+        if ($rule === 'bool') {
+            if (!in_array($value, [true, false, 'true', 'false', 1, 0, '1', '0'], true)) {
+                json_out(['error' => $key . ' boolean olmali'], 400);
+            }
+            $new_val = in_array($value, [true, 'true', 1, '1'], true) ? 'true' : 'false';
+        } elseif ($rule === 'float') {
+            if (!is_numeric($value)) {
+                json_out(['error' => $key . ' sayi olmali'], 400);
+            }
+            $new_val = (string)(float)$value;
+        } elseif ($rule === 'int') {
+            if (!is_numeric($value)) {
+                json_out(['error' => $key . ' sayi olmali'], 400);
+            }
+            $new_val = (string)(int)$value;
+        } else { // enum
+            $new_val = (string)$value;
+            if (!in_array($new_val, ['cross', 'isolated'], true)) {
+                json_out(['error' => $key . ' cross veya isolated olmali'], 400);
+            }
+        }
+
+        // Guvenlik sinirlari
+        if ($key === 'ORDER_AMOUNT_USDT' && $new_val < 1) {
+            json_out(['error' => 'ORDER_AMOUNT_USDT en az 1 olmali'], 400);
+        }
+        if ($key === 'LEVERAGE' && ($new_val < 1 || $new_val > 5)) {
+            json_out(['error' => 'LEVERAGE 1-5 araliginda olmali'], 400);
+        }
+        if ($key === 'MAX_POSITION_BTC' && $new_val > 0.01) {
+            json_out(['error' => 'MAX_POSITION_BTC en fazla 0.01 olmali'], 400);
+        }
+        if ($key === 'MAX_DAILY_TRADES' && ($new_val < 1 || $new_val > 50)) {
+            json_out(['error' => 'MAX_DAILY_TRADES 1-50 araliginda olmali'], 400);
+        }
+
+        // Degeri .env icinde guncelle (yoksa ekle)
+        if (preg_match('/^' . preg_quote($key, '/') . '=.*$/m', $env_content)) {
+            $env_content = preg_replace(
+                '/^' . preg_quote($key, '/') . '=.*$/m',
+                $key . '=' . $new_val,
+                $env_content
+            );
+        } else {
+            $env_content .= "\n" . $key . '=' . $new_val . "\n";
+        }
+        $updated[$key] = $new_val;
+    }
+
+    if (empty($updated)) {
+        json_out(['error' => 'gecerli ayar gonderilmedi'], 400);
+    }
+
+    if (@file_put_contents($env_file, $env_content, LOCK_EX) === false) {
+        json_out(['error' => '.env yazilamadi'], 500);
+    }
+
+    // Botu yeniden baslat (yeni ayarlar aktif olsun)
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    @file_put_contents($dir . '/.restart', (string) time(), LOCK_EX);
+
+    json_out([
+        'ok' => true,
+        'updated' => $updated,
+        'restart_required' => true,
     ]);
 }
 

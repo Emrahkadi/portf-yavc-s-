@@ -48,7 +48,10 @@ class Config:
 
     # Risk yönetimi
     STOP_LOSS_PCT = float(os.getenv("STOP_LOSS_PERCENT", "2.5"))
-    MAX_POSITION = float(os.getenv("MAX_POSITION_BTC", "0.02"))
+    MAX_POSITION = float(os.getenv("MAX_POSITION_BTC", "0.02"))    # Futures icin toplam NOTIONAL (USD) limiti.
+    # BTC limiti futures'ta anlamsizdir: kaldirac ile acilan pozisyonun
+    # gercek riski notional tutaridir. 0 = limit yok (sadece MAX_GRID_POSITIONS).
+    MAX_POSITION_USDT = float(os.getenv("MAX_POSITION_USDT", "0"))
     DAILY_LOSS_LIMIT = float(os.getenv("DAILY_LOSS_LIMIT_USDT", "25"))
     MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "20"))
     MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "3"))

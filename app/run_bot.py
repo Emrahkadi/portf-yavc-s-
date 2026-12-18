@@ -1545,11 +1545,49 @@ class TradingBot:
             # TOPLAM BTC kontrolu - level basina kontrol tek basina yeterli
             # degil. 3 seviye x 0.00012 = 0.00036 > MAX_POSITION_BTC (0.0002)
             # Bu yuzden acik pozisyonlarin toplami da kontrol edilir.
+            #
+            # ONEMLI (futures): Futures'ta BTC bakiyesi pozisyon buyuklugunu
+            # TEMSIL ETMEZ. Kaldirac ile acilan pozisyonun gercek riski
+            # notional (USD) tutaridir. Bu yuzden futures modunda BTC limiti
+            # yerine NOTIONAL limiti uygulanir. Aksi halde:
+            #   - 3x kaldirac ile 15 USDT margin -> 0.000326 BTC
+            #   - MAX_POSITION_BTC 0.0003 -> ikinci seviye ENGELLENIR
+            # Yani bot kaldirac kazanclarini kullanamaz ve hic islem yapamaz.
+            is_futures = bool(self.futures)
             try:
                 total_btc = float(self.exchange.get_btc_balance() or 0)
             except Exception:
                 total_btc = 0.0
-            if total_btc + amount > Config.MAX_POSITION:
+
+            if is_futures:
+                # Futures: notional (USD) limiti
+                leverage = max(1, int(getattr(Config, 'LEVERAGE', 1) or 1))
+                notional = amount * price
+                try:
+                    open_notional = sum(
+                        float(p.get('contracts') or 0) * price
+                        for p in self.futures.get_positions())
+                except Exception:
+                    open_notional = 0.0
+                cfg_max_usdt = float(getattr(Config, 'MAX_POSITION_USDT', 0) or 0)
+                if cfg_max_usdt > 0:
+                    max_notional = cfg_max_usdt
+                else:
+                    # Limit tanimli degilse: kaldiracli toplam risk limiti.
+                    # Margin = MAX_POSITION_BTC * fiyat (temel pozisyon) x kaldirac
+                    max_notional = (Config.MAX_POSITION * price * leverage)
+                if open_notional + notional > max_notional:
+                    log.warning("[GRID] Toplam notional limiti asildi: {0:.2f} + "
+                                "{1:.2f} > {2:.2f} USDT - Seviye {3} atlandi".format(
+                                    open_notional, notional, max_notional,
+                                    level.index))
+                    self._log_event('block', 'Toplam notional limiti asildi',
+                                    level.index, {
+                                        'open_notional': round(open_notional, 2),
+                                        'notional': round(notional, 2),
+                                        'max': round(max_notional, 2)})
+                    continue
+            elif total_btc + amount > Config.MAX_POSITION:
                 log.warning("[GRID] Toplam BTC limiti asildi: {0:.6f} + {1:.6f} > {2:.6f} "
                             "- Seviye {3} atlandi".format(
                                 total_btc, amount, Config.MAX_POSITION, level.index))

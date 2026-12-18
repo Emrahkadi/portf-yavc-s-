@@ -813,6 +813,7 @@ if ($path === '/api/risk/config') {
         'WATCH_MODE'                  => 'bool',
         'ORDER_AMOUNT_USDT'           => 'float',
         'MAX_POSITION_BTC'            => 'float',
+        'MAX_POSITION_USDT'           => 'float',
         'DAILY_LOSS_LIMIT_USDT'       => 'float',
         'MAX_DAILY_TRADES'            => 'int',
         'MAX_CONSECUTIVE_LOSSES'      => 'int',

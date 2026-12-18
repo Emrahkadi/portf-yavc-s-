@@ -371,6 +371,51 @@ if ($path === '/api/binance/check') {
     // 4) Sunucu dis IP'si (Binance API ile dogrula)
     $out['binance_sees_ip'] = trim((string)@file_get_contents('https://api.binance.com/sapi/v1/ping'));
 
+    // 5) Ayni anahtarla Binance TR'yi dene - anahtar TR'ye ait olabilir
+    $ts5 = (int)round(microtime(true) * 1000);
+    $q5  = "recvWindow=5000&timestamp=$ts5";
+    $sig5 = hash_hmac('sha256', $q5, $secret);
+    $ch5 = curl_init('https://api.binance.tr/api/v3/account?' . $q5 . '&signature=' . $sig5);
+    curl_setopt_array($ch5, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+    ]);
+    $resp5 = curl_exec($ch5);
+    $code5 = (int)curl_getinfo($ch5, CURLINFO_HTTP_CODE);
+    curl_close($ch5);
+    $out['tr_account_http'] = $code5;
+    $d5 = json_decode((string)$resp5, true);
+    if (is_array($d5) && isset($d5['balances'])) {
+        $out['tr_account_ok'] = true;
+        $out['tr_usdt'] = '0';
+        foreach ($d5['balances'] as $b) {
+            if (($b['asset'] ?? '') === 'USDT') { $out['tr_usdt'] = $b['free']; }
+        }
+    } else {
+        $out['tr_account_ok'] = false;
+        $out['tr_account_err'] = is_array($d5) ? $d5 : substr((string)$resp5, 0, 300);
+    }
+
+    // 6) Binance TR ile emir testi
+    $ts6 = (int)round(microtime(true) * 1000);
+    $q6  = "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00001&price=100&recvWindow=5000&timestamp=$ts6";
+    $sig6 = hash_hmac('sha256', $q6, $secret);
+    $ch6 = curl_init('https://api.binance.tr/api/v3/order/test');
+    curl_setopt_array($ch6, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_POSTFIELDS     => $q6 . '&signature=' . $sig6,
+        CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+    ]);
+    $resp6 = curl_exec($ch6);
+    $code6 = (int)curl_getinfo($ch6, CURLINFO_HTTP_CODE);
+    curl_close($ch6);
+    $out['tr_order_test_http'] = $code6;
+    $d6 = json_decode((string)$resp6, true);
+    $out['tr_order_test'] = is_array($d6) ? $d6 : substr((string)$resp6, 0, 300);
+
     json_out($out);
 }
 

@@ -11,7 +11,24 @@ import time
 import json
 import argparse
 import threading
+import gc
 from datetime import datetime
+
+try:
+    import psutil
+    _HAS_PSUTIL = True
+except ImportError:
+    _HAS_PSUTIL = False
+
+def _get_rss_mb():
+    """Mevcut process'in RSS (MB) degeri. psutil yoksa None."""
+    if not _HAS_PSUTIL:
+        return None
+    try:
+        p = psutil.Process(os.getpid())
+        return round(p.memory_info().rss / 1024 / 1024, 1)
+    except Exception:
+        return None
 
 from config import Config
 from bot.demo_exchange import DemoExchange
@@ -398,6 +415,22 @@ class TradingBot:
                     self.prom.inc('bot_errors_total')
                     self.risk.record_error(e)
                     self.audit.log_error(e, {'context': 'main_loop'})
+
+                # --- Memory monitoring (her 60 cycle ~ 5dk) ---
+                if self.cycle_count % 60 == 0:
+                    rss = _get_rss_mb()
+                    if rss is not None:
+                        uptime_min = int((time.time() - self.started_at.timestamp()) / 60) if self.started_at else 0
+                        log.info("[MEM] RSS={0} MB | uptime={1} dk | cycles={2}".format(rss, uptime_min, self.cycle_count))
+                        # 400 MB uyari, 500 MB self-restart
+                        if rss > 500:
+                            log.warning("[MEM] Bellek limiti asiminda ({0} MB) - temiz cikis".format(rss))
+                            gc.collect()
+                            self.running = False
+                            break
+                        elif rss > 400:
+                            log.warning("[MEM] Bellek yuksek ({0} MB) - gc.collect()".format(rss))
+                            gc.collect()
 
                 time.sleep(loop_delay)
 

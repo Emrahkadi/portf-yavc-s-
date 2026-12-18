@@ -28,12 +28,25 @@ exec > /dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-
 
 # --- Es zamanli calisma kilidi ---
 # Ayni anda iki cron instance'i birbirine bot oldurmesin.
+# flock fd 9 kullanir; bot'a devredilmez (9>&-) ve script bitince
+# trap ile birakilir. flock yoksa PID tabanli yedek kilit kullanilir.
 LOCK_FILE="$PUBLIC_DIR/logs/.start.lock"
 if command -v flock >/dev/null 2>&1; then
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
         exit 0
     fi
+    trap 'exec 9>&-' EXIT
+else
+    LOCK_PID_FILE="$PUBLIC_DIR/logs/.start.pid"
+    if [ -f "$LOCK_PID_FILE" ]; then
+        LOCK_PID=$(cat "$LOCK_PID_FILE" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$LOCK_PID" ] && [ -d "/proc/$LOCK_PID" ]; then
+            exit 0
+        fi
+    fi
+    echo $$ > "$LOCK_PID_FILE" 2>/dev/null || true
+    trap 'rm -f "$LOCK_PID_FILE" 2>/dev/null || true' EXIT
 fi
 
 log() {
@@ -41,7 +54,7 @@ log() {
 }
 
 # Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
-SCRIPT_VERSION="v4-fd-close-flock-20261218"
+SCRIPT_VERSION="v5-lockfix-fd9-20261218"
 
 log "=== Kontrol ($SCRIPT_VERSION) ==="
 log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
@@ -196,9 +209,11 @@ fi
 # tanitilicilarini (fd 3, 4, 5...) bot miras alir, "bitis" pipe'u
 # kapanmaz ve cron jobu "calisiyor" durumunda KALICI olarak takilir.
 # Cozum: fd 3 ve uzeri tum taniticilar kapatilir (3>&- 4>&- 5>&-).
+# ONEMLI: fd 9 (flock kilidi) de kapatilmalidir (9>&-) - yoksa bot
+# kilidi devralir, cron bir daha calisamaz.
 cd "$CODE_DIR"
 setsid nohup $PY "$CODE_DIR/run_bot.py" --mode live --port 5001 --yes $WATCH_FLAG \
-    < /dev/null > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 3>&- 4>&- 5>&- &
+    < /dev/null > "$PUBLIC_DIR/logs/live_output.txt" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 BOT_PID=$!
 disown $BOT_PID 2>/dev/null || true
 echo $BOT_PID > "$PUBLIC_DIR/logs/bot.pid" 2>/dev/null || true

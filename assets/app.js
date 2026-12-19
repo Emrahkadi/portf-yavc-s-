@@ -1006,24 +1006,68 @@ async function update() {
  * CSRF token ile POST istegi yapar.
  */
 async function postCSRF(url, body) {
-    const headers = { 'Content-Type': 'application/json' };
-    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-    const res = await fetch(url, {
-        method: 'POST',
-        headers: headers,
-        credentials: 'same-origin',
-        body: body ? JSON.stringify(body) : undefined
-    });
+    // Sunucu her basarili POST sonrasi token'i yeniler (rotation).
+    // Bu yuzden her POST oncesi taze token alinir; 403 gelirse bir kez
+    // daha yeni token ile denenir.
+    await initCsrf();
+    let res = await sendPost(url, body);
+    if (res.status === 403) {
+        await initCsrf();
+        res = await sendPost(url, body);
+    }
     let data = {};
     try { data = await res.json(); } catch (e) { /* JSON olmayabilir */ }
     if (res.status === 403) {
-        throw new Error('Guvenlik dogrulama basarisiz - sayfayi yenileyin');
+        throw new Error(data.error || 'Guvenlik dogrulama basarisiz - sayfayi yenileyin');
+    }
+    if (res.status === 401) {
+        throw new Error('Oturum sona erdi - tekrar giris yapin');
     }
     if (!res.ok) {
         throw new Error(data.error || ('HTTP ' + res.status));
     }
     return data;
 }
+
+function sendPost(url, body) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+    return fetch(url, {
+        method: 'POST',
+        headers: headers,
+        credentials: 'same-origin',
+        body: body ? JSON.stringify(body) : undefined
+    });
+}
+
+function escapeAttr(v) {
+    return String(v).replace(/[&"'<>]/g, function (c) {
+        return { '&': '&amp;', '"': '&quot;', "'": '&#39;', '<': '&lt;', '>': '&gt;' }[c];
+    });
+}
+
+/**
+ * CSP (script-src 'self' + nonce) satir ici onclick'leri engeller; bu
+ * yuzden tum butonlar data-action ile tek bir dinleyiciden calisir.
+ */
+const ACTIONS = {
+    control: function (arg, el) { return control(arg, el); },
+    emergency: function () { return emergency(); },
+    closeAllPositions: function () { return closeAllPositions(); },
+    closePosition: function (arg) { return closePosition(arg); },
+    toggleGridLevels: function () { return toggleGridLevels(); },
+    togglePoints: function (arg) { return togglePoints(arg); },
+    resetChart: function () { return resetChart(); }
+};
+
+document.addEventListener('click', function (ev) {
+    const el = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
+    if (!el) return;
+    const fn = ACTIONS[el.getAttribute('data-action')];
+    if (!fn) return;
+    ev.preventDefault();
+    fn(el.getAttribute('data-arg'), el);
+});
 
 /**
  * Acik futures pozisyonlarini listele ve kapatma butonu ekle.
@@ -1057,7 +1101,7 @@ function renderOpenPositions(futures) {
                 '<span style="color:' + (side === 'short' ? '#f85149' : '#4dff9e') + '">' +
                     side.toUpperCase() + ' ' + amt.toFixed(4) + ' ' + sym +
                 '</span>' +
-                '<button onclick="closePosition(\'' + (fullSym || sym) + '\')" ' +
+                '<button data-action="closePosition" data-arg="' + escapeAttr(fullSym || sym) + '" ' +
                     'style="background:#f85149;color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:10px;">' +
                     'Kapat' +
                 '</button>' +

@@ -148,7 +148,7 @@ const AUTH_MAX_REQ    = 60;    // 1 dakikada izin verilen istek (daha siki)
 const AUTH_REQ_WINDOW = 60;
 const AUTH_MAX_BURST  = 10;    // 3 saniyede max burst
 const AUTH_BURST_WIN  = 3;
-const AUTH_MAX_HEAVY  = 10;    // agir islemler (POST) icin 5 dakikada max
+const AUTH_MAX_HEAVY  = 40;    // agir islemler (POST) icin 5 dakikada max (butonlar 429 almasin)
 const AUTH_HEAVY_WIN  = 300;
 
 /**

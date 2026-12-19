@@ -890,6 +890,13 @@ class TradingBot:
         # Ilk heartbeat - cron botu "ayakta" olarak gorun
         self._write_heartbeat()
         self._start_heartbeat_thread()
+        # Dashboard'dan "Durdur" denmisse cron yeniden baslatsa bile
+        # bot duraklatilmis kalir ("Baslat" gelene kadar islem acmaz).
+        if os.path.exists(self._stop_flag_file()):
+            self.paused = True
+            state.update(paused=True, running=False)
+            log.warning("[CONTROL] Dashboard durdurma bayragi var - bot "
+                        "duraklatilmis basliyor (Baslat ile devam eder)")
         self._run_loop()
 
     def stop(self):
@@ -1249,50 +1256,93 @@ class TradingBot:
         except Exception:
             pass
 
-    def _check_control_commands(self):
-        """Web dashboard'dan gelen kontrol komutlarini isle
-
-        PHP dashboard, data/bot_cmd.json dosyasina
-        {"action": "pause|resume|stop|emergency", "ts": ...} yazar.
-        """
+    @staticmethod
+    def _control_cmd_file():
         cmd_file = os.environ.get('BOT_CMD_FILE')
         if not cmd_file:
             cmd_file = os.path.join(os.path.dirname(
                 os.path.dirname(os.path.abspath(__file__))),
                 'data', 'bot_cmd.json')
+        return cmd_file
+
+    def _stop_flag_file(self):
+        return os.path.join(os.path.dirname(self._control_cmd_file()),
+                            '.bot_stopped')
+
+    def _set_stop_flag(self, on, reason=''):
+        path = self._stop_flag_file()
+        try:
+            if on:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as f:
+                    json.dump({'reason': reason, 'ts': time.time()}, f)
+            elif os.path.exists(path):
+                os.remove(path)
+        except OSError as e:
+            log.warning("[CONTROL] Durdurma bayragi yazilamadi: {0}".format(e))
+
+    def _check_control_commands(self):
+        """Web dashboard'dan gelen kontrol komutlarini isle
+
+        PHP dashboard, data/bot_cmd.json dosyasina
+        {"action": "start|pause|resume|stop|emergency", "ts": ...} yazar.
+
+        - pause/stop: islem acmayi durdurur. Process ayakta kalir (cron'un
+          yeniden baslatip islemlere devam etmesini onlemek icin); stop
+          ayrica kalici bayrak yazar, yeniden baslatmada da duraklatilmis
+          kalir.
+        - start/resume: devam ettirir ve bayragi siler.
+        - emergency: emirleri iptal eder, pozisyonlari kapatir, kalici durur.
+        """
+        cmd_file = self._control_cmd_file()
         try:
             with open(cmd_file, 'r', encoding='utf-8') as f:
                 cmd = json.load(f)
         except (IOError, OSError, ValueError):
             return
-
-        action = cmd.get('action')
-        if not action or action == cmd.get('_done'):
+        if not isinstance(cmd, dict):
             return
 
-        # Komutu isaretle (tekrar calismasin)
+        action = cmd.get('action')
+        if not action or cmd.get('_done'):
+            return
+        # Eski surumler _done=action yaziyordu; yeni komut her seferinde
+        # yeni dosya (ts ile) olarak gelir, _done olmayan her komut islenir.
+
         cmd['_done'] = action
+        cmd['_done_ts'] = time.time()
         try:
             with open(cmd_file, 'w', encoding='utf-8') as f:
                 json.dump(cmd, f)
         except (IOError, OSError):
             pass
 
-        if action == 'pause' and not self.paused:
+        if action == 'pause':
             self.paused = True
             state.update(paused=True, running=False)
             log.warning("[CONTROL] Dashboard: bot duraklatildi")
-        elif action == 'resume' and self.paused:
+        elif action in ('resume', 'start'):
+            self._set_stop_flag(False)
             self.paused = False
             state.update(paused=False, running=True)
-            log.info("[CONTROL] Dashboard: bot devam ediyor")
+            log.info("[CONTROL] Dashboard: bot devam ediyor ({0})".format(
+                action))
         elif action == 'stop':
-            log.warning("[CONTROL] Dashboard: bot durduruluyor")
-            self.running = False
-            state.update(running=False)
+            self._set_stop_flag(True, 'dashboard stop')
+            self.paused = True
+            state.update(paused=True, running=False)
+            log.warning("[CONTROL] Dashboard: bot durduruldu (Baslat ile "
+                        "devam eder; acik pozisyon korumali stop ile kalir)")
         elif action == 'emergency':
             log.warning("[CONTROL] Dashboard: ACIL DURDURMA")
+            self._set_stop_flag(True, 'dashboard emergency')
             self.emergency_stop()
+            # Process'i ayakta tut: duraklatilmis bekler, "Baslat" ile doner
+            self.running = True
+            self.paused = True
+            state.update(paused=True, running=False)
+        else:
+            log.warning("[CONTROL] Bilinmeyen komut: {0}".format(action))
 
     def _telegram_poll_loop(self, cmd_listener):
         """Telegram komut dinleme dongusu (ayri thread)"""

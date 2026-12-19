@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#050519">
 <link rel="icon" href="/assets/conqueror.svg">
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/chart.umd.min.js"></script>
-<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js" defer></script>
+<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261219b" defer></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -295,10 +295,10 @@
     </div>
     <div>
         <span class="badge" id="status">Başlatılıyor...</span>
-        <button class="btn btn-start" onclick="control('start')">▶ Başlat</button>
-        <button class="btn btn-pause" onclick="control('pause')">⏸ Duraklat</button>
-        <button class="btn btn-stop" onclick="control('stop')">⏹ Durdur</button>
-        <button class="btn btn-emergency" onclick="emergency()">🚨 ACİL DURDUR</button>
+        <button class="btn btn-start" data-action="control" data-arg="start">▶ Başlat</button>
+        <button class="btn btn-pause" data-action="control" data-arg="pause">⏸ Duraklat</button>
+        <button class="btn btn-stop" data-action="control" data-arg="stop">⏹ Durdur</button>
+        <button class="btn btn-emergency" data-action="emergency">🚨 ACİL DURDUR</button>
         <a href="/logout.php" class="btn btn-outline" style="text-decoration:none">⎋ Çıkış</a>
     </div>
 </div>
@@ -335,7 +335,7 @@
         <div class="muted" id="positionDetail">-</div>
         <div id="openPositionsList" style="margin-top:8px;display:none;">
             <div id="openPositionsItems"></div>
-            <button id="closeAllBtn" onclick="closeAllPositions()"
+            <button id="closeAllBtn" data-action="closeAllPositions"
                 style="margin-top:8px;width:100%;padding:6px;background:#f85149;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:11px;">
                 🚨 Tüm Pozisyonları Kapat
             </button>
@@ -349,10 +349,10 @@
             <div class="chart-head">
                 <h3>Fiyat Grafiği &amp; Grid Seviyeleri</h3>
                 <div class="chart-tools">
-                    <button class="tool-btn active" id="btnGrid" onclick="toggleGridLevels()">Grid Seviyeleri</button>
-                    <button class="tool-btn" id="btnBuy" onclick="togglePoints('buy')">Alış</button>
-                    <button class="tool-btn" id="btnSell" onclick="togglePoints('sell')">Satış</button>
-                    <button class="tool-btn" onclick="resetChart()">Sıfırla</button>
+                    <button class="tool-btn active" id="btnGrid" data-action="toggleGridLevels">Grid Seviyeleri</button>
+                    <button class="tool-btn" id="btnBuy" data-action="togglePoints" data-arg="buy">Alış</button>
+                    <button class="tool-btn" id="btnSell" data-action="togglePoints" data-arg="sell">Satış</button>
+                    <button class="tool-btn" data-action="resetChart">Sıfırla</button>
                 </div>
             </div>
             <canvas id="priceChart"></canvas>

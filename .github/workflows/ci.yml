@@ -62,7 +62,10 @@ jobs:
         run: docker build -t btc-trading-bot:${{ github.sha }} .
 
       - name: Compose config dogrula
-        run: docker compose config --quiet
+        # compose env_file olarak .env ister; CI'da ornek dosyadan uretilir
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
 
       - name: Smoke test container icinde
         run: |

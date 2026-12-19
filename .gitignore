@@ -121,3 +121,7 @@ monitoring/prometheus/data/
 grafana_data/
 
 # Not: docker-compose.yml, Dockerfile, monitoring/ configs COMMIT EDILIR
+
+# Bot oturum/teshis dosyalari (sunucuda uretilir)
+data/.*
+!data/.gitkeep

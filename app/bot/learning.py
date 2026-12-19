@@ -20,6 +20,9 @@ import numpy as np
 from bot.logger import log
 
 
+MODEL_VERSION = 2
+
+
 class OnlineLearner:
     """
     Cevrimici ogrenen sinyal motoru.
@@ -79,6 +82,14 @@ class OnlineLearner:
         if not data:
             return
 
+        # v1 modeller KAPANIS anindaki sinyalle (ve analizor sinyaline gore
+        # is_buy) egitilmisti -> etiketler ile ozellikler eslesmiyordu.
+        # Bu veri modele zarar verir; bir kez sifirlanir.
+        if int(data.get('version', 1) or 1) < MODEL_VERSION:
+            log.warning("[ML] Eski model (v{0}) yanlis ozelliklerle egitilmisti - "
+                        "sifirdan ogrenmeye baslaniyor".format(data.get('version', 1)))
+            return
+
         try:
             self.signal_stats = data.get('signal_stats', self.signal_stats)
             self.weights = np.array(data.get('weights', list(self.weights)))
@@ -88,6 +99,7 @@ class OnlineLearner:
 
     def _save_state(self):
         payload = {
+            'version': MODEL_VERSION,
             'signal_stats': self.signal_stats,
             'weights': list(map(float, self.weights)),
             'samples': list(self.samples),

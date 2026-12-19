@@ -16,7 +16,6 @@ import json
 import os
 import sys
 import time
-import urllib.request
 
 # --- Yapılandırma ---
 STATE_FILE = os.environ.get('BOT_STATE_FILE', '/tmp/bot_state.json')
@@ -30,7 +29,7 @@ ASSETS_DIR = os.path.join(os.path.dirname(BASE_DIR), 'assets')
 TEMPLATE = os.path.join(ASSETS_DIR, 'index.html')
 
 try:
-    from flask import Flask, jsonify, render_template_string, request, Response
+    from flask import Flask, jsonify, request, Response
 except ImportError:
     print('[HATA] Flask yuklu degil. pip install flask')
     sys.exit(1)

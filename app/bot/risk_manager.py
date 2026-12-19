@@ -24,6 +24,10 @@ class RiskManager:
         self.max_consecutive_losses = 0
         self.total_profit = 0.0
         self.watch_mode = False
+        # Acik pozisyonlarin gerceklesmemis K/Z'si (gunluk limite dahil)
+        self.unrealized_pnl = 0.0
+        # Ardisik zarar sonrasi mola bitis zamani (time.time())
+        self.loss_streak_pause_until = None
 
         # --- Kalici depolama (SQLite) ---
         # ONEMLI: Risk sayaclari restart'ta hafizada kayboluyordu.
@@ -215,30 +219,71 @@ class RiskManager:
     # ------------------------------------------------------------------
     # Genel kontroller
     # ------------------------------------------------------------------
-    def can_trade(self):
-        """İşlem yapılabilir mi?"""
+    def set_unrealized(self, pnl):
+        """Acik pozisyonlarin anlik K/Z'si (negatif = zarar)"""
+        try:
+            self.unrealized_pnl = float(pnl or 0)
+        except (TypeError, ValueError):
+            self.unrealized_pnl = 0.0
+
+    def effective_daily_loss(self):
+        """
+        Gunluk kayip = gerceklesen zarar + acik pozisyonlarin zarari.
+        KRITIK: Eskiden sadece kapanan islemler sayiliyordu; acik bir
+        pozisyon limitin cok otesinde zarardayken bot yeni pozisyon
+        acmaya devam edebiliyordu.
+        """
+        return self.daily_loss + max(0.0, -self.unrealized_pnl)
+
+    def _loss_streak_blocked(self):
+        """
+        Ardisik zarar limiti -> MOLA (gun sonuna kadar kilit degil).
+        Eskiden limit dolunca bot gun bitene kadar HIC islem acmiyordu;
+        kazanc da gelemedigi icin sayac hic sifirlanmiyordu.
+        """
+        if self.consecutive_losses < Config.MAX_CONSECUTIVE_LOSSES:
+            self.loss_streak_pause_until = None
+            return False
+        now = time.time()
+        if self.loss_streak_pause_until is None:
+            minutes = float(getattr(Config, 'CONSECUTIVE_LOSS_PAUSE_MINUTES', 120))
+            self.loss_streak_pause_until = now + minutes * 60
+            log.warning("⛔ {0} ardışık zarar - {1:.0f} dk mola".format(
+                self.consecutive_losses, minutes))
+            return True
+        if now >= self.loss_streak_pause_until:
+            log.info("🔄 Ardışık zarar molası bitti - sayaç sıfırlandı")
+            self.consecutive_losses = 0
+            self.loss_streak_pause_until = None
+            self._save_counters()
+            return False
+        return True
+
+    def block_reason(self):
+        """Yeni islem engelleniyorsa sebebi, yoksa None"""
         self.reset_daily()
-
-        if self.daily_loss >= Config.DAILY_LOSS_LIMIT:
-            log.warning(f"⛔ Günlük kayıp limiti aşıldı: {self.daily_loss:.2f} USDT")
-            return False
-
+        loss = self.effective_daily_loss()
+        if loss >= Config.DAILY_LOSS_LIMIT:
+            return "Günlük kayıp limiti: {0:.2f} USDT (açık zarar dahil)".format(loss)
         if self.daily_trades >= Config.MAX_DAILY_TRADES:
-            log.warning(f"⛔ Günlük işlem limiti aşıldı: {self.daily_trades}")
-            return False
-
-        if self.consecutive_losses >= Config.MAX_CONSECUTIVE_LOSSES:
-            log.warning(f"⛔ Ardışık kayıp limiti: {self.consecutive_losses} üst üste zarar")
-            return False
-
+            return "Günlük işlem limiti: {0}".format(self.daily_trades)
+        if self._loss_streak_blocked():
+            return "Ardışık kayıp molası ({0} zarar)".format(self.consecutive_losses)
         if self.drawdown_paused():
-            log.warning("⛔ Max drawdown duraklatması aktif")
-            return False
-
+            return "Max drawdown duraklatması"
         if self.circuit_blocked():
-            log.warning("⛔ Circuit breaker aktif - işlem yapılmıyor")
-            return False
+            return "Circuit breaker aktif"
+        return None
 
+    def can_trade(self):
+        """İşlem yapılabilir mi? (sadece YENI acilislar icin)"""
+        reason = self.block_reason()
+        if reason:
+            if reason != getattr(self, '_last_block_reason', None):
+                log.warning("⛔ " + reason)
+            self._last_block_reason = reason
+            return False
+        self._last_block_reason = None
         return True
 
     def check_total_btc(self, current_total_btc, adding_btc):
@@ -374,9 +419,8 @@ class RiskManager:
             'circuit_open': self.circuit_open,
             'circuit_reason': self.circuit_reason or '',
             'recent_errors': len(self.errors),
-            'can_trade': (self.daily_loss < Config.DAILY_LOSS_LIMIT
-                          and self.daily_trades < Config.MAX_DAILY_TRADES
-                          and self.consecutive_losses < Config.MAX_CONSECUTIVE_LOSSES
-                          and not self.drawdown_paused()
-                          and not self.circuit_open)
+            'unrealized_pnl': round(self.unrealized_pnl, 4),
+            'effective_daily_loss': round(self.effective_daily_loss(), 4),
+            'block_reason': self.block_reason() or '',
+            'can_trade': self.block_reason() is None
         }

@@ -192,6 +192,16 @@ class TradingBot:
         # Grid motoru modu: spot'ta short acilamaz -> sadece long+close
         # Futures modunda short da acilabilir.
         self.grid_engine.spot_mode = (self.futures is None)
+
+        # KOMISYON: Binance USDT-M futures taker %0.05, spot %0.10.
+        # Eskiden futures'ta da %0.10 varsayiliyordu -> grid adimi
+        # "komisyonu karsilamiyor" denip islemlerin cogu ENGELLENIYORDU.
+        # EXCHANGE_FEE_RATE .env'de acikca verilmisse ona dokunulmaz.
+        if 'EXCHANGE_FEE_RATE' not in os.environ:
+            Config.EXCHANGE_FEE_RATE = 0.0005 if self.futures else 0.001
+        self.grid_engine.fee_rate = float(Config.EXCHANGE_FEE_RATE)
+        self.trend_filter = None
+        self._trend_refresh_ts = 0.0
         self.multi_symbol = MultiSymbolManager(symbols=Config.TRADING_SYMBOLS,
                                                enabled=Config.MULTI_SYMBOL_ENABLED)
         self.last_orderbook = None
@@ -298,16 +308,61 @@ class TradingBot:
         if self.grid_info['lower'] <= 0:
             return
 
+        levels = self._tradeable_level_count()
         self.grid_engine.setup(
             self.grid_info['lower'],
             self.grid_info['upper'],
-            Config.GRID_LEVELS
+            levels
         )
 
         # Bot yeniden basladiginda borsada ACIK pozisyonlar kalmis olabilir
         # (restart sirasinda grid pozisyonlari hafizadan kaybolur).
         # Bu pozisyonlari geri yukle veya en azindan muhasebeye al.
         self._reconcile_open_positions()
+
+    def _tradeable_level_count(self):
+        """
+        Grid seviye sayisini, her adim komisyon + minimum kari KARSILAYACAK
+        sekilde sec. Aralik cok darsa simetrik olarak genislet.
+
+        KRITIK: Dinamik grid dar araliklarda (orn. %1.2 / 10 seviye =
+        %0.13 adim) komisyon esiginin (%0.28) altinda kaliyordu ve
+        is_step_profitable() HER acilisi engelliyordu -> bot hic al-sat
+        yapmiyordu.
+        """
+        lower = float(self.grid_info.get('lower') or 0)
+        upper = float(self.grid_info.get('upper') or 0)
+        wanted = max(2, int(Config.GRID_LEVELS))
+        if lower <= 0 or upper <= lower:
+            return wanted
+        fee_pct = float(Config.EXCHANGE_FEE_RATE) * 2 * 100
+        required = (fee_pct + float(getattr(Config, 'GRID_MIN_PROFIT_PCT', 0.08))) * 1.05
+        range_pct = (upper - lower) / lower * 100
+        min_range = float(getattr(Config, 'GRID_MIN_RANGE_PCT', 3.0))
+        if range_pct < min_range:
+            mid = (lower + upper) / 2
+            half = mid * min_range / 100 / 2
+            self.grid_info['lower'] = round(mid - half, 8)
+            self.grid_info['upper'] = round(mid + half, 8)
+            log.info("[GRID] Aralik %{0:.2f} -> %{1:.2f} (GRID_MIN_RANGE_PCT)".format(
+                range_pct, min_range))
+            lower, upper = self.grid_info['lower'], self.grid_info['upper']
+            range_pct = min_range
+        max_levels = int(range_pct / required) + 1
+        if max_levels < 3:
+            mid = (lower + upper) / 2
+            half = mid * (required * 2) / 100 / 2 * 1.02
+            self.grid_info['lower'] = round(mid - half, 8)
+            self.grid_info['upper'] = round(mid + half, 8)
+            log.warning("[GRID] Aralik komisyon icin cok dar ({0:.3f}%) - {1:.2f}-{2:.2f} "
+                        "olarak genisletildi".format(range_pct, self.grid_info['lower'],
+                                                     self.grid_info['upper']))
+            return 3
+        levels = max(2, min(wanted, max_levels))
+        if levels < wanted:
+            log.info("[GRID] Seviye sayisi {0} -> {1} (adim >= %{2:.3f} komisyon+kar)".format(
+                wanted, levels, required))
+        return levels
 
     def _check_close_sentinel(self):
         """
@@ -1355,8 +1410,11 @@ class TradingBot:
                 # ekleniyordu (long'da sisirilmis zirve, short'ta sahte
                 # dusus -> yanlis drawdown duraklamasi).
                 equity = float(balance.get('equity', balance.get('total', 0)) or 0)
+                # Gunluk zarar limiti acik pozisyon zararini da saysin
+                self.risk.set_unrealized(float(balance.get('unrealized', 0) or 0))
             else:
                 equity = balance['total'] + (self.exchange.get_btc_balance() * price)
+                self.risk.set_unrealized(self._grid_unrealized(price))
             self.last_equity = equity
             self.risk.update_equity(equity)
         except Exception:
@@ -1681,12 +1739,15 @@ class TradingBot:
             allow_open = False
 
         # 1) TRAILING STOP - kârı takip et, kâr kilitle
+        # Adaptif motorun sectigi profil trailing mesafesini ayarlar
+        # (taban degerin %70-%130'u ile sinirli).
         if Config.TRAILING_ENABLED:
+            sl_ratio, tp_ratio = self._adaptive_ratios()
             for level in self.grid_engine.get_open_levels():
                 trail = self.grid_engine.update_trailing(
                     level, price,
-                    trail_stop_pct=Config.TRAILING_STOP_PCT,
-                    activation_pct=Config.TRAILING_ACTIVATION_PCT)
+                    trail_stop_pct=Config.TRAILING_STOP_PCT * sl_ratio,
+                    activation_pct=Config.TRAILING_ACTIVATION_PCT * tp_ratio)
 
                 if trail['stop_hit']:
                     log.info("[TRAIL] Seviye {0} trail stop tetiklendi @ {1:.2f}".format(
@@ -1740,6 +1801,8 @@ class TradingBot:
         # basarili acilistan sonra azaltiyoruz.
         if not allow_open:
             actions['to_open'] = []
+        elif actions['to_open']:
+            self._refresh_trend_filter()
 
         max_positions = int(getattr(Config, 'MAX_GRID_POSITIONS', 2))
         open_count = sum(1 for lv in self.grid_engine.levels if lv.is_open)
@@ -2025,16 +2088,30 @@ class TradingBot:
                         log.info("[OB] Guclu SATIS duvari - ALIS engellendi (L{0})".format(level.index))
                         continue
 
-            # ML guven kontrolu (sadece yeni seviye acilirken)
-            sig_value = signal.get('signal', 'HOLD')
-            if sig_value in ('BUY', 'SELL'):
-                allowed, confidence = self.learner.should_take_trade(
-                    signal,
-                    min_confidence=float(getattr(Config, 'MIN_CONFIDENCE', 55)),
-                    grid_position_pct=signal.get('position_pct')
-                )
-                if not allowed:
-                    continue
+            # TREND FILTRESI - trende karsi yeni pozisyon acma
+            if self.trend_filter is not None and not self.trend_filter.allows(level.side, price):
+                key = (level.side, self.trend_filter.direction(price))
+                if getattr(self, '_trend_block_logged', None) != key:
+                    log.info("[TREND] {0} trend - yeni {1} acilmiyor (EMA {2:.2f})".format(
+                        key[1], 'LONG' if level.side == 'buy' else 'SHORT',
+                        self.trend_filter.ema))
+                    self._trend_block_logged = key
+                continue
+
+            # ML guven kontrolu (her yeni seviye acilisinda).
+            # Eskiden sadece analizor BUY/SELL derken calisiyordu; grid
+            # acilislarinin cogu HOLD sinyalinde oldugu icin model
+            # neredeyse hic kullanilmiyordu. Artik seviye yonuyle sorulur.
+            entry_sig = self._entry_signal_for(level, signal)
+            allowed, confidence = self.learner.should_take_trade(
+                entry_sig,
+                min_confidence=float(getattr(Config, 'MIN_CONFIDENCE', 55)),
+                grid_position_pct=signal.get('position_pct')
+            )
+            if not allowed:
+                log.info("[ML] Seviye {0} {1} atlandi - ogrenilen guven %{2}".format(
+                    level.index, entry_sig['signal'], confidence))
+                continue
 
             self._execute_grid_open(level, price)
 
@@ -2076,6 +2153,7 @@ class TradingBot:
                     level.index, side_text, price))
                 # Pozisyonu sanal olarak ac (state guncelleme)
                 self.grid_engine.open_position(level, price)
+                self._snapshot_entry(level)
                 level.position['time'] = datetime.now().strftime('%H:%M:%S')
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
@@ -2202,6 +2280,7 @@ class TradingBot:
                 fill_price = float(price or 0)
 
             self.grid_engine.open_position(level, fill_price)
+            self._snapshot_entry(level)
             # Emirde kullanilan GERCEK (yuvarlatilmis) miktar saklanir,
             # aksi halde kapatma emri farkli miktar yuzunden basarisiz olur
             filled_amount = float(order.get('amount') or 0) or amount
@@ -2454,9 +2533,10 @@ class TradingBot:
                 log.info("[WATCH] Seviye {0} {1} @ {2:.2f} | K/Z: {3}${4:.2f} "
                         "(emir GONDERILMEDI)".format(
                             level.index, side_text, price, emoji, net_profit))
+                entry_snapshot = (level.position or {}).get('entry_signal')
                 self.grid_engine.commit_close(level, preview)
                 self.risk.record_trade(net_profit)
-                self._learn(net_profit, entry_price)
+                self._learn(net_profit, entry_price, entry_snapshot)
                 self._record_metrics(net_profit)
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
@@ -2539,12 +2619,13 @@ class TradingBot:
                 return False
 
             # --- 3) BASARILI: state'i guncelle ---
+            entry_snapshot = (level.position or {}).get('entry_signal')
             self.grid_engine.commit_close(level, preview)
             # Cooldown'u temizle: kapanan seviye yeniden acilabilsin.
             # (Aksi halde acilis -> kapanis sonrasi seviye 90 sn bekler.)
             self._clear_level_cooldown(level.index)
             self.risk.record_trade(net_profit)
-            self._learn(net_profit, entry_price)
+            self._learn(net_profit, entry_price, entry_snapshot)
             self._record_metrics(net_profit)
 
             log.info("[GRID] Seviye {0} {1} @ {2:.2f} | Brut {3}${4:.2f} "
@@ -2782,17 +2863,96 @@ class TradingBot:
             self.position = None
             state.update(position=None, risk=self.risk.get_status())
 
-    def _learn(self, profit, entry_price):
-        """Ogrenme motorlarini besle - islem sonucu ile"""
+    def _refresh_trend_filter(self):
+        """Trend EMA'sini mum verisinden (en fazla dakikada bir) yeniden hesapla."""
+        if not getattr(Config, 'USE_TREND_FILTER', False):
+            self.trend_filter = None
+            return
+        now = time.time()
+        if self.trend_filter is not None and now - self._trend_refresh_ts < 60:
+            return
         try:
-            signal = self.last_signal or {}
+            from bot.trend_filter import TrendFilter
+            period = int(Config.TREND_EMA_PERIOD)
+            ohlcv = self.exchange.get_ohlcv(self.trading_symbol, Config.TRADING_TIMEFRAME,
+                                            min(1000, period * 3)) or []
+            closes = [float(c[4]) for c in ohlcv if c and c[4]]
+            if len(closes) < period:
+                return
+            tf = TrendFilter(period, Config.TREND_THRESHOLD_PCT)
+            tf.seed(closes)
+            self.trend_filter = tf
+            self._trend_refresh_ts = now
+        except Exception as e:
+            log.warning("[TREND] Filtre guncellenemedi: {0}".format(e))
+
+    def _grid_unrealized(self, price):
+        """Acik grid seviyelerinin tahmini K/Z'si (spot/paper icin)."""
+        total = 0.0
+        for lv in self.grid_engine.get_open_levels():
+            pos = lv.position or {}
+            entry = float(pos.get('price') or 0)
+            amt = abs(float(pos.get('amount') or 0))
+            if entry <= 0:
+                continue
+            total += ((price - entry) if lv.side == 'buy' else (entry - price)) * amt
+        return total
+
+    def _adaptive_ratios(self):
+        """Adaptif profilin taban degere orani (0.7 - 1.3 arasi)."""
+        p = getattr(self, 'active_params', None) or {}
+        try:
+            base_sl = float(os.getenv('STOP_LOSS_PERCENT', '2.5'))
+            base_tp = float(os.getenv('TAKE_PROFIT_PERCENT', '1.0'))
+            sl = float(p.get('stop_loss') or base_sl) / base_sl if base_sl > 0 else 1.0
+            tp = float(p.get('take_profit') or base_tp) / base_tp if base_tp > 0 else 1.0
+        except (TypeError, ValueError):
+            return 1.0, 1.0
+        return max(0.7, min(1.3, sl)), max(0.7, min(1.3, tp))
+
+    def _snapshot_entry(self, level):
+        """
+        Pozisyon ACILDIGI andaki piyasa durumunu sakla.
+        KRITIK: Model eskiden KAPANIS anindaki sinyalle egitiliyordu ->
+        "bu kosullarda acilan islem kazandi mi?" sorusunu degil, alakasiz
+        bir anin durumunu ogreniyordu.
+        """
+        try:
+            sig = dict(self.last_signal or {})
+            snap = {
+                'rsi': float(sig.get('rsi', self.grid_info.get('rsi', 50)) or 50),
+                'trend': sig.get('trend', self.grid_info.get('trend', 'YATAY')),
+                'volatility': float(sig.get('volatility',
+                                            self.grid_info.get('volatility', 1)) or 1),
+                'signal': 'BUY' if level.side == 'buy' else 'SELL',
+                'position_pct': sig.get('position_pct'),
+                'strategy': (getattr(self, 'active_params', None) or {}).get('strategy'),
+            }
+            if level.position is not None:
+                level.position['entry_signal'] = snap
+        except Exception:
+            pass
+
+    def _entry_signal_for(self, level, signal):
+        """Acilis icin ogrenme modelinin gorecegi sinyal (yon = seviye yonu)"""
+        sig = dict(signal or {})
+        sig['signal'] = 'BUY' if level.side == 'buy' else 'SELL'
+        sig.setdefault('rsi', self.grid_info.get('rsi', 50))
+        sig.setdefault('trend', self.grid_info.get('trend', 'YATAY'))
+        sig.setdefault('volatility', self.grid_info.get('volatility', 1))
+        return sig
+
+    def _learn(self, profit, entry_price, entry_snapshot=None):
+        """Ogrenme motorlarini besle - islem sonucu ile (ACILIS anindaki durum)"""
+        try:
+            signal = entry_snapshot or self.last_signal or {}
             grid_pos = signal.get('position_pct')
 
             # ML modeli
             self.learner.record_trade(signal, entry_price, profit, grid_pos)
 
-            # Adaptif motor
-            self.adaptive.record_trade(profit)
+            # Adaptif motor: kazanc, islemin ACILDIGI stratejiye yazilir
+            self.adaptive.record_trade(profit, strategy=signal.get('strategy'))
             new_strategy = self.adaptive.maybe_switch()
 
             if new_strategy:

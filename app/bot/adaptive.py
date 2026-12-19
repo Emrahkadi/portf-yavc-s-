@@ -166,13 +166,18 @@ class AdaptiveEngine:
 
     # ---------------- Ogrenme ----------------
 
-    def record_trade(self, profit, reason=None):
-        """Islem sonucunu ogren"""
+    def record_trade(self, profit, reason=None, strategy=None):
+        """
+        Islem sonucunu ogren.
+        strategy: islemin ACILDIGI andaki strateji adi. Verilmezse
+        guncel strateji kullanilir (eski davranis: sonuc, islem sirasinda
+        degisen yeni stratejiye yaziliyordu -> yanlis atama).
+        """
         if not self.enabled:
             return
 
-        strat = self.get_strategy()
-        name = strat['name']
+        names = {s['name'] for s in self.STRATEGIES}
+        name = strategy if strategy in names else self.get_strategy()['name']
 
         self.stats[name]['profit'] += profit
         if profit > 0:

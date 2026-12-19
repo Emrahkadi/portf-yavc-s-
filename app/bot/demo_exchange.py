@@ -184,6 +184,10 @@ class DemoExchange:
                 return True
         return False
 
+    def get_btc_balance(self):
+        """Net BTC (long - short). Mutabakat bu metodu kullanir."""
+        return float(self.balance_btc) - float(self.short_position)
+
     def close_short(self, amount, price):
         """Short pozisyonu kapat - BTC borcu iade edilir"""
         if self.short_position < amount:

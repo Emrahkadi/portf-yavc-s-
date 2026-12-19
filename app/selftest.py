@@ -310,6 +310,7 @@ def t_indicators():
 def t_position_manager():
     from bot.position_manager import PositionManager
     pm = PositionManager(exchange=None)
+    pm.enabled = True  # varsayilan kapali; mekanizmayi test et
     assert len(pm.levels) == 3, pm.levels
     assert pm.levels[0] == (1.0, 0.4), pm.levels
 

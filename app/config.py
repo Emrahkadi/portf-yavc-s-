@@ -25,7 +25,9 @@ class Config:
     SYMBOL = os.getenv("TRADING_SYMBOL", "BTC/USDT")
     GRID_LOWER = float(os.getenv("GRID_LOWER_PRICE", "44000"))
     GRID_UPPER = float(os.getenv("GRID_UPPER_PRICE", "50000"))
-    GRID_LEVELS = int(os.getenv("GRID_LEVELS", "10"))
+    # Varsayilanlar 180 gunluk BTCUSDT 15m backtest'ine gore secildi
+    # (8 seviye / %6 aralik / %4 stop + trend filtresi). Bkz. backtest/run_backtest.py
+    GRID_LEVELS = int(os.getenv("GRID_LEVELS", "8"))
     ORDER_AMOUNT = float(os.getenv("ORDER_AMOUNT_USDT", "50"))
 
     # Multi-level grid motoru (her seviyede bagimsiz pozisyon)
@@ -43,7 +45,10 @@ class Config:
 
     # Dinamik grid
     DYNAMIC_GRID = os.getenv("DYNAMIC_GRID", "true").lower() == "true"
-    GRID_PERCENT_RANGE = float(os.getenv("GRID_PERCENT_RANGE", "1.2"))
+    GRID_PERCENT_RANGE = float(os.getenv("GRID_PERCENT_RANGE", "6.0"))
+    # Grid toplam araligi bunun altina inmez. Dar grid (%1-2) backtest'te
+    # komisyon + stop dongusu yuzunden hizla zarar ettirdi.
+    GRID_MIN_RANGE_PCT = float(os.getenv("GRID_MIN_RANGE_PCT", "3.0"))
     VOLATILITY_LOOKBACK = int(os.getenv("VOLATILITY_LOOKBACK", "24"))
 
     # Risk yönetimi
@@ -55,12 +60,18 @@ class Config:
     DAILY_LOSS_LIMIT = float(os.getenv("DAILY_LOSS_LIMIT_USDT", "25"))
     MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "20"))
     MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "3"))
+    # Ardisik zarar limitine ulasinca verilecek mola (dk). Sonra sayac sifirlanir.
+    CONSECUTIVE_LOSS_PAUSE_MINUTES = float(os.getenv("CONSECUTIVE_LOSS_PAUSE_MINUTES", "120"))
 
     # Kâr hedefi
     TAKE_PROFIT_PCT = float(os.getenv("TAKE_PROFIT_PERCENT", "1.2"))
 
     # AI stratejisi
     USE_TREND_FILTER = os.getenv("USE_TREND_FILTER", "true").lower() == "true"
+    # Trend filtresi: fiyat EMA'nin threshold% altinda ve EMA dusuyorsa
+    # yeni LONG acilmaz (tersi icin SHORT). 96 x 15m = 1 gun.
+    TREND_EMA_PERIOD = int(os.getenv("TREND_EMA_PERIOD", "96"))
+    TREND_THRESHOLD_PCT = float(os.getenv("TREND_THRESHOLD_PCT", "0.5"))
     TRADING_TIMEFRAME = os.getenv("TRADING_TIMEFRAME", "15m")
     RSI_PERIOD = int(os.getenv("RSI_PERIOD", "14"))
     RSI_OVERSOLD = int(os.getenv("RSI_OVERSOLD", "30"))
@@ -80,7 +91,9 @@ class Config:
     DASHBOARD_ENABLED = os.getenv("DASHBOARD_ENABLED", "true").lower() == "true"
 
     # ---- Trailing stop / take-profit ----
-    TRAILING_ENABLED = os.getenv("TRAILING_ENABLED", "true").lower() == "true"
+    # Varsayilan KAPALI: backtest'te trailing grid kazancini her donemde dusurdu
+    # (pozisyonlari bir sonraki seviyeye ulasmadan kapatiyor).
+    TRAILING_ENABLED = os.getenv("TRAILING_ENABLED", "false").lower() == "true"
     TRAILING_STOP_PCT = float(os.getenv("TRAILING_STOP_PERCENT", "1.0"))
     TRAILING_ACTIVATION_PCT = float(os.getenv("TRAILING_ACTIVATION_PERCENT", "0.3"))
     MULTI_TP_ENABLED = os.getenv("MULTI_TP_ENABLED", "false").lower() == "true"
@@ -128,7 +141,9 @@ class Config:
 
     # ---- OCO / partial close ----
     OCO_ENABLED = os.getenv("OCO_ENABLED", "true").lower() == "true"
-    PARTIAL_CLOSE_ENABLED = os.getenv("PARTIAL_CLOSE_ENABLED", "true").lower() == "true"
+    # Varsayilan KAPALI: backtest'te dogrulanmadi; kucuk hesapta Binance min lot
+    # nedeniyle zaten cogu zaman uygulanamaz.
+    PARTIAL_CLOSE_ENABLED = os.getenv("PARTIAL_CLOSE_ENABLED", "false").lower() == "true"
     PARTIAL_CLOSE_LEVELS = os.getenv("PARTIAL_CLOSE_LEVELS", "1.0:0.4,2.0:0.35,3.5:0.25")
 
     # ---- indikatorler ----

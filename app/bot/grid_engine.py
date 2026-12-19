@@ -377,27 +377,45 @@ class GridEngine:
         else:
             favorable_pct = (entry - current_price) / entry * 100
 
+        # KRITIK: Trailing stop KAR KILITLEMEK icindir. Eskiden aktivasyon
+        # %0.3 karda olup stop fiyatin %1 altina konuyordu -> stop GIRISIN
+        # %0.7 ALTINDA kaliyor ve "trailing" pozisyonu ZARARLA kapatiyordu.
+        # Artik stop en kotu ihtimalle giris + komisyon (+%0.02) seviyesidir.
+        lock_pct = (self.fee_rate * 2 * 100) + 0.02
+        if level.side == 'buy':
+            floor = entry * (1 + lock_pct / 100)
+
+            def _clamp(stop):
+                return max(stop, floor)
+        else:
+            floor = entry * (1 - lock_pct / 100)
+
+            def _clamp(stop):
+                return min(stop, floor)
+        if activation_pct < lock_pct + 0.05:
+            activation_pct = lock_pct + 0.05
+
         # Trail stop aktif mi?
         if not level.position.get('trail_activated'):
             if favorable_pct >= activation_pct:
                 level.position['trail_activated'] = True
                 if level.side == 'buy':
-                    level.position['trailing_stop'] = current_price * (1 - trail_stop_pct / 100)
+                    level.position['trailing_stop'] = _clamp(current_price * (1 - trail_stop_pct / 100))
                 else:
-                    level.position['trailing_stop'] = current_price * (1 + trail_stop_pct / 100)
+                    level.position['trailing_stop'] = _clamp(current_price * (1 + trail_stop_pct / 100))
                 level.position['highest'] = current_price
         else:
             # En iyi fiyati takip et
             if level.side == 'buy':
                 if current_price > level.position.get('highest', current_price):
                     level.position['highest'] = current_price
-                    new_stop = current_price * (1 - trail_stop_pct / 100)
+                    new_stop = _clamp(current_price * (1 - trail_stop_pct / 100))
                     if new_stop > level.position['trailing_stop']:
                         level.position['trailing_stop'] = new_stop
             else:
                 if current_price < level.position.get('highest', current_price):
                     level.position['highest'] = current_price
-                    new_stop = current_price * (1 + trail_stop_pct / 100)
+                    new_stop = _clamp(current_price * (1 + trail_stop_pct / 100))
                     if new_stop < level.position['trailing_stop']:
                         level.position['trailing_stop'] = new_stop
 

@@ -12,6 +12,31 @@ AI destekli (RSI + Trend + Dinamik Grid) strateji kullanarak BTC/USDT paritesind
 
 ---
 
+## 🧪 Backtest (gerçek veri) ve varsayılan strateji
+
+```bash
+cd app
+python backtest/run_backtest.py --symbol BTC/USDT:USDT --days 60 --margin 10 --leverage 3 --balance 100
+```
+
+Backtest, canlı botla **aynı** `GridEngine` kodunu gerçek Binance mumlarıyla çalıştırır (API anahtarı gerekmez).
+Varsayılanlar 180 günlük BTCUSDT 15m verisinin üç ayrı 60 günlük döneminde test edildi:
+
+| Ayar | Dönem 1 (BTC +%24) | Dönem 2 (+%5) | Dönem 3 (−%42) |
+|---|---|---|---|
+| 8 seviye / %6 / stop %4 + trend filtresi (**varsayılan**) | +%9.5 (DD %7.7) | +%18.3 (DD %6.2) | +%6.8 (DD %20.5) |
+| Aynısı, trend filtresi yok | −%0.2 | +%24.2 | −%17.0 |
+| Eski varsayılan (%1.2 aralık / 10 seviye) | işlem yok | işlem yok | işlem yok |
+
+(100 USDT bakiye, seviye başı 10 USDT margin, 3x kaldıraç, %0.05 komisyon.)
+**Geçmiş sonuçlar gelecekteki kazancı garanti etmez.** Binance minimum emir büyüklüğü küçük
+hesaplarda gerçek pozisyonu backtest'tekinden büyük yapabilir.
+
+Önemli ayarlar: `USE_TREND_FILTER`, `TREND_EMA_PERIOD`, `GRID_MIN_RANGE_PCT`, `PROTECTIVE_STOP_PCT`,
+`LIQUIDATION_CLOSE_PCT`, `CONSECUTIVE_LOSS_PAUSE_MINUTES`, `EMERGENCY_CLOSE_POSITIONS` (bkz. `.env.example`).
+
+---
+
 ## 🖥️ Dashboard (NEREDE İZLE?
 
 **Canlı:** https://emrahkadi.com

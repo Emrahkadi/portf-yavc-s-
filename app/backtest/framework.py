@@ -38,125 +38,150 @@ class BacktestFramework:
     # 1) BASIT BACKTEST
     # ==================================================================
     def run_grid_backtest(self, ohlcv, levels=10, grid_pct=6.0,
-                          order_amount=200, drop_pct=0.45, recovery=True):
+                          order_amount=200, drop_pct=None, recovery=None,
+                          leverage=1, stop_pct=4.0, max_positions=None,
+                          spot=False, min_profit_pct=0.08,
+                          trend_ema=0, trend_threshold_pct=0.5,
+                          trailing=None):
         """
-        Grid backtest - fiyat dusup toparlanir.
+        GERCEK fiyat verisiyle grid backtest.
+
+        KRITIK: Eski surum verilen mumlari YOK SAYIP yapay bir
+        "once dus, sonra toparlan" fiyat yolu uretiyordu -> sonuc
+        stratejiden bagimsiz ve hep iyimserdi. Ayrica kapanislar her
+        seferinde SON islemin uzerine yaziliyordu.
+
+        Bu surum canli botla AYNI GridEngine mantigini kullanir:
+          - Seviyeler alt yarida ALIS, ust yarida SATIS (spot=False)
+          - Kapanis: bir ust/alt seviyeye gelince
+          - Grid stop-loss: fiyat araligin stop_pct disina cikarsa hepsi
+            kapanir ve grid yeni fiyata gore yeniden kurulur
+          - Komisyon: her bacakta notional x fee_rate
+          - Adim komisyonu karsilamiyorsa islem acilmaz (canlidaki gibi)
+
         ohlcv: [[ts, open, high, low, close, volume], ...]
-        drop_pct: dusus yuzdesi (0.45 = %0.45)
+        order_amount: seviye basina MARGIN (USDT); notional = margin x kaldirac
+        drop_pct / recovery: geriye donuk uyumluluk icin, kullanilmaz.
         """
+        from bot.grid_engine import GridEngine
+
         self.balance = self.initial_balance
         self.btc = 0.0
         self.trades = []
         self.equity = []
+        self.peak = self.initial_balance
 
-        prices = [candle[4] for candle in ohlcv]
-        if len(prices) < 10:
+        closes = [float(c[4]) for c in ohlcv if c and c[4]]
+        if len(closes) < 10:
             return None
 
-        start_price = prices[0]
-        low_price = start_price * (1 - drop_pct / 100)
-        high_price = start_price * (1 + drop_pct / 100)
+        leverage = max(1, int(leverage or 1))
+        engine = GridEngine()
+        engine.spot_mode = bool(spot)
+        engine.fee_rate = self.fee_rate
+        engine.min_profit_pct = float(min_profit_pct)
+        engine.max_open_positions = int(max_positions or levels)
+        engine.order_amount = float(order_amount) * leverage
 
-        grid_low = start_price * (1 - grid_pct / 200)
-        grid_high = start_price * (1 + grid_pct / 200)
-        step = (grid_high - grid_low) / max(1, levels - 1)
+        def build(center):
+            lower = center * (1 - grid_pct / 200.0)
+            upper = center * (1 + grid_pct / 200.0)
+            engine.levels = []
+            engine.setup(lower, upper, levels)
+            return lower, upper
 
-        grid_prices = [grid_low + i * step for i in range(levels)]
+        lower, upper = build(closes[0])
+        self.grid_rebuilds = 0
+        self.stop_events = 0
 
-        # Fiyat yolu: once dip, sonra toparlanma
-        path = []
-        n = len(prices)
-        dip_idx = n // 2
+        def close_level(lv, price, reason):
+            pos = lv.position
+            entry = float(pos['price'])
+            amount = float(pos['amount'])
+            gross = ((price - entry) if lv.side == 'buy' else (entry - price)) * amount
+            fee = (entry + price) * amount * self.fee_rate
+            net = gross - fee
+            self.balance += net
+            self.trades.append({
+                'side': lv.side, 'entry': round(entry, 4), 'exit': round(price, 4),
+                'amount': amount, 'gross': round(gross, 6), 'fee': round(fee, 6),
+                'net': round(net, 6), 'profit': round(net, 6), 'reason': reason,
+            })
+            lv.position = None
 
-        for i in range(n):
-            if i < dip_idx:
-                t = i / max(1, dip_idx)
-                path.append(start_price + (low_price - start_price) * t)
-            else:
-                t = (i - dip_idx) / max(1, n - dip_idx)
-                path.append(low_price + (high_price - low_price) * t)
+        def margin_used():
+            return sum(float(lv.position['price']) * float(lv.position['amount'])
+                       for lv in engine.levels if lv.is_open) / leverage
 
-        # Grid simule et
-        open_positions = []
-        for price in path:
-            for gp in grid_prices:
-                if gp < start_price:      # alt yarimda ALIS
-                    if not any(abs(o['grid'] - gp) < 1e-9 for o in open_positions):
-                        if price <= gp:
-                            amount = order_amount / price
-                            cost = amount * price
-                            fee = cost * self.fee_rate
-                            if self.balance >= cost + fee:
-                                self.balance -= (cost + fee)
-                                self.btc += amount
-                                open_positions.append({
-                                    'grid': gp, 'price': price, 'amount': amount
-                                })
-                                self.trades.append({
-                                    'side': 'buy', 'price': price,
-                                    'amount': amount, 'fee': fee,
-                                    'net': 0, 'time': 'sim'
-                                })
-                else:                     # ust yarimda SATIS (short)
-                    if not any(abs(o['grid'] - gp) < 1e-9 for o in open_positions):
-                        if price >= gp:
-                            amount = order_amount / price
-                            fee = amount * price * self.fee_rate
-                            if self.balance >= fee:
-                                open_positions.append({
-                                    'grid': gp, 'price': price,
-                                    'amount': -amount
-                                })
-                                self.trades.append({
-                                    'side': 'sell', 'price': price,
-                                    'amount': -amount, 'fee': fee,
-                                    'net': 0, 'time': 'sim'
-                                })
+        step_ok = engine.is_step_profitable()[0]
+        from bot.trend_filter import TrendFilter
+        tfilter = TrendFilter(trend_ema, trend_threshold_pct) if trend_ema else None
+        self.filtered_opens = 0
 
-            # Kapanislar: fiyat bir seviye asagi/ustu
-            still_open = []
-            for pos in open_positions:
-                if pos['amount'] > 0:
-                    target = pos['grid'] + step
-                    if price >= target:
-                        gross = (price - pos['price']) * pos['amount']
-                        fee = pos['amount'] * price * self.fee_rate
-                        net = gross - fee
-                        self.balance += pos['amount'] * price - fee
-                        self.btc -= pos['amount']
-                        self.trades[-1]['net'] = round(net, 4)
-                        self.trades[-1]['exit'] = price
-                        self.trades[-1]['profit'] = round(net, 4)
-                    else:
-                        still_open.append(pos)
-                else:
-                    target = pos['grid'] - step
-                    if price <= target:
-                        gross = (pos['price'] - price) * abs(pos['amount'])
-                        fee = abs(pos['amount']) * price * self.fee_rate
-                        net = gross - fee
-                        self.balance += (pos['price'] - price) * abs(pos['amount']) - fee
-                        self.trades[-1]['net'] = round(net, 4)
-                        self.trades[-1]['exit'] = price
-                        self.trades[-1]['profit'] = round(net, 4)
-                    else:
-                        still_open.append(pos)
-            open_positions = still_open
+        for price in closes:
+            if tfilter:
+                tfilter.update(price)
+            # 1) Grid stop-loss (iki yonlu) + yeniden kurulum
+            drop = (lower - price) / lower * 100
+            rise = (price - upper) / upper * 100
+            if drop >= stop_pct or rise >= stop_pct:
+                if engine.get_open_levels():
+                    self.stop_events += 1
+                for lv in list(engine.get_open_levels()):
+                    close_level(lv, price, 'GRID_STOP')
+                lower, upper = build(price)
+                self.grid_rebuilds += 1
+                step_ok = engine.is_step_profitable()[0]
 
-            equity = self.balance + self.btc * price
-            self.equity.append(equity)
-            self.peak = max(self.peak, equity)
+            actions = engine.update(price)
 
-        # Acik pozisyonlari kapat
-        final_price = path[-1]
-        for pos in open_positions:
-            if pos['amount'] > 0:
-                gross = (final_price - pos['price']) * pos['amount']
-            else:
-                gross = (pos['price'] - final_price) * abs(pos['amount'])
-            self.balance += gross
+            # 1b) Trailing stop (canli botla ayni GridEngine.update_trailing)
+            if trailing:
+                for lv in list(engine.get_open_levels()):
+                    t = engine.update_trailing(lv, price, trail_stop_pct=trailing[0],
+                                               activation_pct=trailing[1])
+                    if t['stop_hit']:
+                        close_level(lv, price, 'TRAIL')
 
-        return self._build_report()
+            # 2) Kapanislar
+            for lv in actions['to_close']:
+                if lv.is_open:
+                    close_level(lv, price, 'GRID')
+
+            # 3) Acilislar
+            if step_ok:
+                for lv in actions['to_open']:
+                    if not engine.can_open(lv):
+                        continue
+                    if tfilter and not tfilter.allows(lv.side, price):
+                        self.filtered_opens += 1
+                        continue
+                    notional = engine.order_amount
+                    if self.balance - margin_used() < notional / leverage:
+                        break
+                    engine.open_position(lv, price)
+
+            unreal = 0.0
+            for lv in engine.get_open_levels():
+                e = float(lv.position['price'])
+                a = float(lv.position['amount'])
+                unreal += ((price - e) if lv.side == 'buy' else (e - price)) * a
+            eq = self.balance + unreal
+            self.equity.append(eq)
+            self.peak = max(self.peak, eq)
+
+        # Donem sonu: acik pozisyonlar son fiyattan kapatilir
+        for lv in list(engine.get_open_levels()):
+            close_level(lv, closes[-1], 'END')
+
+        rep = self._build_report()
+        rep['grid_rebuilds'] = self.grid_rebuilds
+        rep['filtered_opens'] = self.filtered_opens
+        rep['stop_events'] = self.stop_events
+        rep['step_profitable'] = step_ok
+        rep['leverage'] = leverage
+        rep['buy_hold_pct'] = round((closes[-1] / closes[0] - 1) * 100, 3)
+        return rep
 
     # ==================================================================
     # 2) WALK-FORWARD OPTIMIZATION
@@ -294,15 +319,15 @@ class BacktestFramework:
     # ==================================================================
     def _build_report(self):
         """Rapor olustur"""
-        gross = sum(t['net'] for t in self.trades)
+        gross = sum(t.get('gross', t['net']) for t in self.trades)
         fees = sum(t['fee'] for t in self.trades)
         closed = [t for t in self.trades if 'profit' in t]
 
         wins = [t for t in closed if t['profit'] > 0]
         losses = [t for t in closed if t['profit'] < 0]
 
-        final_balance = self.balance + self.btc * (self.equity[-1] / self.balance
-                                                  if self.balance else 0)
+        # Tum pozisyonlar run sonunda kapatildigi icin bakiye = son deger
+        final_balance = self.balance
         net_profit = final_balance - self.initial_balance
         roi = (net_profit / self.initial_balance * 100) if self.initial_balance else 0
 

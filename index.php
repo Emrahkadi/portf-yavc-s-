@@ -1416,9 +1416,8 @@ if ($path === '/api/risk/config') {
     ]);
 }
 
-// --- /api/futures/close (POST) - acik pozisyonlari kapat ---
-// Sentinel dosyasi yazarak bot'a "tum acik pozisyonlari kapat" komutu gonderir.
-// Bot her cron tick'inde (veya restart'ta) sentinel'i okur ve isler.
+// --- /api/futures/close (POST) - acik pozisyonlari ANINDA kapat ---
+// Dogrudan Binance fapi cagrisi yapar; bot/cron beklemez.
 if ($path === '/api/futures/close') {
     if ($method !== 'POST') {
         json_out(['error' => 'POST gerekli'], 405);
@@ -1427,27 +1426,103 @@ if ($path === '/api/futures/close') {
     if (!is_array($body)) {
         $body = [];
     }
-    $symbol = isset($body['symbol']) ? (string)$body['symbol'] : '';
+    $symbol = isset($body['symbol']) ? trim((string)$body['symbol']) : '';
     $reason = isset($body['reason']) ? (string)$body['reason'] : 'manual';
 
-    // Sentinel dosyasi: bot bir sonraki tick'te okur
+    // .env'den Binance anahtarlarini oku
+    $env_file = __DIR__ . '/.env';
+    if (!is_file($env_file)) {
+        json_out(['error' => '.env bulunamadi'], 500);
+    }
+    $raw = (string)@file_get_contents($env_file);
+    $pick = function (string $key) use (&$raw): string {
+        if (preg_match('/^' . preg_quote($key, '/') . '=(.*)$/m', $raw, $m)) {
+            return trim(trim($m[1]), "\"' \t\r\n");
+        }
+        return '';
+    };
+    $api_key = $pick('BINANCE_API_KEY');
+    $secret  = $pick('BINANCE_SECRET');
+    $testnet = strtolower($pick('USE_TESTNET')) === 'true';
+    if ($api_key === '' || $secret === '') {
+        json_out(['error' => 'Binance API anahtari tanimli degil'], 500);
+    }
+
+    $fapi = $testnet ? 'https://demo-fapi.binance.com' : 'https://fapi.binance.com';
+
+    // Imzali istek yardimcisi
+    $signed_req = function (string $method, string $endpoint, array $params = []) use ($fapi, $api_key, $secret) {
+        $params['timestamp'] = (int)(microtime(true) * 1000);
+        $params['recvWindow'] = 10000;
+        $query = http_build_query($params);
+        $sig = hash_hmac('sha256', $query, $secret);
+        $url = $fapi . $endpoint . '?' . $query . '&signature=' . $sig;
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 15,
+            CURLOPT_CUSTOMREQUEST  => $method,
+            CURLOPT_HTTPHEADER     => ['X-MBX-APIKEY: ' . $api_key],
+        ]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        return ['http' => $code, 'body' => json_decode((string)$resp, true), 'raw' => (string)$resp];
+    };
+
+    // 1) Acik pozisyonlari cek
+    $pos = $signed_req('GET', '/fapi/v2/positionRisk');
+    if ($pos['http'] !== 200 || !is_array($pos['body'])) {
+        json_out(['error' => 'Pozisyonlar alinamadi', 'http' => $pos['http'], 'detail' => substr($pos['raw'], 0, 300)], 502);
+    }
+
+    $closed = [];
+    $errors = [];
+    foreach ($pos['body'] as $p) {
+        $amt = (float)($p['positionAmt'] ?? 0);
+        if (abs($amt) < 0.0000001) {
+            continue; // pozisyon yok
+        }
+        $psym = (string)$p['symbol'];
+        // symbol filtresi verildiyse sadece onu kapat
+        if ($symbol !== '') {
+            $norm = strtoupper(str_replace(['/', ':USDT'], '', $symbol));
+            if ($norm !== strtoupper($psym)) {
+                continue;
+            }
+        }
+        // Ters yonde market emir = pozisyonu kapat
+        $side = $amt > 0 ? 'SELL' : 'BUY';
+        $r = $signed_req('POST', '/fapi/v1/order', [
+            'symbol' => $psym,
+            'side' => $side,
+            'type' => 'MARKET',
+            'quantity' => abs($amt),
+            'reduceOnly' => 'true',
+        ]);
+        if ($r['http'] === 200) {
+            $closed[] = ['symbol' => $psym, 'qty' => abs($amt), 'side' => $side, 'orderId' => $r['body']['orderId'] ?? null];
+        } else {
+            $errors[] = ['symbol' => $psym, 'http' => $r['http'], 'detail' => substr($r['raw'], 0, 200)];
+        }
+    }
+
+    // Bot'un DB'sini de bilgilendir (sentinel - bot kendi kayitlarini temizlesin)
     $sentinel = __DIR__ . '/data/.close_positions';
-    $payload = json_encode([
+    @file_put_contents($sentinel, json_encode([
         'symbol' => $symbol,
-        'reason' => $reason,
+        'reason' => $reason . '_closed_direct',
         'ts' => time(),
         'user' => $_SESSION['auth_user'] ?? 'unknown'
-    ]);
-    if (file_put_contents($sentinel, $payload, LOCK_EX) === false) {
-        json_out(['error' => 'Sentinel yazilamadi'], 500);
-    }
-    @chmod($sentinel, 0644);
+    ]), LOCK_EX);
 
     json_out([
-        'ok' => true,
-        'message' => 'Kapatma komutu gonderildi. Bot bir sonraki tick\'te pozisyonlari kapatacak.',
-        'sentinel' => basename($sentinel),
-        'symbol' => $symbol ?: 'all',
+        'ok' => count($errors) === 0,
+        'message' => count($closed) > 0
+            ? count($closed) . ' pozisyon kapatildi'
+            : (count($errors) > 0 ? 'Kapatma hatasi' : 'Acik pozisyon yok'),
+        'closed' => $closed,
+        'errors' => $errors,
         'reason' => $reason
     ]);
 }

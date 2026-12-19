@@ -1302,7 +1302,7 @@ if ($path === '/api/risk/config') {
         'KELLY_ENABLED'               => 'bool',
         'FUTURES_ENABLED'             => 'bool',
         'LEVERAGE'                    => 'int',
-        'MARGIN_MODE'                 => 'enum:cros,isolated',
+        'MARGIN_MODE'                 => 'enum:cross,isolated',
         'MIN_CONFIDENCE'              => 'float',
         'GRID_LEVELS'                 => 'int',
         'GRID_PERCENT_RANGE'          => 'float',
@@ -1486,7 +1486,13 @@ if ($path === '/api/futures/close') {
         $psym = (string)$p['symbol'];
         // symbol filtresi verildiyse sadece onu kapat
         if ($symbol !== '') {
-            $norm = strtoupper(str_replace(['/', ':USDT'], '', $symbol));
+            // Normalizasyon: "ETH/USDT:USDT", "ETH/USDT", "ETHUSDT" -> ETHUSDT.
+            // Eski kod "ETH/USDT/USDT:USDT" gibi bozuk girdide ETHUSDTUSDT
+            // uretiyor ve hicbir pozisyonu eslestiremiyordu.
+            $norm = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', explode(':', $symbol)[0]));
+            while (substr($norm, -8) === 'USDTUSDT') {
+                $norm = substr($norm, 0, -4);
+            }
             if ($norm !== strtoupper($psym)) {
                 continue;
             }

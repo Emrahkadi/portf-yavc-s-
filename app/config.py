@@ -190,7 +190,10 @@ class Config:
     MAX_LEVERAGE = int(os.getenv("MAX_LEVERAGE", "3"))
     MARGIN_MODE = os.getenv("MARGIN_MODE", "cross")          # cross | isolated
     ISOLATED_MARGIN_PCT = float(os.getenv("ISOLATED_MARGIN_PCT", "10"))
-    LIQUIDATION_BUFFER_PCT = float(os.getenv("LIQUIDATION_BUFFER_PCT", "30"))
+    # Likidasyona mesafe bunun altindaysa YENI acilis yapilmaz. 30 cok yuksekti:
+    # 3x kaldiracta ilk pozisyondan sonra mesafe ~%30'a dusuyor ve bot bir daha
+    # hic islem acamiyordu. Koruyucu stop (%6) ve zorla kapatma (%10) ayrica var.
+    LIQUIDATION_BUFFER_PCT = float(os.getenv("LIQUIDATION_BUFFER_PCT", "15"))
     MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "10"))
 
     # ---- Pozisyon guvenligi (futures) ----

@@ -33,6 +33,39 @@ def _get_rss_mb():
     except Exception:
         return None
 
+def _session_dir():
+    """Oturum kayitlarinin tutuldugu dizin (state dosyasinin dizini)."""
+    return os.path.dirname(os.environ.get(
+        'BOT_STATE_FILE', os.path.join('data', 'bot_state.json'))) or 'data'
+
+
+def _write_death_record(reason, signum, uptime):
+    """
+    Olum sebebini KALICI dizine yaz. Bir sonraki baslangic bunu okuyup
+    Telegram'a "neden yeniden basladi" bilgisini verir. (/tmp paylasimli
+    hostingde kalici olmayabilir.)
+    """
+    try:
+        d = _session_dir()
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, '.last_death')
+        # SIGTERM -> sys.exit -> atexit sirasi: atexit kaydi sinyal kaydinin
+        # uzerine yazmasin (gercek sebep sinyaldir).
+        if reason.startswith('Process exit') and os.path.isfile(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    prev = json.load(f)
+                if 'Signal' in str(prev.get('reason')) and time.time() - float(prev.get('ts', 0)) < 30:
+                    return
+            except Exception:
+                pass
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump({'reason': reason, 'signum': signum,
+                       'uptime_min': uptime, 'ts': time.time()}, f)
+    except Exception:
+        pass
+
+
 def _log_death(reason, signum=None):
     """Olum aninda son durumu logla - gercek sebebi bulmak icin."""
     try:
@@ -61,6 +94,7 @@ def _log_death(reason, signum=None):
                 f.write("{0} | {1}\n".format(datetime.now().isoformat(), msg))
         except Exception:
             pass
+        _write_death_record(reason, signum, uptime)
     except Exception:
         pass
 
@@ -289,6 +323,7 @@ class TradingBot:
                 'step_pct': info.get('step_pct', 0),
                 'level_count': info.get('level_count', Config.GRID_LEVELS)
             }
+            self._enforce_min_range()
         else:
             self.grid_info = {
                 'lower': self.strategy.lower,
@@ -319,6 +354,21 @@ class TradingBot:
         # (restart sirasinda grid pozisyonlari hafizadan kaybolur).
         # Bu pozisyonlari geri yukle veya en azindan muhasebeye al.
         self._reconcile_open_positions()
+
+    def _enforce_min_range(self):
+        """grid_info araligini GRID_MIN_RANGE_PCT'nin altina indirme."""
+        lower = float(self.grid_info.get('lower') or 0)
+        upper = float(self.grid_info.get('upper') or 0)
+        if lower <= 0 or upper <= lower:
+            return
+        min_range = float(getattr(Config, 'GRID_MIN_RANGE_PCT', 3.0))
+        range_pct = (upper - lower) / lower * 100
+        if range_pct >= min_range:
+            return
+        mid = (lower + upper) / 2
+        half = mid * min_range / 100 / 2
+        self.grid_info['lower'] = round(mid - half, 8)
+        self.grid_info['upper'] = round(mid + half, 8)
 
     def _tradeable_level_count(self):
         """
@@ -781,18 +831,34 @@ class TradingBot:
         notifier = get_notifier()
         data_dir = os.path.dirname(os.environ.get('BOT_STATE_FILE', _DEFAULT_STATE))
         last_start_file = os.path.join(data_dir, '.last_start_notify')
-        should_notify = True
         try:
-            if os.path.isfile(last_start_file):
-                last_ts = os.path.getmtime(last_start_file)
-                if (time.time() - last_ts) < 3600:  # 1 saat icinde tekrar bildirim yok
-                    should_notify = False
+            prev = self._previous_session_info(data_dir)
+            self.last_restart_info = prev
+            log.warning("[START] Onceki oturum: {0}".format(prev))
+            hours = float(os.getenv('RESTART_NOTIFY_HOURS', '6'))
+            # Rutin (hosting kaynakli) yeniden baslatmalar en fazla N saatte bir
+            # bildirilir; cokme / beklenmeyen cikis HER ZAMAN bildirilir.
+            should_notify = prev['kind'] in ('first', 'exit', 'crash')
+            if not should_notify:
+                last_ts = (os.path.getmtime(last_start_file)
+                           if os.path.isfile(last_start_file) else 0)
+                should_notify = (time.time() - last_ts) >= hours * 3600
             if should_notify:
-                notifier.notify_status("BASLATILDI - {0}".format(self.mode.upper()))
+                lines = ["<b>Bot {0} - {1}</b>".format(
+                    'baslatildi' if prev['kind'] == 'first' else 'yeniden basladi',
+                    self.mode.upper())]
+                if prev['kind'] != 'first':
+                    lines.append("Onceki oturum: {0} dk".format(prev.get('uptime_min', '?')))
+                    lines.append("Sebep: {0}".format(prev['reason']))
+                    lines.append("Son 24 saatte {0} yeniden baslatma".format(
+                        prev.get('restarts_24h', 1)))
+                lines.append("Dashboard: {0}".format(
+                    os.getenv('DASHBOARD_URL', 'https://emrahkadi.com')))
+                notifier.send("\n".join(lines))
                 with open(last_start_file, 'w') as f:
                     f.write(str(time.time()))
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("[START] Baslangic bildirimi hatasi: {0}".format(e))
 
         # Websocket besleyici
         if Config.WEBSOCKET_ENABLED:
@@ -823,6 +889,7 @@ class TradingBot:
             pass
         # Ilk heartbeat - cron botu "ayakta" olarak gorun
         self._write_heartbeat()
+        self._start_heartbeat_thread()
         self._run_loop()
 
     def stop(self):
@@ -1063,6 +1130,7 @@ class TradingBot:
 
                 # --- Heartbeat (start.sh cron bu dosyayi izleyerek
                 #     botun ayakta oldugunu anlar) ---
+                self._last_loop_progress = time.time()
                 self._write_heartbeat()
 
                 time.sleep(loop_delay)
@@ -1072,6 +1140,99 @@ class TradingBot:
         finally:
             self._print_final_stats()
             state.update(running=False)
+
+    def _previous_session_info(self, data_dir):
+        """
+        Bir onceki bot oturumunun nasil bittigini tespit et.
+
+        Kaynaklar:
+          .restart_reason  - start.sh'in yeniden baslatma sebebi
+          .last_death      - SIGTERM/atexit ile yazilan olum kaydi
+          .session_start   - onceki oturumun baslangic zamani
+          .heartbeat       - onceki oturumun son "canli" zamani
+        Hicbir olum kaydi yoksa surec SINYALSIZ (SIGKILL) oldurulmustur;
+        paylasimli hostingde bu genelde sunucunun surec limitidir.
+        """
+        def _read(name):
+            p = os.path.join(data_dir, name)
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    return f.read().strip()
+            except Exception:
+                return None
+
+        now = time.time()
+        start_txt = _read('.session_start')
+        restart_reason = _read('.restart_reason') or ''
+        death = None
+        try:
+            death = json.loads(_read('.last_death') or 'null')
+        except Exception:
+            death = None
+        try:
+            hb_ts = os.path.getmtime(os.path.join(data_dir, '.heartbeat'))
+        except Exception:
+            hb_ts = None
+
+        info = {'kind': 'first', 'reason': 'ilk baslatma', 'restart_reason': restart_reason}
+        if start_txt:
+            try:
+                prev_start = float(start_txt)
+            except ValueError:
+                prev_start = None
+            end_ts = None
+            if death and prev_start and float(death.get('ts', 0)) >= prev_start:
+                end_ts = float(death['ts'])
+                r = str(death.get('reason', ''))
+                if 'Signal' in r:
+                    info.update(kind='signal', reason='sinyal ile durduruldu ({0})'.format(r))
+                else:
+                    info.update(kind='exit', reason='bot kendi kapandi ({0})'.format(r))
+            else:
+                end_ts = hb_ts
+                info.update(kind='killed',
+                            reason='surec sinyalsiz olduruldu (SIGKILL) - buyuk ihtimalle '
+                                   'hosting surec suresi limiti')
+            if 'panel' in restart_reason or 'istek' in restart_reason:
+                info.update(kind='manual', reason='panelden yeniden baslatma')
+            if prev_start and end_ts:
+                info['uptime_min'] = int(max(0, end_ts - prev_start) / 60)
+
+        # Son 24 saatteki yeniden baslatmalar
+        hist_path = os.path.join(data_dir, '.restart_history')
+        try:
+            hist = json.loads(_read('.restart_history') or '[]')
+        except Exception:
+            hist = []
+        hist = [t for t in hist if now - float(t) < 86400] + [now]
+        info['restarts_24h'] = len(hist)
+        try:
+            os.makedirs(data_dir, exist_ok=True)
+            with open(hist_path, 'w', encoding='utf-8') as f:
+                json.dump(hist[-200:], f)
+            with open(os.path.join(data_dir, '.session_start'), 'w', encoding='utf-8') as f:
+                f.write(str(now))
+            for name in ('.last_death', '.restart_reason'):
+                p = os.path.join(data_dir, name)
+                if os.path.isfile(p):
+                    os.remove(p)
+        except Exception:
+            pass
+        return info
+
+    def _start_heartbeat_thread(self):
+        """
+        Heartbeat'i ayri thread'de yaz: tek bir uzun dongu (yavas ag,
+        LLM cagrisi) cron'un botu "olu" sanip oldurmesine yol acmasin.
+        Ana dongu 10 dk ilerlemezse heartbeat durur -> cron yeniden baslatir.
+        """
+        def _beat():
+            while self.running:
+                if time.time() - getattr(self, '_last_loop_progress', time.time()) < 600:
+                    self._write_heartbeat()
+                time.sleep(30)
+        self._last_loop_progress = time.time()
+        threading.Thread(target=_beat, daemon=True, name='heartbeat').start()
 
     def _write_heartbeat(self):
         """Heartbeat dosyasini guncelle.
@@ -1320,13 +1481,20 @@ class TradingBot:
             self._setup_grid_engine()
         elif self.cycle_count % 200 == 0:
             # 200 dongude bir kontrol et, degisim %15'ten buyukse guncelle
-            old_lower = self.grid_info['lower']
+            old_info = dict(self.grid_info)
+            old_lower = old_info.get('lower', 0)
             self._update_grid(price)
-            if old_lower > 0:
-                change = abs(self.grid_info['lower'] - old_lower) / old_lower
-                if change > 0.15:
-                    self._setup_grid_engine()
-                    log.info("[GRID] Grid yeniden kuruldu (%{0:.1f} degisim)".format(change * 100))
+            change = (abs(self.grid_info['lower'] - old_lower) / old_lower) if old_lower > 0 else 1.0
+            if change > 0.15:
+                self._setup_grid_engine()
+                log.info("[GRID] Grid yeniden kuruldu (%{0:.1f} degisim)".format(change * 100))
+            else:
+                # KRITIK: Grid yeniden KURULMADIYSA motorun kullandigi sinirlar
+                # korunmali. Eskiden grid_info yeni (farkli) araligi gosteriyor,
+                # grid stop-loss ve dashboard motorla uyumsuz sinirlari kullaniyordu.
+                for k in ('lower', 'upper', 'levels', 'step_pct', 'level_count'):
+                    if k in old_info:
+                        self.grid_info[k] = old_info[k]
 
         # 4. Sinyal hesapla (grid pozisyonu ve seviyeleri ile)
         signal = self.analyzer.get_signal(
@@ -1439,6 +1607,8 @@ class TradingBot:
                 liq_risk = self.futures.check_liquidation_risk(price)
                 if not liq_risk.get('safe', True):
                     allow_open = False
+                    self._open_block_reason = (
+                        'Likidasyon mesafesi dusuk - yeni acilis yok (stoplar aktif)')
                     self.audit.log_risk_block('liquidation', liq_risk)
                     self.prom.inc('bot_risk_blocks_total')
                     dist = float((liq_risk.get('liquidation') or {}).get(
@@ -1547,6 +1717,12 @@ class TradingBot:
             except Exception:
                 pass
 
+        # 5a. Yeni acilis engeli varsa panelde sebebini goster
+        if not allow_open and getattr(self, '_open_block_reason', None):
+            state.update(signal={**signal, 'signal': 'PAUSED',
+                                 'reason': self._open_block_reason})
+        self._open_block_reason = None
+
         # 5b. Borsa tarafi koruyucu stop
         self._maintain_protective_stop(price)
 
@@ -1556,7 +1732,8 @@ class TradingBot:
         # limiti dolunca (gunluk zarar, drawdown) TUM STOP'LAR devre disi
         # kaliyordu. Artik sadece YENI ACILIS engellenir.
         if not self.risk.can_trade():
-            state.update(signal={**signal, 'signal': 'PAUSED', 'reason': 'Risk limiti'})
+            state.update(signal={**signal, 'signal': 'PAUSED',
+                                 'reason': self.risk.block_reason() or 'Risk limiti'})
             allow_open = False
 
         # 7. Islem karari

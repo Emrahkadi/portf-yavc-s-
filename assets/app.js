@@ -300,6 +300,12 @@ function updateChart(state) {
     }
 
     const history = (state && state.price_history) || [];
+    // Grafik etiketi islem yapilan coini gostersin (ETH islenirken "BTC" yaziyordu)
+    const symRaw = (state && (state.symbol || (state.futures && state.futures.symbol))) || '';
+    const base = String(symRaw).split(/[/:]/)[0];
+    if (base && priceChart.data.datasets[0]) {
+        priceChart.data.datasets[0].label = base + ' Fiyat (USDT)';
+    }
     if (history.length) {
         priceChart.data.labels = history.map(p => p.time);
         priceChart.data.datasets[0].data = history.map(p => p.price);
@@ -323,6 +329,12 @@ function updateChart(state) {
             if (!hidden) {
                 // Yatay cizgi olarak tum seriyi doldur
                 const y = lvl.price;
+                // ONEMLI: Seviyeler TEK veri serisinde. Aralarina bosluk (y:null)
+                // konmazsa Chart.js bir seviyenin sonunu sonrakinin basina
+                // baglayip grafikte capraz cizgiler ciziyordu.
+                if (gridData.length) {
+                    gridData.push({ x: labels.length ? labels[0] : i, y: null });
+                }
                 gridData.push({ x: labels.length ? labels[0] : i, y: y });
                 for (let j = 1; j < labels.length; j++) {
                     gridData.push({ x: labels[j], y: y });
@@ -334,7 +346,11 @@ function updateChart(state) {
             if (lvl.side && !levelsHidden['pt' + i]) {
                 const lastLabel = labels.length ? labels[labels.length - 1] : i;
                 const point = { x: lastLabel, y: lvl.price };
-                const isBuy = lvl.side === 'BUY' || lvl.side === 'ALIS' || lvl.side === 'AL';
+                // Bot yonu kucuk harfle gonderir ('buy'/'sell'). Eski kontrol
+                // sadece 'BUY'/'ALIS' ariyordu -> hicbir alis noktasi cizilmiyor,
+                // "Alis" butonu calismiyor gibi gorunuyordu.
+                const sideU = String(lvl.side).toUpperCase();
+                const isBuy = sideU === 'BUY' || sideU === 'ALIS' || sideU === 'AL' || sideU === 'LONG';
                 if (isBuy) {
                     if (pointState.buy) buyData.push(point);
                 } else if (pointState.sell) {
@@ -1032,7 +1048,8 @@ function renderOpenPositions(futures) {
         const amt = Math.abs(parseFloat(p.contracts || p.amount || 0));
         const entry = parseFloat(p.entry_price || p.entryPrice || 0);
         const liq = parseFloat(p.liquidation_price || 0);
-        const sym = (futures.symbol || '').split(':')[0] || 'COIN';
+        const fullSym = futures.symbol || '';
+        const sym = fullSym.split(':')[0] || 'COIN';
         const div = document.createElement('div');
         div.style.cssText = 'background:rgba(255,255,255,0.04);padding:6px 8px;margin-bottom:4px;border-radius:4px;font-size:11px;';
         div.innerHTML =
@@ -1040,7 +1057,7 @@ function renderOpenPositions(futures) {
                 '<span style="color:' + (side === 'short' ? '#f85149' : '#4dff9e') + '">' +
                     side.toUpperCase() + ' ' + amt.toFixed(4) + ' ' + sym +
                 '</span>' +
-                '<button onclick="closePosition(\'' + sym + '\')" ' +
+                '<button onclick="closePosition(\'' + (fullSym || sym) + '\')" ' +
                     'style="background:#f85149;color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:10px;">' +
                     'Kapat' +
                 '</button>' +
@@ -1062,8 +1079,12 @@ async function closePosition(symbol) {
         return;
     }
     try {
+        // KRITIK: Eskiden "ETH/USDT" + "/USDT:USDT" = "ETH/USDT/USDT:USDT"
+        // gonderiliyordu -> sunucu bunu ETHUSDTUSDT sanip HICBIR pozisyonu
+        // kapatmiyordu. Artik tam sembol oldugu gibi gonderilir.
+        const full = symbol.indexOf('/') >= 0 ? symbol : symbol + '/USDT:USDT';
         const data = await postCSRF('/api/futures/close', {
-            symbol: symbol + '/USDT:USDT',
+            symbol: full,
             reason: 'manual_dashboard'
         });
         showToast(data.message || 'Kapatma komutu gonderildi', 'success');

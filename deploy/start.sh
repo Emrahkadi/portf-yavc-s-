@@ -50,7 +50,7 @@ log() {
 }
 
 # Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
-SCRIPT_VERSION="v6-pidlock-20261218"
+SCRIPT_VERSION="v7-reason-20261219"
 
 log "=== Kontrol ($SCRIPT_VERSION) ==="
 log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
@@ -83,6 +83,7 @@ fi
 # Guvenilir yontem: PID dosyasindaki process gercekten ayakta mi?
 # (/proc taramasi shared hosting'de yaniltici sonuc veriyordu)
 BOT_RUNNING=0
+RESTART_REASON="bot calismiyordu"
 if [ -f "$PID_FILE" ]; then
     BOT_PID=$(cat "$PID_FILE" 2>/dev/null | tr -dc '0-9')
     if [ -n "$BOT_PID" ] && [ -d "/proc/$BOT_PID" ]; then
@@ -90,6 +91,7 @@ if [ -f "$PID_FILE" ]; then
         log "Bot calisiyor (PID $BOT_PID)"
     else
         log "PID dosyasinda eski PID ($BOT_PID) - bot dead"
+        RESTART_REASON="onceki surec olu (PID $BOT_PID)"
     fi
 fi
 
@@ -139,8 +141,10 @@ if [ "$BOT_RUNNING" = "1" ]; then
             exit 0
         fi
         log "Bot var ama heartbeat bayat (${AGE}s) - yeniden baslatiliyor"
+        RESTART_REASON="heartbeat bayat (${AGE}s)"
     else
         log "Bot var ama yeniden baslatma tetiklendi - yeniden baslatiliyor"
+        RESTART_REASON="panelden yeniden baslatma istegi"
     fi
 
     # Eski surecleri temizle
@@ -156,8 +160,26 @@ if [ "$BOT_RUNNING" = "1" ]; then
     sleep 5
 fi
 
+# --- Tek kopya garantisi ---
+# PID dosyasi bayatsa ama baska bir run_bot.py hala calisiyorsa iki bot
+# ayni hesapta islem yapar. Baslatmadan once artakalanlar temizlenir.
+for pid_dir in /proc/[0-9]*; do
+    PID="${pid_dir#/proc/}"
+    [ "$PID" = "$$" ] && continue
+    CMD=$(tr '\0' '\n' < "$pid_dir/cmdline" 2>/dev/null | tr '\n' ' ')
+    case "$CMD" in
+        *python*run_bot.py*)
+            log "Artakalan bot sureci olduruluyor (PID $PID)"
+            kill -9 "$PID" 2>/dev/null || true
+            ;;
+    esac
+done
+
 # --- Sentinel dosyasini temizle ---
 rm -f "$PUBLIC_DIR/data/.restart" 2>/dev/null || true
+# Botun Telegram'a "neden yeniden basladi" yazabilmesi icin sebep kaydedilir
+echo "$RESTART_REASON" > "$PUBLIC_DIR/data/.restart_reason" 2>/dev/null || true
+log "Yeniden baslatma sebebi: $RESTART_REASON"
 
 log "Bot baslatiliyor"
 

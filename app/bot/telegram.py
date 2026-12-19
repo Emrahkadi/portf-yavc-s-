@@ -34,7 +34,11 @@ class TelegramNotifier:
 
         if self.enabled:
             log.info("[TG] Telegram bildirim aktif")
-            self._send_test()
+            # Eskiden HER baslangicta kosulsuz mesaj gidiyordu (yeniden
+            # baslatmalarda spam). Baslangic bildirimini artik bot,
+            # sebebiyle birlikte ve kisitlamali olarak gonderiyor.
+            if os.getenv('TELEGRAM_STARTUP_TEST', 'false').lower() == 'true':
+                self._send_test()
         else:
             log.info("[TG] Telegram devre disi (token/chat_id eksik)")
 

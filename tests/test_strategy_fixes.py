@@ -155,3 +155,29 @@ class TestGridRange(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRestartDiagnosis(unittest.TestCase):
+
+    def _bot(self):
+        import run_bot
+        return run_bot.TradingBot.__new__(run_bot.TradingBot)
+
+    def test_first_then_killed_then_signal(self):
+        import json as _json
+        import tempfile
+        d = tempfile.mkdtemp()
+        bot = self._bot()
+        self.assertEqual(bot._previous_session_info(d)['kind'], 'first')
+        # heartbeat var, olum kaydi yok -> sinyalsiz olduruldu
+        open(os.path.join(d, '.heartbeat'), 'w').write('x')
+        info = bot._previous_session_info(d)
+        self.assertEqual(info['kind'], 'killed')
+        self.assertEqual(info['restarts_24h'], 2)
+        # SIGTERM kaydi -> 'signal'
+        with open(os.path.join(d, '.last_death'), 'w') as f:
+            _json.dump({'reason': 'Signal alindi: SIGTERM', 'ts': time.time() + 1}, f)
+        self.assertEqual(bot._previous_session_info(d)['kind'], 'signal')
+        # panel istegi -> 'manual'
+        open(os.path.join(d, '.restart_reason'), 'w').write('panelden yeniden baslatma istegi')
+        self.assertEqual(bot._previous_session_info(d)['kind'], 'manual')

@@ -309,6 +309,79 @@ class TradingBot:
         # Bu pozisyonlari geri yukle veya en azindan muhasebeye al.
         self._reconcile_open_positions()
 
+    def _check_close_sentinel(self):
+        """
+        Dashboard'dan gonderilen manuel kapatma komutunu kontrol et.
+
+        data/.close_positions dosyasi varsa:
+          - JSON icerigi: {symbol, reason, ts, user}
+          - Tum acik pozisyonlari market emriyle kapat
+          - Sentinel dosyasini sil (tek seferlik)
+
+        KRITIK: Bu metod _cycle() basinda cagrilir. Sentinel 60 dk'dan
+        eski ise yoksayilir (takilmis komut sonsuza kadar tekrar tetiklenmesin).
+        """
+        sentinel = os.path.join(os.path.dirname(os.environ.get(
+            'BOT_STATE_FILE', os.path.join('data', 'bot_state.json'))), '.close_positions')
+        if not os.path.isfile(sentinel):
+            return
+        try:
+            mtime = os.path.getmtime(sentinel)
+            age = time.time() - mtime
+            if age > 3600:
+                log.warning("[CLOSE] Eski kapatma komutu ({}s) - yoksayiliyor".format(int(age)))
+                try:
+                    os.remove(sentinel)
+                except Exception:
+                    pass
+                return
+
+            with open(sentinel, 'r', encoding='utf-8') as f:
+                payload = json.loads(f.read() or '{}')
+            target_symbol = payload.get('symbol', '') or ''
+            reason = payload.get('reason', 'manual')
+            log.warning("[CLOSE] Manuel kapatma komutu alindi (symbol={}, reason={})".format(
+                target_symbol or 'ALL', reason))
+
+            # Sentinel'i hemen sil (tekrar tekrar islenmesin)
+            try:
+                os.remove(sentinel)
+            except Exception:
+                pass
+
+            # Acik pozisyonlari kapat
+            closed = 0
+            for lv in self.grid_engine.levels:
+                if not lv.is_open or not lv.position:
+                    continue
+                # Sembol filtresi (bos ise hepsi)
+                if target_symbol and lv.position.get('symbol', self.trading_symbol) != target_symbol:
+                    continue
+                try:
+                    amount = abs(float(lv.position.get('amount', 0)))
+                    if amount <= 0:
+                        continue
+                    ticker = self.exchange.get_ticker(self.trading_symbol)
+                    price = float(ticker['last']) if ticker else lv.price
+                    log.warning("[CLOSE] Seviye {0} kapatiliyor: {1:.6f} @ {2:.2f}".format(
+                        lv.index, amount, price))
+                    self._execute_grid_close(lv, price, force=True, reason='manual_close')
+                    closed += 1
+                except Exception as e:
+                    log.error("[CLOSE] Seviye {0} kapatma hatasi: {1}".format(lv.index, e))
+
+            if closed > 0:
+                log.warning("[CLOSE] {0} pozisyon kapatildi (sebep: {1})".format(closed, reason))
+                self._log_event('manual_close', '{0} pozisyon kapatildi'.format(closed))
+            else:
+                log.info("[CLOSE] Acik pozisyon bulunamadi (symbol={})".format(target_symbol or 'ALL'))
+        except Exception as e:
+            log.error("[CLOSE] Sentinel okuma hatasi: {0}".format(e))
+            try:
+                os.remove(sentinel)
+            except Exception:
+                pass
+
     def _reconcile_open_positions(self):
         """
         Borsadaki gercek BTC bakiyesini grid pozisyonlari ile mutabakata al.
@@ -1065,6 +1138,10 @@ class TradingBot:
 
     def _cycle(self):
         """Tek döngü"""
+        # 0. Manuel kapatma sentinel'i kontrol et (dashboard'dan gonderilen)
+        # data/.close_positions dosyasi varsa tum acik pozisyonlari kapat.
+        self._check_close_sentinel()
+
         # 1. Fiyat al
         ticker = self.exchange.get_ticker(self.trading_symbol)
         if not ticker:

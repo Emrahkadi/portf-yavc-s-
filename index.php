@@ -1416,6 +1416,42 @@ if ($path === '/api/risk/config') {
     ]);
 }
 
+// --- /api/futures/close (POST) - acik pozisyonlari kapat ---
+// Sentinel dosyasi yazarak bot'a "tum acik pozisyonlari kapat" komutu gonderir.
+// Bot her cron tick'inde (veya restart'ta) sentinel'i okur ve isler.
+if ($path === '/api/futures/close') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $body = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($body)) {
+        $body = [];
+    }
+    $symbol = isset($body['symbol']) ? (string)$body['symbol'] : '';
+    $reason = isset($body['reason']) ? (string)$body['reason'] : 'manual';
+
+    // Sentinel dosyasi: bot bir sonraki tick'te okur
+    $sentinel = __DIR__ . '/data/.close_positions';
+    $payload = json_encode([
+        'symbol' => $symbol,
+        'reason' => $reason,
+        'ts' => time(),
+        'user' => $_SESSION['auth_user'] ?? 'unknown'
+    ]);
+    if (file_put_contents($sentinel, $payload, LOCK_EX) === false) {
+        json_out(['error' => 'Sentinel yazilamadi'], 500);
+    }
+    @chmod($sentinel, 0644);
+
+    json_out([
+        'ok' => true,
+        'message' => 'Kapatma komutu gonderildi. Bot bir sonraki tick\'te pozisyonlari kapatacak.',
+        'sentinel' => basename($sentinel),
+        'symbol' => $symbol ?: 'all',
+        'reason' => $reason
+    ]);
+}
+
 // --- /api/futures/config (POST) - futures ayarlarini degistir ---
 if ($path === '/api/futures/config') {
     if ($method !== 'POST') {

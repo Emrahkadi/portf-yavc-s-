@@ -549,6 +549,9 @@ async function update() {
             document.getElementById('positionDetail').textContent = 'Pozisyon yok';
         }
 
+        // Acik pozisyon listesi (futures) - kapatma butonu ile
+        renderOpenPositions(d.futures);
+
         // Risk kutusu
         const lossLimit = risk.daily_loss_limit || 1;
         const lossPct = Math.min(100, ((risk.daily_loss || 0) / lossLimit) * 100);
@@ -1004,6 +1007,92 @@ async function postCSRF(url, body) {
         throw new Error(data.error || ('HTTP ' + res.status));
     }
     return data;
+}
+
+/**
+ * Acik futures pozisyonlarini listele ve kapatma butonu ekle.
+ * Her pozisyon icin ayri kapatma butonu + tumunu kapat butonu.
+ */
+function renderOpenPositions(futures) {
+    const listEl = document.getElementById('openPositionsList');
+    const itemsEl = document.getElementById('openPositionsItems');
+    if (!listEl || !itemsEl) return;
+
+    const positions = (futures && futures.positions) || [];
+    if (!positions.length) {
+        listEl.style.display = 'none';
+        itemsEl.innerHTML = '';
+        return;
+    }
+
+    listEl.style.display = 'block';
+    itemsEl.innerHTML = '';
+    positions.forEach(function (p, idx) {
+        const side = p.side || 'long';
+        const amt = Math.abs(parseFloat(p.contracts || p.amount || 0));
+        const entry = parseFloat(p.entry_price || p.entryPrice || 0);
+        const liq = parseFloat(p.liquidation_price || 0);
+        const sym = (futures.symbol || '').split(':')[0] || 'COIN';
+        const div = document.createElement('div');
+        div.style.cssText = 'background:rgba(255,255,255,0.04);padding:6px 8px;margin-bottom:4px;border-radius:4px;font-size:11px;';
+        div.innerHTML =
+            '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                '<span style="color:' + (side === 'short' ? '#f85149' : '#4dff9e') + '">' +
+                    side.toUpperCase() + ' ' + amt.toFixed(4) + ' ' + sym +
+                '</span>' +
+                '<button onclick="closePosition(\'' + sym + '\')" ' +
+                    'style="background:#f85149;color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:10px;">' +
+                    'Kapat' +
+                '</button>' +
+            '</div>' +
+            '<div style="color:#8b98a9;margin-top:2px;">' +
+                'Entry: $' + entry.toFixed(2) +
+                (liq > 0 ? ' | Liq: $' + liq.toFixed(2) : '') +
+            '</div>';
+        itemsEl.appendChild(div);
+    });
+}
+
+/**
+ * Tek bir pozisyonu kapat (sembol bazli).
+ */
+async function closePosition(symbol) {
+    if (!confirm(symbol + ' pozisyonunu kapatmak istediginize emin misiniz?\n\n' +
+                 'Bot bir sonraki tick\'te market emriyle kapatacak.')) {
+        return;
+    }
+    try {
+        const data = await postCSRF('/api/futures/close', {
+            symbol: symbol + '/USDT:USDT',
+            reason: 'manual_dashboard'
+        });
+        showToast(data.message || 'Kapatma komutu gonderildi', 'success');
+        setTimeout(update, 2000);
+    } catch (e) {
+        showToast('Hata: ' + e.message, 'error');
+        console.error(e);
+    }
+}
+
+/**
+ * Tum acik pozisyonlari kapat.
+ */
+async function closeAllPositions() {
+    if (!confirm('TUM acik pozisyonlari kapatmak istediginize emin misiniz?\n\n' +
+                 'Bu islem geri alinamaz. Bot bir sonraki tick\'te market emriyle kapatacak.')) {
+        return;
+    }
+    try {
+        const data = await postCSRF('/api/futures/close', {
+            symbol: '',
+            reason: 'manual_dashboard_all'
+        });
+        showToast(data.message || 'Tum pozisyonlar kapatiliyor', 'success');
+        setTimeout(update, 2000);
+    } catch (e) {
+        showToast('Hata: ' + e.message, 'error');
+        console.error(e);
+    }
 }
 
 async function control(action, btn) {

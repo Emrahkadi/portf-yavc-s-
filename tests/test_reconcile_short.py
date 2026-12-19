@@ -117,8 +117,12 @@ class TestReconcileShortPosition(unittest.TestCase):
             "Short pozisyon varken DB kaydi silindi - borsadaki pozisyon "
             "kayboldu, bot hic kapanamaz")
 
-    def test_short_position_loaded_with_negative_amount(self):
-        """DB'den geri yuklerken short miktari NEGATIF olmali"""
+    def test_short_position_loaded_as_closable_short(self):
+        """
+        DB'den geri yuklenen short: miktar POZITIF, seviye yonu 'sell'.
+        (Eski davranis negatif miktar yaziyordu -> preview_close None
+        donuyor ve short HIC kapatilamiyordu.)
+        """
         exchange = MagicMock()
         exchange.get_btc_balance.return_value = -0.017
         exchange.get_positions.return_value = [{
@@ -135,12 +139,14 @@ class TestReconcileShortPosition(unittest.TestCase):
         bot = self._make_bot(exchange, db)
         self._call_reconcile(bot)
 
-        # Seviye 2 geri yuklenmis olmali ve miktari negatif olmali
+        # Seviye 2 geri yuklenmis olmali: miktar pozitif, yon 'sell'
         lv2 = bot.grid_engine.levels[1]
         self.assertIsNotNone(lv2.position, "Pozisyon geri yuklenmedi")
-        self.assertLess(lv2.position['amount'], 0,
-                        "Short pozisyon miktari pozitif - kapanis emri BUY "
-                        "gonderip short'u YUKSELECEK yonde kapatir -> zarar")
+        self.assertGreater(lv2.position['amount'], 0)
+        self.assertEqual(lv2.side, 'sell',
+                         "Short seviye yonu 'sell' olmali (kapanis = BUY)")
+        preview = bot.grid_engine.preview_close(lv2, 1500.0)
+        self.assertIsNotNone(preview, "Geri yuklenen short kapatilabilir olmali")
 
     def test_no_position_still_cleans_stale(self):
         """Borsada HICBIR pozisyon yoksa hayalet kayitlar temizlenmeli"""

@@ -12,7 +12,6 @@ Guvenlik: Full Kelly cok agresiftir -> 1/4 Kelly (fraction) kullanilir.
 Ayrıca hard cap: bakiyenin max %X'ini tek emirde kullanma.
 """
 from config import Config
-from bot.logger import log
 
 
 class KellySizer:

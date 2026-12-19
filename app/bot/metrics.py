@@ -11,7 +11,6 @@ Metrikler:
   Expectancy = (win_rate * avg_win) - (loss_rate * avg_loss)
 """
 import math
-from bot.logger import log
 
 
 class PerformanceMetrics:

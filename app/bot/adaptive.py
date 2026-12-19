@@ -10,7 +10,7 @@ Yontem: "Bandit" (multi-armed bandit) yaklasimi + Bayesian guncelleme
 import json
 import os
 from collections import defaultdict
-from datetime import datetime, date
+from datetime import datetime
 
 from bot.logger import log
 

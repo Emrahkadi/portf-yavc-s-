@@ -36,7 +36,7 @@ class WebSocketFeed:
             return False
 
         try:
-            import ccxt.async_support as ccxt_async
+            import ccxt.async_support as ccxt_async  # noqa: F401 (kurulum kontrolu)
         except ImportError:
             log.warning("[WS] ccxt.pro yok - REST moduna dusuluyor")
             self.mode = 'rest'

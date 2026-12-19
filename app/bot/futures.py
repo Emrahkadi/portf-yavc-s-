@@ -47,10 +47,15 @@ class FuturesExchange:
             self.exchange = ccxt.binance(config)
 
             if Config.USE_TESTNET:
-                self.exchange.urls['api']['public'] = 'https://demo-api.binance.com'
-                self.exchange.urls['api']['private'] = 'https://demo-api.binance.com'
-                self.exchange.urls['api']['fapi'] = 'https://demo-api.binance.com'
-                log.info("[FUTURES-DEMO] Demo Futures baglandi")
+                # KRITIK: Eski kod urls['api']['fapi'] anahtarini
+                # degistiriyordu. ccxt futures cagrilarini 'fapiPublic' /
+                # 'fapiPrivate' uzerinden yapar -> override HIC ETKILI
+                # DEGILDI ve istekler GERCEK fapi.binance.com'a gidiyordu.
+                # ccxt'nin resmi demo modu tum futures URL'lerini
+                # demo-fapi.binance.com'a yonlendirir.
+                self.exchange.enable_demo_trading(True)
+                log.info("[FUTURES-DEMO] Demo Futures baglandi ({0})".format(
+                    self.exchange.urls['api'].get('fapiPrivate', '?')))
             else:
                 log.warning("[FUTURES] GERCEK KALDIRACLI HESAP - dikkatli!")
 
@@ -106,16 +111,20 @@ class FuturesExchange:
             usdt_total = float(total.get('USDT', 0) or 0)
             usdt_free = float(free.get('USDT', 0) or 0)
 
-            # Futures'ta unrealized P&L hariç
+            # KRITIK: ccxt (fapi v3 account) 'total' = marginBalance,
+            # yani gerceklesmemis K/Z ZATEN DAHIL. Eski kod
+            # abs(unrealized) ekliyordu -> zarar KAR gibi sayiliyor ve
+            # equity cift sayiliyordu (drawdown korumasi yaniliyordu).
             positions = self.get_positions()
-            unrealized = sum(abs(p.get('unrealized', 0)) for p in positions)
+            unrealized = sum(float(p.get('unrealized', 0) or 0) for p in positions)
 
             return {
                 'total': usdt_total,
                 'free': usdt_free,
                 'used': usdt_total - usdt_free,
                 'unrealized': round(unrealized, 4),
-                'equity': round(usdt_total + unrealized, 4),
+                'wallet': round(usdt_total - unrealized, 4),
+                'equity': round(usdt_total, 4),
                 'assets': total
             }
         except Exception as e:
@@ -123,8 +132,15 @@ class FuturesExchange:
             return {'total': 0, 'free': 0, 'used': 0, 'unrealized': 0,
                     'equity': 0, 'assets': {}}
 
-    def get_positions(self):
-        """Acik pozisyonlar"""
+    def get_positions(self, strict=False):
+        """
+        Acik pozisyonlar.
+
+        strict=True: API hatasinda [] DONMEZ, hata firlatir.
+        KRITIK: Mutabakat ve kapatma kararlari strict kullanmali. Gecici
+        bir API hatasi "borsada pozisyon yok" sanilip grid/DB kayitlari
+        siliniyordu -> gercek pozisyon korumasiz (stop'suz) kaliyordu.
+        """
         try:
             positions = self.exchange.fetch_positions([self.symbol])
             out = []
@@ -148,7 +164,25 @@ class FuturesExchange:
             return out
         except Exception as e:
             log.error("[FUTURES] Pozisyon hatasi: {0}".format(e))
+            if strict:
+                raise
             return []
+
+    def get_net_position(self):
+        """
+        Borsadaki NET pozisyon (isaretli kontrat): long > 0, short < 0.
+        One-way modda bir sembolde tek net pozisyon vardir.
+        API hatasinda None doner (bilinmiyor != sifir).
+        """
+        try:
+            positions = self.get_positions(strict=True)
+        except Exception:
+            return None
+        net = 0.0
+        for p in positions:
+            c = float(p.get('contracts') or 0)
+            net += c if p.get('side') == 'long' else -c
+        return round(net, 8)
 
     def get_btc_balance(self):
         """
@@ -257,7 +291,6 @@ class FuturesExchange:
 
         # Tick'e yukari yuvarla
         precision = req.get('amount_precision')
-        mode = req.get('precision_mode')
         # ccxt precisionMode sayisal: TICK_SIZE=4, DECIMAL_PLACES=2
         # Guvenilir olmadigi icin DEGERDEN tespit:
         #   precision < 1  -> adim degeri (0.001)
@@ -422,22 +455,223 @@ class FuturesExchange:
         FuturesExchange'te bu metot YOKDU -> short pozisyonlar hic
         kapanamiyordu.
         """
+        res = self.close_position_order('buy', amount, price)
+        return bool(res.get('ok'))
+
+    def _round_step(self, amount, price=None):
+        """Miktari adim (tick) boyutuna EN YAKIN degere yuvarla."""
         try:
-            amount = float(amount or 0)
-            if amount <= 0:
-                log.error("[FUTURES] Short kapatma miktari 0")
-                return False
-            order = self.create_order(self.symbol, 'buy', amount, price, 'market')
-            if order and (order.get('status') or '').lower() == 'filled':
-                log.info("[FUTURES] Short kapatildi: {0:.8f} BTC @ {1:.2f}".format(
-                    amount, price or 0))
-                return True
-            log.warning("[FUTURES] Short kapatma emri basarisiz: {0}".format(
-                (order or {}).get('status', 'None')))
-            return False
+            req = self.get_min_order_requirements(price)
+            step = float(req.get('amount_precision') or 0)
+        except Exception:
+            step = 0.0
+        if 0 < step < 1:
+            return round(round(float(amount) / step) * step, 8)
+        return round(float(amount), 8)
+
+    def close_position_order(self, close_side, amount, price=None,
+                             expected_net=None):
+        """
+        GUVENLI kapatma emri (grid seviyesi / kismi / manuel).
+
+        close_side: 'sell' (long kapat) veya 'buy' (short kapat)
+        expected_net: botun kendi hesabina gore borsadaki net pozisyon
+                      (long +, short -). Karisik grid (ayni anda long ve
+                      short seviyeler) icin gerekir.
+
+        KURALLAR (one-way mod):
+          1. Emir borsadaki net pozisyonu AZALTIYORSA -> reduceOnly=True,
+             miktar net pozisyonla sinirli. Asla ters pozisyon acamaz.
+          2. Net pozisyon bilinmiyorsa (API hatasi) -> reduceOnly=True.
+          3. Emir net pozisyonu BUYUTECEKSE: bu sadece karisik gridde ve
+             bot hesabi borsa ile ESLESIYORSA mesrudur. Eslesmiyorsa
+             (pozisyon disaridan kapatilmis: manuel / stop / likidasyon)
+             EMIR GONDERILMEZ -> 'already_flat' doner.
+          4. Kapatma emirleri Binance minimumuna YUKARI yuvarlanmaz
+             (reduceOnly emirler min notional'dan muaftir).
+
+        Returns: dict {ok, filled, status, reduce_only, already_flat, order}
+        """
+        out = {'ok': False, 'filled': 0.0, 'status': None,
+               'reduce_only': True, 'already_flat': False, 'order': None}
+        try:
+            amount = abs(float(amount or 0))
+        except (TypeError, ValueError):
+            amount = 0.0
+        if amount <= 0 or close_side not in ('buy', 'sell'):
+            log.error("[FUTURES] Gecersiz kapatma: {0} {1}".format(close_side, amount))
+            return out
+
+        if self.watch_mode:
+            out.update(ok=True, filled=amount, status='filled')
+            return out
+
+        net = self.get_net_position()
+        reduces = net is not None and (
+            (close_side == 'sell' and net > 0) or
+            (close_side == 'buy' and net < 0))
+
+        if net is None:
+            qty = amount
+            reduce_only = True
+            log.warning("[FUTURES] Net pozisyon okunamadi - kapatma reduceOnly gonderiliyor")
+        elif reduces:
+            qty = min(amount, abs(net))
+            reduce_only = True
+        else:
+            tol = max(amount * 0.05, 1e-8)
+            in_sync = (expected_net is not None and
+                       abs(float(net) - float(expected_net)) <= tol)
+            if not in_sync:
+                log.warning("[FUTURES] Kapatma atlandi: borsada {0} yonunde pozisyon yok "
+                            "(net={1}, bot={2}) - pozisyon zaten kapanmis".format(
+                                'long' if close_side == 'sell' else 'short',
+                                net, expected_net))
+                out.update(ok=True, already_flat=True, status='already_flat')
+                return out
+            qty = amount
+            reduce_only = False
+
+        qty = self._round_step(qty, price)
+        if qty <= 0:
+            out.update(ok=True, already_flat=True, status='already_flat')
+            return out
+
+        params = {'reduceOnly': True} if reduce_only else {}
+        try:
+            order = self.create_order(self.symbol, close_side, qty, price,
+                                      'market', params)
         except Exception as e:
-            log.error("[FUTURES] Short kapatma hatasi: {0}".format(e))
-            return False
+            log.error("[FUTURES] Kapatma emri hatasi: {0}".format(e))
+            out['status'] = 'error'
+            return out
+
+        status = (order.get('status') or '').lower() if order else ''
+        try:
+            filled = float((order or {}).get('filled') or 0)
+        except (TypeError, ValueError):
+            filled = 0.0
+        if status in ('filled', 'closed') and filled <= 0:
+            filled = qty
+        out.update(order=order, status=status, filled=filled,
+                   reduce_only=reduce_only, ok=filled > 0)
+        if out['ok']:
+            log.info("[FUTURES] Kapatildi: {0} {1:.8f}{2}".format(
+                close_side, filled, ' (reduceOnly)' if reduce_only else ''))
+        return out
+
+    def flatten_position(self, price=None):
+        """Borsadaki TUM net pozisyonu reduceOnly market ile kapat."""
+        net = self.get_net_position()
+        if not net:
+            return {'ok': net == 0, 'filled': 0.0, 'already_flat': net == 0}
+        side = 'sell' if net > 0 else 'buy'
+        return self.close_position_order(side, abs(net), price)
+
+    # ------------------------------------------------------------------
+    # Borsa tarafi koruyucu stop (bot cokse / dursa bile calisir)
+    # ------------------------------------------------------------------
+    def _open_protective_stops(self):
+        """Bu semboldeki acik STOP_MARKET (closePosition) emirleri."""
+        try:
+            orders = self.exchange.fetch_open_orders(
+                self.symbol, None, None, {'trigger': True})
+        except Exception as e:
+            log.warning("[STOP] Acik stop emirleri okunamadi: {0}".format(e))
+            return None
+        out = []
+        for o in orders or []:
+            info = o.get('info') or {}
+            otype = str(o.get('type') or info.get('orderType') or
+                        info.get('type') or '').lower()
+            if 'stop' not in otype:
+                continue
+            trig = (o.get('triggerPrice') or o.get('stopPrice') or
+                    info.get('triggerPrice') or info.get('stopPrice'))
+            try:
+                trig = float(trig)
+            except (TypeError, ValueError):
+                trig = 0.0
+            out.append({'id': o.get('id'), 'side': o.get('side'),
+                        'trigger': trig})
+        return out
+
+    def ensure_protective_stop(self, stop_pct):
+        """
+        Borsada acik pozisyon varsa ona bagli bir STOP_MARKET
+        (closePosition=True, MARK_PRICE) emri oldugundan emin ol.
+
+        KRITIK: Onceden borsa tarafinda hic stop yoktu. Bot durdugunda,
+        coktugunde, risk limiti doldugunda veya internet koptugunda
+        kaldiracli pozisyon likidasyona kadar korumasiz kaliyordu.
+
+        Returns: dict {status: 'ok'|'placed'|'flat'|'breached'|'error'}
+          'breached' -> fiyat zaten stop seviyesinin otesinde: cagiran
+                        pozisyonu HEMEN kapatmali.
+        """
+        if self.watch_mode or stop_pct <= 0:
+            return {'status': 'skipped'}
+        try:
+            positions = self.get_positions(strict=True)
+        except Exception:
+            return {'status': 'error'}
+
+        stops = self._open_protective_stops()
+        if stops is None:
+            return {'status': 'error'}
+
+        if not positions:
+            for st in stops:
+                self.cancel_order(st['id'], self.symbol, {'trigger': True})
+            return {'status': 'flat', 'cancelled': len(stops)}
+
+        pos = positions[0]
+        is_long = pos.get('side') == 'long'
+        entry = float(pos.get('entry_price') or 0)
+        mark = float(pos.get('mark_price') or 0) or entry
+        liq = float(pos.get('liquidation_price') or 0)
+        if entry <= 0:
+            return {'status': 'error'}
+
+        if is_long:
+            target = entry * (1 - stop_pct / 100.0)
+            if liq > 0 and target <= liq:
+                target = liq + (entry - liq) * 0.5
+        else:
+            target = entry * (1 + stop_pct / 100.0)
+            if liq > 0 and target >= liq:
+                target = liq - (liq - entry) * 0.5
+        close_side = 'sell' if is_long else 'buy'
+
+        if (is_long and mark <= target) or (not is_long and mark >= target):
+            return {'status': 'breached', 'target': target, 'mark': mark}
+
+        keep = None
+        for st in stops:
+            if (keep is None and st['side'] == close_side and st['trigger'] > 0 and
+                    abs(st['trigger'] - target) / target < 0.002):
+                keep = st
+            else:
+                self.cancel_order(st['id'], self.symbol, {'trigger': True})
+        if keep:
+            return {'status': 'ok', 'target': keep['trigger']}
+
+        try:
+            stop_px = float(self.exchange.price_to_precision(self.symbol, target))
+        except Exception:
+            stop_px = round(target, 2)
+        try:
+            self.exchange.create_order(
+                self.symbol, 'STOP_MARKET', close_side, None, None,
+                {'stopPrice': stop_px, 'closePosition': True,
+                 'workingType': 'MARK_PRICE'})
+            log.warning("[STOP] Borsa tarafi koruyucu stop: {0} @ {1} "
+                        "(giris {2:.2f}, %{3})".format(
+                            close_side.upper(), stop_px, entry, stop_pct))
+            return {'status': 'placed', 'target': stop_px}
+        except Exception as e:
+            log.error("[STOP] Koruyucu stop KONULAMADI: {0}".format(e))
+            return {'status': 'error', 'error': str(e)}
 
     # ------------------------------------------------------------------
     def get_ticker(self, symbol=None):
@@ -663,7 +897,22 @@ class FuturesExchange:
             return {'id': 'watch', 'status': 'filled', 'price': price,
                     'amount': amount, 'filled': amount}
 
-        params = params or {}
+        params = dict(params or {})
+        # KRITIK: Kapatma (reduceOnly) emirleri minimuma YUKARI
+        # yuvarlanmamali. Aksi halde 0.0008'lik kismi kapatma 0.002'ye
+        # cikip pozisyonun TAMAMINI kapatiyordu. Binance reduceOnly
+        # emirleri min notional kontrolunden muaf tutar.
+        if params.get('reduceOnly') or params.get('closePosition'):
+            try:
+                order = self.exchange.create_order(
+                    symbol, type, side, self._round_step(amount, price),
+                    price, params)
+                log.info("[FUTURES] Emir (reduceOnly): {0} {1} {2} -> {3}".format(
+                    side, amount, symbol, order.get('status')))
+                return order
+            except Exception as e:
+                log.error("[FUTURES] Emir hatasi (reduceOnly): {0}".format(e))
+                raise
 
         # KRITIK: Miktar TICK'e YUKARI yuvarlanir ve ccxt'e string
         # olarak gecirilir.
@@ -723,12 +972,13 @@ class FuturesExchange:
             log.error("[FUTURES] Emir hatasi: {0}".format(e))
             raise
 
-    def cancel_order(self, order_id, symbol=None):
+    def cancel_order(self, order_id, symbol=None, params=None):
         """Emir iptal"""
         if self.watch_mode:
             return True
         try:
-            return self.exchange.cancel_order(order_id, symbol or self.symbol)
+            return self.exchange.cancel_order(order_id, symbol or self.symbol,
+                                              params or {})
         except Exception as e:
             log.warning("[FUTURES] Iptal hatasi: {0}".format(e))
             return False
@@ -767,7 +1017,6 @@ class FuturesExchange:
 
         # P/Z takibi: futures'ta baslangic bakiyesi bilinmiyor.
         # Equity = toplam bakiye + unrealized P/L.
-        equity = float(bal.get('equity') or 0)
         total = float(bal.get('total') or 0)
         unrealized = float(bal.get('unrealized') or 0)
         profit = round(unrealized, 4)

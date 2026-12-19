@@ -55,6 +55,7 @@ class TestFuturesNotionalLimit(unittest.TestCase):
         bot.last_equity = 0
         return bot
 
+    @patch.object(Config, 'MAX_POSITION', 0.0003)
     def test_futures_uses_notional_limit(self):
         """
         Futures modunda 3x kaldirac + 5 USDT margin acilabilmeli.

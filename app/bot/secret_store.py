@@ -42,7 +42,6 @@ def _fernet_key():
     """Fernet icin sabit anahtar uret (cihaz + dosya)"""
     try:
         from cryptography.fernet import Fernet
-        import hashlib
         seed = _machine_key()
         return Fernet(base64.urlsafe_b64encode(seed))
     except ImportError:

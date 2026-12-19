@@ -178,6 +178,20 @@ class Config:
     LIQUIDATION_BUFFER_PCT = float(os.getenv("LIQUIDATION_BUFFER_PCT", "30"))
     MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "10"))
 
+    # ---- Pozisyon guvenligi (futures) ----
+    # Likidasyona mesafe bu yuzdenin ALTINA inerse pozisyonlar ZORLA kapatilir.
+    # (LIQUIDATION_BUFFER_PCT altinda sadece yeni acilis engellenir.)
+    LIQUIDATION_CLOSE_PCT = float(os.getenv("LIQUIDATION_CLOSE_PCT", "10"))
+    # Borsa tarafi koruyucu STOP_MARKET (bot cokse bile calisir).
+    # Ortalama giris fiyatindan yuzde mesafe.
+    PROTECTIVE_STOP_ENABLED = os.getenv("PROTECTIVE_STOP_ENABLED", "true").lower() == "true"
+    PROTECTIVE_STOP_PCT = float(os.getenv("PROTECTIVE_STOP_PCT", "6.0"))
+    PROTECTIVE_STOP_CHECK_SECONDS = float(os.getenv("PROTECTIVE_STOP_CHECK_SECONDS", "30"))
+    # Grid stop-loss sonrasi yeni acilis yapilmayacak sure (stop dongusunu onler)
+    GRID_STOP_COOLDOWN_SECONDS = float(os.getenv("GRID_STOP_COOLDOWN_SECONDS", "1800"))
+    # Acil durdurmada acik pozisyonlari da kapat
+    EMERGENCY_CLOSE_POSITIONS = os.getenv("EMERGENCY_CLOSE_POSITIONS", "true").lower() == "true"
+
     # ---- Funding Rate / Open Interest ----
     FUNDING_ENABLED = os.getenv("FUNDING_ENABLED", "true").lower() == "true"
     FUNDING_EXTREME_PCT = float(os.getenv("FUNDING_EXTREME_PERCENT", "0.05"))

@@ -430,6 +430,29 @@ class Database:
                close_price=?, profit=? WHERE level_index=? AND status!='closed'""",
             (ts, datetime.now().isoformat(), price, profit, level_index)) is not None
 
+    def update_position_amount(self, level_index, amount):
+        """Kismi kapanis sonrasi acik pozisyonun kalan miktarini yaz"""
+        return self._execute(
+            "UPDATE positions SET amount=? WHERE level_index=? AND status!='closed'",
+            (abs(float(amount)), level_index)) is not None
+
+    def reassign_position(self, position_id, level_index, side=None):
+        """
+        Geri yuklenen pozisyonu yeni grid seviyesine bagla.
+        Grid yeniden kuruldugunda seviye indeksi degisir; DB satiri eski
+        indekste kalirsa kapanista close_position() satiri bulamaz ve
+        kayit sonsuza kadar 'acik' kalir.
+        """
+        if position_id is None:
+            return False
+        if side:
+            return self._execute(
+                "UPDATE positions SET level_index=?, side=? WHERE id=?",
+                (level_index, side, position_id)) is not None
+        return self._execute(
+            "UPDATE positions SET level_index=? WHERE id=?",
+            (level_index, position_id)) is not None
+
     def open_positions(self, symbol=None):
         """
         Acik pozisyonlar.

@@ -18,10 +18,7 @@ Girdi: ccxt ile cekilen OHLCV mum verisi
 Cikti: detayli rapor + konsol tablosu
 """
 import numpy as np
-from datetime import datetime
 
-from config import Config
-from bot.logger import log
 
 
 class BacktestFramework:

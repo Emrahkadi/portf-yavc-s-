@@ -21,7 +21,9 @@ import urllib.request
 # --- Yapılandırma ---
 STATE_FILE = os.environ.get('BOT_STATE_FILE', '/tmp/bot_state.json')
 PORT = int(os.environ.get('DASHBOARD_PORT', '5000'))
-HOST = os.environ.get('DASHBOARD_HOST', '0.0.0.0')
+# Varsayilan SADECE localhost. Disariya acmak icin DASHBOARD_HOST=0.0.0.0
+# ve DASHBOARD_CONTROL_TOKEN birlikte ayarlanmali.
+HOST = os.environ.get('DASHBOARD_HOST', '127.0.0.1')
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Frontend dosyalari public_html/assets/ altinda (web erisimi acik)
 ASSETS_DIR = os.path.join(os.path.dirname(BASE_DIR), 'assets')
@@ -173,9 +175,37 @@ def prometheus():
     return Response('\n'.join(lines) + '\n', mimetype='text/plain')
 
 
+def control_request_allowed(req):
+    """
+    /api/control/* icin yetki kontrolu.
+
+    KRITIK: Bu uc nokta onceden kimlik dogrulamasiz ve 0.0.0.0 uzerinde
+    aciktı: agdaki herkes ya da kullanicinin ziyaret ettigi herhangi bir
+    site (basit cross-site POST) botu durdurabilir / acil durdurma
+    tetikleyebilirdi.
+      - Farkli Origin'den gelen istekler reddedilir (CSRF).
+      - DASHBOARD_CONTROL_TOKEN tanimliysa X-Bot-Token (veya
+        X-CSRF-Token) basligi bu degerle eslesmeli.
+      - Token yoksa sadece localhost'tan gelen istekler kabul edilir.
+    """
+    import hmac
+    from urllib.parse import urlparse
+    origin = req.headers.get('Origin') or ''
+    if origin:
+        if urlparse(origin).netloc != req.host:
+            return False
+    token = os.environ.get('DASHBOARD_CONTROL_TOKEN', '')
+    if token:
+        given = req.headers.get('X-Bot-Token') or req.headers.get('X-CSRF-Token') or ''
+        return hmac.compare_digest(given, token)
+    return (req.remote_addr or '') in ('127.0.0.1', '::1', 'localhost')
+
+
 @app.route('/api/control/<action>', methods=['POST'])
 def control(action):
     """Kontrol komutlari (pause/resume)"""
+    if not control_request_allowed(request):
+        return jsonify({'error': 'yetkisiz'}), 403
     cmd_file = os.environ.get('BOT_CMD_FILE', '/tmp/bot_cmd.json')
     if action not in ('pause', 'resume', 'stop'):
         return jsonify({'error': 'gecersiz komut'}), 400

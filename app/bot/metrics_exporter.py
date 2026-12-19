@@ -6,7 +6,6 @@ Harici bagimlilik yok - sadece standart kutuphane.
 import threading
 import time
 
-from bot.logger import log
 
 
 class MetricsCollector:
@@ -126,7 +125,6 @@ class MetricsCollector:
         signal = state_data.get('signal') or {}
         grid_engine = state_data.get('grid_engine') or {}
 
-        macd = ind.get('macd') or {}
         mtf = state_data.get('mtf') or {}
         futures = state_data.get('futures') or {}
         llm = state_data.get('llm') or {}

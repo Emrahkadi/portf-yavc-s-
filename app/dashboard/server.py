@@ -193,6 +193,32 @@ class DashboardLogHandler(logging.Handler):
 state = DashboardState()
 
 
+def control_request_allowed(req):
+    """
+    /api/control/* icin yetki kontrolu.
+
+    KRITIK: Bu uc nokta onceden kimlik dogrulamasiz ve 0.0.0.0 uzerinde
+    aciktı: agdaki herkes ya da kullanicinin ziyaret ettigi herhangi bir
+    site (basit cross-site POST) botu durdurabilir / acil durdurma
+    tetikleyebilirdi.
+      - Farkli Origin'den gelen istekler reddedilir (CSRF).
+      - DASHBOARD_CONTROL_TOKEN tanimliysa X-Bot-Token (veya
+        X-CSRF-Token) basligi bu degerle eslesmeli.
+      - Token yoksa sadece localhost'tan gelen istekler kabul edilir.
+    """
+    import hmac
+    from urllib.parse import urlparse
+    origin = req.headers.get('Origin') or ''
+    if origin:
+        if urlparse(origin).netloc != req.host:
+            return False
+    token = os.environ.get('DASHBOARD_CONTROL_TOKEN', '')
+    if token:
+        given = req.headers.get('X-Bot-Token') or req.headers.get('X-CSRF-Token') or ''
+        return hmac.compare_digest(given, token)
+    return (req.remote_addr or '') in ('127.0.0.1', '::1', 'localhost')
+
+
 def create_app(bot_ref=None):
     """Flask uygulaması oluştur"""
     if not FLASK_AVAILABLE:
@@ -299,6 +325,8 @@ def create_app(bot_ref=None):
     @app.route('/api/control/<action>', methods=['POST'])
     def api_control(action):
         """Bot kontrol (baslat/durdur/acil durdurma)"""
+        if not control_request_allowed(request):
+            return jsonify({'error': 'yetkisiz'}), 403
         if bot_ref:
             if action == 'start':
                 bot_ref.running = True
@@ -341,7 +369,7 @@ def start_dashboard(bot_ref=None, port=5000):
     import subprocess
     import sys as _sys
 
-    host = os.getenv('DASHBOARD_HOST', '0.0.0.0')
+    host = os.getenv('DASHBOARD_HOST', '127.0.0.1')
     state_file = _default_state_file()
 
     # dashboard_server.py yolunu bul (repo kokunden)

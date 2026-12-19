@@ -151,7 +151,6 @@ class LLMAnalyzer:
             # Rate limit / cache
             elapsed = time.time() - self.last_run
             if not force and self.last_run and elapsed < (Config.LLM_INTERVAL_MINUTES * 60):
-                remaining = int((Config.LLM_INTERVAL_MINUTES * 60) - elapsed)
                 return self.last_analysis
 
             if not context:

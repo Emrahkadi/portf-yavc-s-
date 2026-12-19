@@ -160,11 +160,9 @@ class MarketAnalyzer:
 
         # Grid ortasına göre konum hesapla
         if grid_lower and grid_upper:
-            grid_mid = (grid_lower + grid_upper) / 2
             grid_span = grid_upper - grid_lower
             position_pct = (current_price - grid_lower) / grid_span * 100 if grid_span else 50
         else:
-            grid_mid = current_price
             position_pct = 50
 
         # Grid seviyesine yakinlik kontrolu (asil grid mantigi)

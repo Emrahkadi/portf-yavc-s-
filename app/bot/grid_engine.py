@@ -371,7 +371,6 @@ class GridEngine:
             return {'stop_hit': False, 'stop_price': None, 'unrealized_pct': 0.0}
 
         entry = level.position['price']
-        amount = level.position['amount']
 
         if level.side == 'buy':
             favorable_pct = (current_price - entry) / entry * 100

@@ -91,7 +91,7 @@ from bot.adaptive import AdaptiveEngine
 from bot.learning import OnlineLearner
 from bot.grid_engine import GridEngine
 from bot.database import get_db
-from bot.trailing import TrailingStop, MultiTakeProfit
+from bot.trailing import MultiTakeProfit
 from bot.kelly import KellySizer
 from bot.metrics import PerformanceMetrics
 from bot.orderbook import OrderBookAnalyzer
@@ -401,22 +401,35 @@ class TradingBot:
         kapanmiyordu. Artik "borsada pozisyon var mi" kontrolu borsadaki
         GERCEK pozisyon listesinden yapilir (isaretten bagimsiz).
         """
-        try:
-            btc_balance = float(self.exchange.get_btc_balance() or 0)
-        except Exception as e:
-            log.error("[GRID] Mutabakat: BTC bakiyesi alinamadi: {0}".format(e))
-            return
-
         # Borsada GERCEK pozisyon sayisi (long veya short, isaretten bagimsiz).
         # Bu, "borsada hicbir sey yok" kontrolunun dogru yoludur.
+        # KRITIK: Futures'ta pozisyonlar strict okunur. Eskiden API hatasi
+        # [] donuyor, bot bunu "borsada pozisyon yok" sanip grid ve DB
+        # kayitlarini SILIYORDU -> gercek pozisyon sahipsiz kaliyordu.
         exchange_positions = []
+        is_futures_exchange = hasattr(self.exchange, 'get_net_position')
         try:
             getter = getattr(self.exchange, 'get_positions', None)
-            if callable(getter):
+            if is_futures_exchange:
+                exchange_positions = self.exchange.get_positions(strict=True) or []
+            elif callable(getter):
                 exchange_positions = getter() or []
         except Exception as e:
-            log.warning("[GRID] Mutabakat: Borsa pozisyonlari alinamadi: {0}".format(e))
-            exchange_positions = []
+            log.error("[GRID] Mutabakat ERTELENDI: borsa pozisyonlari okunamadi ({0}). "
+                      "Kayitlara dokunulmadi.".format(e))
+            return
+
+        if is_futures_exchange:
+            btc_balance = 0.0
+            for p in exchange_positions:
+                c = float(p.get('contracts') or 0)
+                btc_balance += c if p.get('side') == 'long' else -c
+        else:
+            try:
+                btc_balance = float(self.exchange.get_btc_balance() or 0)
+            except Exception as e:
+                log.error("[GRID] Mutabakat: BTC bakiyesi alinamadi: {0}".format(e))
+                return
 
         has_exchange_position = len(exchange_positions) > 0
 
@@ -501,15 +514,16 @@ class TradingBot:
                 if entry <= 0 or amt == 0:
                     continue
 
-                # KRITIK (short): Pozisyon miktari ISARETLI olmali.
-                # Short pozisyonda miktar negatif olmalı; aksi halde
-                # kapanis emri BUY gonderir ve short YUKSELECEK yonde
-                # kapanir -> zarar. DB'de isaret kaybolmus olabilir,
-                # o zaman borsadaki yon (is_short) kullanilir.
-                if is_short and amt > 0:
-                    amt = -amt
-                elif not is_short and amt < 0:
-                    amt = abs(amt)
+                # KRITIK: Yon SEVIYENIN side alaniyla tasinir, miktar HER
+                # ZAMAN pozitiftir. Eski kod short miktarini negatif
+                # yaziyordu -> preview_close() "amount <= 0" deyip None
+                # donuyordu ve geri yuklenen short'lar HIC kapatilamiyordu
+                # (stop-loss, trailing, manuel kapatma dahil).
+                # Yon: once DB'deki kayit, yoksa miktar isareti, yoksa borsa.
+                db_side = (p.get('side') or '').lower()
+                if db_side not in ('buy', 'sell'):
+                    db_side = 'sell' if (amt < 0 or is_short) else 'buy'
+                amt = abs(amt)
 
                 # ONEMLI: index ile eslestirme KIRILIR. Grid yeniden
                 # kuruldugunda (fiyat %15+ degisti) level.index degisiyor,
@@ -536,17 +550,28 @@ class TradingBot:
                 if lv is None:
                     continue
                 try:
+                    # KRITIK: Seviyenin yonu DB'deki yonle ayni olmali.
+                    # Grid yeniden kurulunca eski bir long 'sell'
+                    # seviyesine denk gelebiliyordu -> "kapanis" BUY
+                    # gonderip long'u IKIYE KATLIYORDU.
+                    lv.side = db_side
                     self.grid_engine.open_position(lv, entry)
                     lv.position['amount'] = amt
                     lv.position['time'] = p.get('opened_at') or datetime.now().strftime('%H:%M:%S')
                     used_levels.add(lv.index)
                     loaded += 1
+                    if self.db and (p.get('level_index') != lv.index or
+                                    (p.get('side') or '') != db_side):
+                        try:
+                            self.db.reassign_position(p.get('id'), lv.index, db_side)
+                        except Exception:
+                            pass
                     # FIFO defteri de geri yuklenmeli. Aksi halde
                     # "Toplam BTC" 0 gosterir ve kapanista kazanc
                     # hesaplanamaz (short lot defterde yok).
                     try:
-                        if amt < 0:
-                            self.fifo.add_short(entry, abs(amt),
+                        if db_side == 'sell':
+                            self.fifo.add_short(entry, amt,
                                                p.get('opened_at') or
                                                datetime.now().strftime('%H:%M:%S'))
                         else:
@@ -556,7 +581,7 @@ class TradingBot:
                     except Exception:
                         pass
                     log.info("[DB] Seviye {0} geri yuklendi: {1:.6f} @ {2:.2f} ({3})".format(
-                        lv.index, amt, entry, 'SHORT' if amt < 0 else 'LONG'))
+                        lv.index, amt, entry, 'SHORT' if db_side == 'sell' else 'LONG'))
                 except Exception:
                     continue
             if loaded > 0:
@@ -616,10 +641,9 @@ class TradingBot:
         # Gercek pozisyon olustur (ortalama giris fiyati bilinmiyor ->
         # mevcut fiyattan yaklasim). Bot bu pozisyonu fiyat yukselince kapatir.
         self.grid_engine.open_position(best, price)
-        # ONEMLI: Short pozisyonda miktar ISARETLI olmali (negatif).
-        # Pozitif miktar yazilirsa kapanis emri BUY gonderir ve short
-        # pozisyon YUKSELECEK yonde kapanir -> zarar.
-        pos_amount = btc_balance if is_short else abs_btc
+        # Miktar HER ZAMAN pozitif; yon seviyenin side alanindadir.
+        best.side = 'sell' if is_short else 'buy'
+        pos_amount = abs_btc
         self.grid_engine.levels[best.index].position['amount'] = pos_amount
         self.grid_engine.levels[best.index].position['time'] = (
             datetime.now().strftime('%H:%M:%S'))
@@ -769,12 +793,84 @@ class TradingBot:
         if hasattr(self.exchange, 'cancel_all_orders'):
             self.exchange.cancel_all_orders()
 
+        # KRITIK: Onceden sadece emirler iptal ediliyordu; kaldiracli
+        # pozisyonlar ACIK ve izlenmeden kaliyordu. Artik (varsayilan)
+        # tum pozisyonlar reduceOnly ile kapatilir.
+        closed_msg = ''
+        if getattr(Config, 'EMERGENCY_CLOSE_POSITIONS', True):
+            try:
+                price = 0.0
+                ticker = self.exchange.get_ticker(self.trading_symbol)
+                if ticker:
+                    price = float(ticker.get('last') or 0)
+                n = self._close_all_levels(price, reason='EMERGENCY')
+                if self._is_live_futures():
+                    self.futures.flatten_position(price or None)
+                    self.futures.ensure_protective_stop(Config.PROTECTIVE_STOP_PCT)
+                closed_msg = ' {0} pozisyon kapatildi.'.format(n)
+            except Exception as e:
+                log.error("[EMERGENCY STOP] Pozisyon kapatma hatasi: {0}".format(e))
+                closed_msg = ' POZISYON KAPATILAMADI - borsayi kontrol et!'
+
         state.update(running=False, paused=True)
-        log.warning("[EMERGENCY STOP] Tum emirler iptal edildi, bot durduruldu")
+        log.warning("[EMERGENCY STOP] Tum emirler iptal edildi, bot durduruldu." + closed_msg)
 
         # Telegram bildirimi
         notifier = get_notifier()
-        notifier.send("ACIL DURDURMA!\nTum emirler iptal edildi.")
+        notifier.send("ACIL DURDURMA!\nTum emirler iptal edildi." + closed_msg)
+
+    def _is_live_futures(self):
+        """Emirler GERCEK futures hesabina mi gidiyor? (paper/demo degil)"""
+        return (self.mode == 'live' and self.futures is not None and
+                self.exchange is self.futures and not self.watch_mode)
+
+    def _expected_net_position(self):
+        """Botun grid kayitlarina gore net pozisyon (long +, short -)."""
+        net = 0.0
+        for lv in self.grid_engine.levels:
+            if not lv.is_open or not lv.position:
+                continue
+            amt = abs(float(lv.position.get('amount') or 0))
+            net += amt if lv.side == 'buy' else -amt
+        return round(net, 8)
+
+    def _close_all_levels(self, price, reason='CLOSE_ALL'):
+        """Tum acik grid seviyelerini (guvenli) kapat. Kapanan sayisini doner."""
+        closed = 0
+        for lv in list(self.grid_engine.get_open_levels()):
+            try:
+                if self._execute_grid_close(lv, price or lv.price, force=True,
+                                            reason=reason):
+                    closed += 1
+            except Exception as e:
+                log.error("[CLOSE] Seviye {0} kapatma hatasi: {1}".format(lv.index, e))
+        return closed
+
+    def _maintain_protective_stop(self, price, force=False):
+        """
+        Borsa tarafi koruyucu stop'u periyodik olarak guncelle.
+        Fiyat stop'u zaten gectiyse pozisyonlari hemen kapat.
+        """
+        if not self._is_live_futures() or not Config.PROTECTIVE_STOP_ENABLED:
+            return
+        now = time.time()
+        if not force and now - getattr(self, '_last_stop_check', 0) < \
+                Config.PROTECTIVE_STOP_CHECK_SECONDS:
+            return
+        self._last_stop_check = now
+        try:
+            res = self.futures.ensure_protective_stop(Config.PROTECTIVE_STOP_PCT)
+        except Exception as e:
+            log.error("[STOP] Koruyucu stop hatasi: {0}".format(e))
+            return
+        if res.get('status') == 'breached':
+            log.error("[STOP] Fiyat koruyucu stop seviyesini gecti ({0:.2f} / {1:.2f}) "
+                      "- pozisyonlar kapatiliyor".format(res.get('mark', 0),
+                                                         res.get('target', 0)))
+            self._close_all_levels(price, reason='PROTECTIVE_STOP')
+            self.futures.flatten_position(price)
+            self._grid_stop_until = now + Config.GRID_STOP_COOLDOWN_SECONDS
+            self._log_event('risk', 'Koruyucu stop: pozisyonlar kapatildi')
 
     def _preflight_check(self):
         """Baslama oncesi guvenlik kontrolu"""
@@ -1253,7 +1349,14 @@ class TradingBot:
 
         # 4h. EQUITY / DRAWDOWN takibi
         try:
-            equity = balance['total'] + (self.exchange.get_btc_balance() * price)
+            if self.futures and self.exchange is self.futures:
+                # Futures: marginBalance (gerceklesmemis K/Z dahil).
+                # ESKI: total + kontrat x fiyat -> TUM notional bakiyeye
+                # ekleniyordu (long'da sisirilmis zirve, short'ta sahte
+                # dusus -> yanlis drawdown duraklamasi).
+                equity = float(balance.get('equity', balance.get('total', 0)) or 0)
+            else:
+                equity = balance['total'] + (self.exchange.get_btc_balance() * price)
             self.last_equity = equity
             self.risk.update_equity(equity)
         except Exception:
@@ -1261,6 +1364,7 @@ class TradingBot:
 
         # 4i. FUTURES - funding rate, open interest, liquidation guard
         futures_status = {}
+        allow_open = True
         if self.futures:
             try:
                 if Config.FUNDING_ENABLED:
@@ -1268,15 +1372,29 @@ class TradingBot:
                 if Config.OPEN_INTEREST_ENABLED:
                     self.futures.get_open_interest()
 
-                # Liquidation guard - tehlikedeyse risk duraklat
+                # Liquidation guard
+                # KRITIK: Eski kod sadece "return" yapiyordu: pozisyon
+                # KAPATILMIYOR, ustelik o dongudeki stop-loss/trailing
+                # kontrolleri de ATLANIYORDU. Artik:
+                #   mesafe < LIQUIDATION_BUFFER_PCT -> yeni acilis yok
+                #   mesafe < LIQUIDATION_CLOSE_PCT  -> pozisyonlar KAPATILIR
                 liq_risk = self.futures.check_liquidation_risk(price)
                 if not liq_risk.get('safe', True):
-                    log.error("[FUTURES] {0}".format(liq_risk.get('reason', '')))
+                    allow_open = False
                     self.audit.log_risk_block('liquidation', liq_risk)
                     self.prom.inc('bot_risk_blocks_total')
-                    state.update(signal={**signal, 'signal': 'PAUSED',
-                                         'reason': 'Liquidation riski'})
-                    return
+                    dist = float((liq_risk.get('liquidation') or {}).get(
+                        'distance_pct', 100) or 100)
+                    if self._is_live_futures() and dist < Config.LIQUIDATION_CLOSE_PCT:
+                        log.error("[FUTURES] Likidasyona {0:.2f}% kaldi (< {1}%) - "
+                                  "POZISYONLAR KAPATILIYOR".format(
+                                      dist, Config.LIQUIDATION_CLOSE_PCT))
+                        self._close_all_levels(price, reason='LIQ_GUARD')
+                        self.futures.flatten_position(price)
+                        self._grid_stop_until = time.time() + Config.GRID_STOP_COOLDOWN_SECONDS
+                        state.update(signal={**signal, 'signal': 'PAUSED',
+                                             'reason': 'Liquidation korumasi: kapatildi'})
+                        return
 
                 futures_status = self.futures.get_status()
                 # Funding bias: pozitif = long'lar odiyor (short bias)
@@ -1371,13 +1489,20 @@ class TradingBot:
             except Exception:
                 pass
 
+        # 5b. Borsa tarafi koruyucu stop
+        self._maintain_protective_stop(price)
+
         # 6. Risk kontrolu
+        # KRITIK: Eski kod burada "return" yapiyordu -> grid stop-loss,
+        # trailing ve kapanislar _make_decision icinde oldugu icin risk
+        # limiti dolunca (gunluk zarar, drawdown) TUM STOP'LAR devre disi
+        # kaliyordu. Artik sadece YENI ACILIS engellenir.
         if not self.risk.can_trade():
             state.update(signal={**signal, 'signal': 'PAUSED', 'reason': 'Risk limiti'})
-            return
+            allow_open = False
 
         # 7. Islem karari
-        self._make_decision(price, signal)
+        self._make_decision(price, signal, allow_open=allow_open)
 
     def _safe_panel(self, name, fn, default=None):
         """
@@ -1480,18 +1605,21 @@ class TradingBot:
         state.update(**payload)
         state.add_price(price)
 
-    def _make_decision(self, price, signal):
+    def _make_decision(self, price, signal, allow_open=True):
         """
         Multi-level grid karari.
         Her grid seviyesi bagimsiz - fiyat seviyeye dokununca acar, gecince kapanir.
+        allow_open=False: sadece cikis/stop yonetimi (yeni pozisyon yok).
         """
         # Grid engine varsa multi-level mantik kullan
         if self.grid_engine and self.grid_engine.levels:
-            self._grid_decision(price, signal)
+            self._grid_decision(price, signal, allow_open=allow_open)
             return
 
         # Eski tek-pozisyon mantigi (fallback)
         if self.position is None:
+            if not allow_open:
+                return
             sig_value = signal['signal']
             if sig_value in ('BUY', 'SELL'):
                 allowed, confidence = self.learner.should_take_trade(
@@ -1515,27 +1643,42 @@ class TradingBot:
         else:
             self._check_exit(price)
 
-    def _grid_decision(self, price, signal):
+    def _grid_decision(self, price, signal, allow_open=True):
         """Grid engine ile karar - coklu seviye yonetimi"""
         actions = self.grid_engine.update(price)
 
-        # 0) GRID STOP-LOSS - fiyat grid'in altina cok dusturse tum pozisyonlari kapat
+        # 0) GRID STOP-LOSS
+        # Fiyat grid'in ALTINA (long'lar icin) veya USTUNE (short'lar icin)
+        # GRID_STOP_LOSS_PCT kadar cikarsa tum pozisyonlar kapatilir.
+        # KRITIK: Eskiden sadece asagi yon kontrol ediliyordu -> short
+        # pozisyonlarin yukari yonde HIC stop-loss'u yoktu.
         grid_lower = self.grid_info.get('lower', 0)
-        if grid_lower > 0:
-            grid_stop_pct = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0))
-            drop_pct = ((grid_lower - price) / grid_lower) * 100
+        grid_upper = self.grid_info.get('upper', 0)
+        grid_stop_pct = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0))
+        drop_pct = ((grid_lower - price) / grid_lower) * 100 if grid_lower > 0 else 0
+        rise_pct = ((price - grid_upper) / grid_upper) * 100 if grid_upper > 0 else 0
+        if drop_pct >= grid_stop_pct or rise_pct >= grid_stop_pct:
+            open_levels = self.grid_engine.get_open_levels()
+            if open_levels:
+                log.warning("[GRID] STOP-LOSS tetiklendi! Fiyat grid {0} {1:.2f}% disinda".format(
+                    'altina' if drop_pct >= grid_stop_pct else 'ustune',
+                    max(drop_pct, rise_pct)))
+                self._close_all_levels(price, reason='GRID_STOP')
+                # Stop dongusunu onle: bekleme suresi + grid'i yeni
+                # fiyata gore yeniden kur. (Eskiden grid ayni kaliyordu,
+                # bir sonraki dongude tum seviyeler tekrar aciliyor ve
+                # tekrar stop oluyordu.)
+                self._grid_stop_until = time.time() + Config.GRID_STOP_COOLDOWN_SECONDS
+                try:
+                    self._update_grid(price)
+                    self._setup_grid_engine()
+                except Exception as e:
+                    log.warning("[GRID] Stop sonrasi grid yeniden kurulamadi: {0}".format(e))
+                self._maintain_protective_stop(price, force=True)
+                return
 
-            if drop_pct >= grid_stop_pct:
-                open_levels = self.grid_engine.get_open_levels()
-                if open_levels:
-                    log.warning("[GRID] STOP-LOSS tetiklendi! Fiyat grid altina {0:.2f}% dustu".format(drop_pct))
-                    for level in open_levels:
-                        # ONEMLI: close_position() ONCE cagriliyordu ve
-                        # position=None yapiyordu -> amount=0 ile emir
-                        # gonderiliyordu. Simdi _execute_grid_close icinde
-                        # preview -> emir -> commit sirasi uygulaniyor.
-                        self._execute_grid_close(level, price, force=True)
-                    return
+        if time.time() < getattr(self, '_grid_stop_until', 0):
+            allow_open = False
 
         # 1) TRAILING STOP - kârı takip et, kâr kilitle
         if Config.TRAILING_ENABLED:
@@ -1566,9 +1709,11 @@ class TradingBot:
                 for pct, frac, amount, tp_idx in triggers:
                     log.info("[PARTIAL] Seviye {0} TP{1} ({2:+.2f}%) kismi kapatma: {3:.8f} BTC".format(
                         level.index, tp_idx, pct, amount))
-                    res = self.position_mgr.execute_partial_close(
-                        level.index, amount, price, reason='TP{0}'.format(tp_idx + 1))
+                    res = self._execute_partial_close(
+                        level, amount, price, reason='TP{0}'.format(tp_idx + 1))
                     self.position_mgr.mark_tp_hit(level.index, tp_idx)
+                    if not level.is_open:
+                        break
                     if res['success']:
                         self.audit.log('partial_close', {
                             'grid_level': level.index,
@@ -1593,6 +1738,9 @@ class TradingBot:
         # henuz set edilmedigi icin limit ASILIR (3 pozisyon acildi).
         # Bu yuzden dongu basinda kalan slot sayisini hesaplayip her
         # basarili acilistan sonra azaltiyoruz.
+        if not allow_open:
+            actions['to_open'] = []
+
         max_positions = int(getattr(Config, 'MAX_GRID_POSITIONS', 2))
         open_count = sum(1 for lv in self.grid_engine.levels if lv.is_open)
         remaining_slots = max(0, max_positions - open_count)
@@ -1703,7 +1851,8 @@ class TradingBot:
             # min gereksinimi 0.001 BTC'dir. BTC limiti ile kontrol
             # futures emirlerini ENGELLIYORDU -> notional ile kontrol.
             if self.futures:
-                lev = max(1, int(getattr(Config, 'LEVERAGE', 1) or 1))
+                lev = max(1, min(int(getattr(Config, 'LEVERAGE', 1) or 1),
+                                 Config.MAX_LEVERAGE))
                 notional_check = amount * lev * price
             else:
                 notional_check = None
@@ -1737,7 +1886,8 @@ class TradingBot:
 
             if is_futures:
                 # Futures: notional (USD) limiti
-                leverage = max(1, int(getattr(Config, 'LEVERAGE', 1) or 1))
+                leverage = max(1, min(int(getattr(Config, 'LEVERAGE', 1) or 1),
+                                      Config.MAX_LEVERAGE))
                 # ONEMLI: Gercek emir notional'i = margin x kaldirac.
                 # "amount" spot mantiginda order_amount/price olarak
                 # hesaplandigi icin kaldiraci icermiyor. Burada
@@ -1799,6 +1949,17 @@ class TradingBot:
                 except Exception:
                     min_notional = 0.0
                 if min_notional > 0 and max_notional < min_notional:
+                    if cfg_max_usdt > 0:
+                        # KRITIK: Kullanicinin ACIKCA belirledigi limit
+                        # (MAX_POSITION_USDT) asla yukari esnetilmez.
+                        # Eskiden limit sessizce minimuma yukseltiliyordu.
+                        if not getattr(self, '_warned_cap_min', False):
+                            log.warning("[GRID] MAX_POSITION_USDT ({0:.2f}) Binance minimumunun "
+                                        "({1:.2f} USDT) altinda - islem acilmaz. Limiti "
+                                        "yukseltin veya daha ucuz bir coin secin.".format(
+                                            max_notional, min_notional))
+                            self._warned_cap_min = True
+                        continue
                     log.warning("[GRID] Notional limiti ({0:.2f}) Binance minimumunun "
                                 "({1:.2f} USDT) altinda - limite yukseltildi".format(
                                     max_notional, min_notional))
@@ -2156,6 +2317,96 @@ class TradingBot:
         cd.pop(level_index, None)
         return False
 
+    def _execute_partial_close(self, level, amount, price, reason='TP'):
+        """
+        Kismi kar alma - grid seviyesinin miktarini GERCEKTEN azaltir.
+
+        KRITIK: Eski akista:
+          - kismi emir Binance minimumuna YUKARI yuvarlaniyordu
+            (0.0008 -> 0.002 = pozisyonun TAMAMI kapaniyordu),
+          - grid seviyesi hala TAM miktari tutuyordu -> sonraki grid
+            kapanisi borsada TERS pozisyon aciyordu,
+          - dolmamis limit emir ('open') basarili sayiliyordu.
+        """
+        out = {'success': False, 'order': None,
+               'remaining': float((level.position or {}).get('amount') or 0)}
+        if not level.position:
+            return out
+        total = abs(float(level.position.get('amount') or 0))
+        amount = min(abs(float(amount or 0)), total)
+        if amount <= 0:
+            return out
+
+        if hasattr(self.exchange, 'close_position_order') and not self.watch_mode:
+            try:
+                req = self.exchange.get_min_order_requirements(price)
+                min_amt = float(req.get('min_amount') or 0)
+            except Exception:
+                min_amt = 0.0
+            amount = self.exchange._round_step(amount, price)
+            if amount <= 0 or (min_amt > 0 and (amount < min_amt or
+                                                total - amount < min_amt)):
+                log.info("[PARTIAL] Seviye {0} {1}: kismi miktar Binance minimumunun altinda "
+                         "- atlandi (tam kapanis grid'e birakildi)".format(level.index, reason))
+                return out
+            close_side = 'sell' if level.side == 'buy' else 'buy'
+            res = self.exchange.close_position_order(
+                close_side, amount, price,
+                expected_net=self._expected_net_position())
+            if res.get('already_flat'):
+                # Borsada pozisyon yok -> seviyeyi tamamen kapat
+                self._execute_grid_close(level, price, force=True, reason='PARTIAL_FLAT')
+                out['remaining'] = 0.0
+                return out
+            if not res.get('ok'):
+                return out
+            closed = float(res.get('filled') or 0)
+            out['order'] = res.get('order')
+        elif self.watch_mode or not hasattr(self.exchange, 'create_order'):
+            closed = amount
+        else:
+            side = 'sell' if level.side == 'buy' else 'buy'
+            try:
+                order = self.exchange.create_order(
+                    self.trading_symbol, side, amount, price, 'market')
+            except Exception as e:
+                log.error("[PARTIAL] Kismi kapatma hatasi: {0}".format(e))
+                return out
+            if not order or (order.get('status') or '').lower() not in ('filled', 'closed'):
+                return out
+            closed = float(order.get('filled') or amount)
+            out['order'] = order
+
+        closed = min(closed, total)
+        entry = float(level.position.get('price') or price)
+        gross = ((price - entry) if level.side == 'buy' else (entry - price)) * closed
+        fee_rate = float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.001))
+        net = gross - (entry + price) * closed * fee_rate
+        level.profit += net
+        remaining = round(total - closed, 8)
+        level.position['amount'] = remaining
+        pm = self.position_mgr.positions.get(level.index)
+        if pm:
+            pm['remaining'] = remaining
+        self.position_mgr.partial_close_count += 1
+        log.info("[PARTIAL] Seviye {0} {1}: {2:.8f} kapatildi (net {3:+.2f}) - kalan {4:.8f}".format(
+            level.index, reason, closed, net, remaining))
+        if self.db and remaining > 0:
+            try:
+                self.db.update_position_amount(level.index, remaining)
+            except Exception:
+                pass
+        if remaining <= 0:
+            self.grid_engine.commit_close(level, {'net': 0.0})
+            self.position_mgr.on_position_close(level.index)
+            if self.db:
+                try:
+                    self.db.close_position(level.index, price, net)
+                except Exception:
+                    pass
+        out.update(success=True, remaining=remaining)
+        return out
+
     def _clear_level_cooldown(self, level_index):
         """Seviye cooldown kaydini sil (pozisyon kapaninca)."""
         cd = getattr(self, '_level_cooldown', None)
@@ -2228,18 +2479,36 @@ class TradingBot:
             # --- 2) EMIR GONDER ---
             order = None
             success = False
-            if level.side == 'sell':
-                # Short pozisyon (futures) - ozel islem
-                if hasattr(self.exchange, 'close_short'):
-                    success = bool(self.exchange.close_short(amount, price))
-                if not success:
-                    order = self.exchange.create_order(
-                        self.trading_symbol, 'buy', amount, price, 'market')
+            if hasattr(self.exchange, 'close_position_order'):
+                # FUTURES: guvenli kapatma (reduceOnly / net pozisyon kontrolu).
+                # KRITIK: Eski kod close_short() basarisiz gorununce (orn.
+                # timeout ama emir aslinda dolmus) IKINCI bir BUY market emri
+                # gonderiyordu -> short pozisyon LONG'a donuyordu. Manuel
+                # kapatma sonrasi da (borsa zaten duz iken) reduceOnly
+                # olmayan emirler TERS pozisyon aciyordu.
+                close_side = 'sell' if level.side == 'buy' else 'buy'
+                res = self.exchange.close_position_order(
+                    close_side, amount, price,
+                    expected_net=self._expected_net_position())
+                if res.get('already_flat'):
+                    log.warning("[GRID] Seviye {0} borsada zaten kapali - yerel kayit "
+                                "kapatiliyor (K/Z tahmini)".format(level.index))
+                    success = True
+                elif res.get('ok'):
+                    success = True
+                else:
+                    order = res.get('order')
+                    if (res.get('status') or '') in ('open', 'pending', 'created', 'new'):
+                        log.warning("[GRID] Seviye {0} kapanis emri bekliyor".format(level.index))
+                        return False
+            elif level.side == 'sell':
+                order = self.exchange.create_order(
+                    self.trading_symbol, 'buy', amount, price, 'market')
             else:
                 order = self.exchange.create_order(
                     self.trading_symbol, 'sell', amount, price, 'market')
 
-            if order is not None:
+            if order is not None and not success:
                 status = (order.get('status') or '').lower()
                 if status == 'filled':
                     success = True

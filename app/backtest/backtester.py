@@ -4,7 +4,6 @@ Gerçek parayla işlem yapmadan önce stratejini dene
 """
 import ccxt
 import pandas as pd
-import numpy as np
 from datetime import datetime
 from config import Config
 
@@ -35,12 +34,10 @@ class Backtester:
 
         grid_lower = Config.GRID_LOWER
         grid_upper = Config.GRID_UPPER
-        grid_levels = Config.GRID_LEVELS
         order_amount = Config.ORDER_AMOUNT
         take_profit = Config.TAKE_PROFIT_PCT / 100
         stop_loss = Config.STOP_LOSS_PCT / 100
 
-        grid_prices = np.linspace(grid_lower, grid_upper, grid_levels)
         midpoint = (grid_lower + grid_upper) / 2
 
         for i, row in df.iterrows():

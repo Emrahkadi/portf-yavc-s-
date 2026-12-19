@@ -7,7 +7,6 @@ Kurulum: @BotFather'dan bot al, TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID .env'e ya
 import os
 import threading
 import time
-from datetime import datetime
 
 import requests
 
@@ -897,7 +896,6 @@ def init_notifier():
 
 def get_notifier():
     """Notifier'i al (yoksa olustur)"""
-    global notifier
     if notifier is None:
         init_notifier()
     return notifier
@@ -905,7 +903,6 @@ def get_notifier():
 
 def get_command_listener():
     """Command listener'i al"""
-    global command_listener
     if command_listener is None:
         init_notifier()
     return command_listener

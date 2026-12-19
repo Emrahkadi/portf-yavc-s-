@@ -25,6 +25,8 @@ sys.path.insert(0, _ROOT)
 
 from bot.grid_engine import GridEngine
 from bot.risk_manager import RiskManager
+from config import Config
+from unittest.mock import patch
 
 
 class FakeLevel(object):
@@ -138,6 +140,7 @@ class TestGridCloseSafety(unittest.TestCase):
     # ------------------------------------------------------------------
     # 3) Risk: toplam BTC limiti
     # ------------------------------------------------------------------
+    @patch.object(Config, 'MAX_POSITION', 0.0002)
     def test_check_total_btc(self):
         risk = RiskManager()
         # 0.00012 + 0.00012 = 0.00024 > 0.0002 -> reddet

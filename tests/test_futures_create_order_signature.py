@@ -83,16 +83,22 @@ class TestFuturesCreateOrderSignature(unittest.TestCase):
     def test_close_short_uses_correct_signature(self):
         """close_short da dogru imzayi kullanmali"""
         ex = self._make_exchange()
+        ex.exchange.fetch_positions.return_value = [
+            {'contracts': 0.002, 'side': 'short', 'entryPrice': 45000}]
+        ex.exchange.markets = {}
+        ex.exchange.market.return_value = {'limits': {}, 'precision': {'amount': 0.001}}
         ex.exchange.create_order.return_value = {'status': 'filled',
-                                                'id': '999'}
+                                                'id': '999', 'filled': 0.002}
 
         with patch('bot.futures.log'):
-            ok = ex.close_short(0.000326, 45700.0)
+            ok = ex.close_short(0.002, 45700.0)
 
         self.assertTrue(ok)
         args, _ = ex.exchange.create_order.call_args
         self.assertEqual(args[1], 'market', "type ikinci arguman olmali")
         self.assertEqual(args[2], 'buy', "short kapatma BUY olmali")
+        self.assertEqual(args[5].get('reduceOnly'), True,
+                         "kapatma emri reduceOnly olmali")
 
 
 if __name__ == '__main__':

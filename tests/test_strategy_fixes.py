@@ -181,3 +181,19 @@ class TestRestartDiagnosis(unittest.TestCase):
         # panel istegi -> 'manual'
         open(os.path.join(d, '.restart_reason'), 'w').write('panelden yeniden baslatma istegi')
         self.assertEqual(bot._previous_session_info(d)['kind'], 'manual')
+
+    def test_killed_reports_last_resource_stats(self):
+        import tempfile
+        import run_bot
+        d = tempfile.mkdtemp()
+        bot = self._bot()
+        bot._previous_session_info(d)
+        open(os.path.join(d, '.heartbeat'), 'w').write(
+            '1700000000.0 cpu_s=812.5 maxrss_mb=410.2 rss_mb=388.0')
+        info = bot._previous_session_info(d)
+        self.assertEqual(info['kind'], 'killed')
+        self.assertEqual(info['last_stats']['rss_mb'], 388.0)
+        self.assertEqual(info['last_stats']['cpu_s'], 812.5)
+        snap = run_bot._resource_snapshot()
+        self.assertIsInstance(snap, dict)
+        self.assertIsInstance(run_bot._resource_limits(), dict)

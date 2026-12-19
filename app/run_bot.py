@@ -33,6 +33,52 @@ def _get_rss_mb():
     except Exception:
         return None
 
+def _resource_snapshot():
+    """Process kaynak kullanimi (psutil gerektirmez).
+
+    Hosting sureci SIGKILL ile oldurdugunde olum kaydi yazilamaz; bu
+    degerler heartbeat'e yazilir ki bir sonraki baslangicta sebebin
+    bellek mi, CPU suresi mi, duvar saati limiti mi oldugu anlasilsin.
+    """
+    snap = {}
+    try:
+        import resource
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        snap['cpu_s'] = round(ru.ru_utime + ru.ru_stime, 1)
+        snap['maxrss_mb'] = round(ru.ru_maxrss / 1024.0, 1)  # Linux: KB
+    except Exception:
+        pass
+    try:
+        with open('/proc/self/status', 'r') as f:
+            for line in f:
+                if line.startswith('VmRSS:'):
+                    snap['rss_mb'] = round(int(line.split()[1]) / 1024.0, 1)
+                elif line.startswith('Threads:'):
+                    snap['threads'] = int(line.split()[1])
+    except Exception:
+        rss = _get_rss_mb()
+        if rss is not None:
+            snap['rss_mb'] = rss
+    return snap
+
+
+def _resource_limits():
+    """Isletim sisteminin bu surece koydugu limitler (CPU, bellek)."""
+    out = {}
+    try:
+        import resource
+        for name in ('RLIMIT_CPU', 'RLIMIT_AS', 'RLIMIT_DATA', 'RLIMIT_NPROC'):
+            lim = getattr(resource, name, None)
+            if lim is None:
+                continue
+            soft, _hard = resource.getrlimit(lim)
+            if soft != resource.RLIM_INFINITY and soft >= 0:
+                out[name] = soft
+    except Exception:
+        pass
+    return out
+
+
 def _session_dir():
     """Oturum kayitlarinin tutuldugu dizin (state dosyasinin dizini)."""
     return os.path.dirname(os.environ.get(
@@ -102,6 +148,8 @@ def _signal_handler(signum, frame):
     """SIGTERM/SIGINT yakalandiginda logla."""
     sig_name = {signal.SIGTERM: 'SIGTERM', signal.SIGINT: 'SIGINT',
                 signal.SIGHUP: 'SIGHUP', signal.SIGKILL: 'SIGKILL'}.get(signum, str(signum))
+    if signum == getattr(signal, 'SIGXCPU', None):
+        sig_name = 'SIGXCPU (hosting CPU suresi limiti)'
     _log_death("Signal alindi: {0}".format(sig_name), signum)
     sys.exit(0)
 
@@ -109,6 +157,8 @@ def _signal_handler(signum, frame):
 try:
     signal.signal(signal.SIGTERM, _signal_handler)
     signal.signal(signal.SIGHUP, _signal_handler)
+    if hasattr(signal, 'SIGXCPU'):
+        signal.signal(signal.SIGXCPU, _signal_handler)
 except Exception:
     pass
 
@@ -835,10 +885,21 @@ class TradingBot:
             prev = self._previous_session_info(data_dir)
             self.last_restart_info = prev
             log.warning("[START] Onceki oturum: {0}".format(prev))
-            hours = float(os.getenv('RESTART_NOTIFY_HOURS', '6'))
+            log.warning("[START] Surec limitleri: {0} | kaynak: {1}".format(
+                _resource_limits() or 'yok', _resource_snapshot()))
+            hours = float(os.getenv('RESTART_NOTIFY_HOURS', '24'))
             # Rutin (hosting kaynakli) yeniden baslatmalar en fazla N saatte bir
             # bildirilir; cokme / beklenmeyen cikis HER ZAMAN bildirilir.
             should_notify = prev['kind'] in ('first', 'exit', 'crash')
+            # Teshis verisi (RAM/CPU) ilk kez olustugunda bir kez bildir
+            diag_flag = os.path.join(data_dir, '.restart_diag_sent')
+            if prev.get('last_stats') and not os.path.isfile(diag_flag):
+                should_notify = True
+                try:
+                    with open(diag_flag, 'w') as f:
+                        f.write(str(time.time()))
+                except OSError:
+                    pass
             if not should_notify:
                 last_ts = (os.path.getmtime(last_start_file)
                            if os.path.isfile(last_start_file) else 0)
@@ -852,6 +913,15 @@ class TradingBot:
                     lines.append("Sebep: {0}".format(prev['reason']))
                     lines.append("Son 24 saatte {0} yeniden baslatma".format(
                         prev.get('restarts_24h', 1)))
+                    st = prev.get('last_stats') or {}
+                    if st:
+                        lines.append("Son durum: RAM {0} MB (tepe {1}), CPU {2} sn".format(
+                            st.get('rss_mb', '?'), st.get('maxrss_mb', '?'),
+                            st.get('cpu_s', '?')))
+                limits = _resource_limits()
+                if limits:
+                    lines.append("Hosting limitleri: {0}".format(
+                        ', '.join('{0}={1}'.format(k, v) for k, v in sorted(limits.items()))))
                 lines.append("Dashboard: {0}".format(
                     os.getenv('DASHBOARD_URL', 'https://emrahkadi.com')))
                 notifier.send("\n".join(lines))
@@ -1180,6 +1250,13 @@ class TradingBot:
             hb_ts = os.path.getmtime(os.path.join(data_dir, '.heartbeat'))
         except Exception:
             hb_ts = None
+        hb_stats = {}
+        for tok in (_read('.heartbeat') or '').split()[1:]:
+            k, _, v = tok.partition('=')
+            try:
+                hb_stats[k] = float(v)
+            except ValueError:
+                pass
 
         info = {'kind': 'first', 'reason': 'ilk baslatma', 'restart_reason': restart_reason}
         if start_txt:
@@ -1204,6 +1281,8 @@ class TradingBot:
                 info.update(kind='manual', reason='panelden yeniden baslatma')
             if prev_start and end_ts:
                 info['uptime_min'] = int(max(0, end_ts - prev_start) / 60)
+            if hb_stats:
+                info['last_stats'] = hb_stats
 
         # Son 24 saatteki yeniden baslatmalar
         hist_path = os.path.join(data_dir, '.restart_history')
@@ -1251,8 +1330,11 @@ class TradingBot:
         try:
             hb = os.path.join(os.path.dirname(
                 os.environ.get('BOT_STATE_FILE', _DEFAULT_STATE)), '.heartbeat')
+            snap = _resource_snapshot()
             with open(hb, 'w') as f:
-                f.write(str(time.time()))
+                # Ilk alan zaman damgasi (geriye uyum); kalanlar teshis icin
+                f.write(str(time.time()) + ''.join(
+                    ' {0}={1}'.format(k, v) for k, v in sorted(snap.items())))
         except Exception:
             pass
 

@@ -553,14 +553,25 @@ class Database:
             return default
 
     # ---------------- ISTATISTIK ----------------
-    def stats(self):
-        """Genel veritabani istatistikleri (dashboard icin)"""
+    def stats(self, symbol=None):
+        """
+        Genel veritabani istatistikleri (dashboard icin).
+
+        ONEMLI: Coin secimi ile sembol degistiginde eski coin'in
+        pozisyonlari sayilmasin -> sembol filtresi.
+        """
         out = {}
         row = self._query('SELECT COUNT(*) c FROM trades')
         out['trades'] = row[0]['c'] if row else 0
         row = self._query("SELECT COUNT(*) c FROM trades WHERE source='binance'")
         out['exchange_trades'] = row[0]['c'] if row else 0
-        row = self._query("SELECT COUNT(*) c FROM positions WHERE status!='closed'")
+        if symbol:
+            row = self._query(
+                "SELECT COUNT(*) c FROM positions WHERE status!='closed' "
+                "AND (symbol=? OR symbol='')", (symbol,))
+        else:
+            row = self._query(
+                "SELECT COUNT(*) c FROM positions WHERE status!='closed'")
         out['open_positions'] = row[0]['c'] if row else 0
         row = self._query('SELECT COUNT(*) c FROM bot_events')
         out['events'] = row[0]['c'] if row else 0

@@ -320,6 +320,13 @@ class TradingBot:
         - Yoksa hicbir sey yapilmaz
 
         Bu olmadan bot, borsadaki acik pozisyonlari hicbir zaman kapatamaz.
+
+        KRITIK (2026-12-19): SHORT pozisyonlarda bakiye NEGATIFTIR.
+        Eski kod "btc_balance <= 0" kontrolu ile "borsada hicbir sey yok"
+        varsayiyordu -> short pozisyon varken bile DB'deki ACIK kayit
+        siliniyordu (borsada pozisyon varken!) ve bot pozisyonu hic
+        kapanmiyordu. Artik "borsada pozisyon var mi" kontrolu borsadaki
+        GERCEK pozisyon listesinden yapilir (isaretten bagimsiz).
         """
         try:
             btc_balance = float(self.exchange.get_btc_balance() or 0)
@@ -327,20 +334,38 @@ class TradingBot:
             log.error("[GRID] Mutabakat: BTC bakiyesi alinamadi: {0}".format(e))
             return
 
+        # Borsada GERCEK pozisyon sayisi (long veya short, isaretten bagimsiz).
+        # Bu, "borsada hicbir sey yok" kontrolunun dogru yoludur.
+        exchange_positions = []
+        try:
+            getter = getattr(self.exchange, 'get_positions', None)
+            if callable(getter):
+                exchange_positions = getter() or []
+        except Exception as e:
+            log.warning("[GRID] Mutabakat: Borsa pozisyonlari alinamadi: {0}".format(e))
+            exchange_positions = []
+
+        has_exchange_position = len(exchange_positions) > 0
+
         already_open = [lv for lv in self.grid_engine.levels if lv.is_open]
-        if btc_balance <= 0:
-            # Borsada BTC YOK. Eger grid hafizasi veya DB'de acik pozisyon
-            # varsa bunlar HAYALET pozisyonlardir:
+        if not has_exchange_position:
+            # Borsada HICBIR pozisyon YOK (ne long ne short). Eger grid
+            # hafizasi veya DB'de acik pozisyon varsa bunlar HAYALET
+            # pozisyonlardir:
             # - Borsada satildi ama bot'a yansimadi, ya da
             # - Bot yeniden basladiginda borsada zaten satilmis idi.
             # ONEMLI: Bu temizlenmezse bot sonsuza kadar kapanis emri
             # gonderir ("BTC yetersiz") ve pozisyon hic kapanmaz.
+            #
+            # NOT: Bakiye 0 veya negatif OLABILIR (short pozisyon).
+            # Bu yuzden bakiyeye degil, borsadaki pozisyon listesine
+            # bakilir. Aksi halde short pozisyon varken kayit silinirdi.
             stale = False
             for lv in already_open:
                 if lv.position:
                     stale = True
-                    log.warning("[GRID] MUTABAKAT: Borsada BTC yok ama Seviye {0} "
-                                "acik gorunuyor ({1:.8f} BTC) - hayalet pozisyon "
+                    log.warning("[GRID] MUTABAKAT: Borsada pozisyon yok ama Seviye {0} "
+                                "acik gorunuyor ({1:.8f}) - hayalet pozisyon "
                                 "temizleniyor".format(
                                     lv.index, lv.position.get('amount', 0)))
                     lv.position = None
@@ -351,7 +376,7 @@ class TradingBot:
                     db_open = self.db.open_positions(self.trading_symbol)
                     if db_open:
                         log.warning("[GRID] MUTABAKAT: DB'de {0} acik pozisyon var "
-                                    "ama borsada BTC yok - kayitlar temizleniyor".format(
+                                    "ama borsada pozisyon yok - kayitlar temizleniyor".format(
                                         len(db_open)))
                         for p in db_open:
                             self.db.close_position(p.get('level_index'),
@@ -364,11 +389,20 @@ class TradingBot:
                 log.info("[GRID] MUTABAKAT tamamlandi - hayalet pozisyonlar temizlendi")
             return
 
+        # Borsada pozisyon VAR. Bakiye isareti yonu gosterir
+        # (negatif = short, pozitif = long).
+        is_short = btc_balance < 0
+        log.info("[GRID] Mutabakat: Borsada {0} pozisyon var (bakiye {1:.6f}{2})".format(
+            len(exchange_positions), btc_balance,
+            ', SHORT' if is_short else ', LONG'))
+
         if already_open:
             # Grid pozisyonlari zaten var - mutabakat sadece kontrol
             total = sum(lv.position.get('amount', 0) for lv in already_open)
-            log.info("[GRID] Mutabakat: {0} acik pozisyon, toplam {1:.6f} BTC "
-                     "(borsa: {2:.6f})".format(len(already_open), total, btc_balance))
+            log.info("[GRID] Mutabakat: {0} acik pozisyon, toplam {1:.6f} "
+                     "(borsa: {2:.6f}, {3})".format(
+                         len(already_open), total, btc_balance,
+                         'SHORT' if is_short else 'LONG'))
             return
 
         # --- ADIM 1: DB'de kayitli acik pozisyon var mi? ---
@@ -391,8 +425,18 @@ class TradingBot:
                 lv = None
                 entry = float(p.get('entry_price') or 0)
                 amt = float(p.get('amount') or 0)
-                if entry <= 0 or amt <= 0:
+                if entry <= 0 or amt == 0:
                     continue
+
+                # KRITIK (short): Pozisyon miktari ISARETLI olmali.
+                # Short pozisyonda miktar negatif olmalı; aksi halde
+                # kapanis emri BUY gonderir ve short YUKSELECEK yonde
+                # kapanir -> zarar. DB'de isaret kaybolmus olabilir,
+                # o zaman borsadaki yon (is_short) kullanilir.
+                if is_short and amt > 0:
+                    amt = -amt
+                elif not is_short and amt < 0:
+                    amt = abs(amt)
 
                 # ONEMLI: index ile eslestirme KIRILIR. Grid yeniden
                 # kuruldugunda (fiyat %15+ degisti) level.index degisiyor,
@@ -424,18 +468,33 @@ class TradingBot:
                     lv.position['time'] = p.get('opened_at') or datetime.now().strftime('%H:%M:%S')
                     used_levels.add(lv.index)
                     loaded += 1
-                    log.info("[DB] Seviye {0} geri yuklendi: {1:.6f} BTC @ {2:.2f}".format(
-                        lv.index, amt, entry))
+                    # FIFO defteri de geri yuklenmeli. Aksi halde
+                    # "Toplam BTC" 0 gosterir ve kapanista kazanc
+                    # hesaplanamaz (short lot defterde yok).
+                    try:
+                        if amt < 0:
+                            self.fifo.add_short(entry, abs(amt),
+                                               p.get('opened_at') or
+                                               datetime.now().strftime('%H:%M:%S'))
+                        else:
+                            self.fifo.add(entry, amt,
+                                          p.get('opened_at') or
+                                          datetime.now().strftime('%H:%M:%S'))
+                    except Exception:
+                        pass
+                    log.info("[DB] Seviye {0} geri yuklendi: {1:.6f} @ {2:.2f} ({3})".format(
+                        lv.index, amt, entry, 'SHORT' if amt < 0 else 'LONG'))
                 except Exception:
                     continue
             if loaded > 0:
                 log.warning("[GRID] MUTABAKAT: {0} pozisyon DB'den geri yuklendi".format(loaded))
                 return
 
-        # --- ADIM 2: DB'de kayit yok -> borsadaki BTC'yi en yakin seviyeye bagla ---
-        # Borsada BTC var ama grid hafizasi bos -> gercek pozisyon olustur
-        log.warning("[GRID] MUTABAKAT: Borsada {0:.6f} BTC var ama grid hafizasi bos! "
-                    "Pozisyon geri yukleniyor.".format(btc_balance))
+        # --- ADIM 2: DB'de kayit yok -> borsadaki pozisyonu en yakin seviyeye bagla ---
+        # Borsada pozisyon var ama grid hafizasi bos -> gercek pozisyon olustur
+        log.warning("[GRID] MUTABAKAT: Borsada {0:.6f} ({1}) var ama grid hafizasi bos! "
+                    "Pozisyon geri yukleniyor.".format(
+                        btc_balance, 'SHORT' if is_short else 'LONG'))
 
         # En yakin seviyeyi bul
         try:
@@ -448,7 +507,7 @@ class TradingBot:
         # ONEMLI: Sadece 'buy' seviyeleri araniyordu -> futures'ta short
         # pozisyon hic geri yuklenmiyor ve kapanamiyordu.
         # BTC bakiyesi negatifse -> short pozisyon (sat).
-        is_short = btc_balance < 0
+        # NOT: is_short yukarida hesaplandi (borsa pozisyon listesinden).
         abs_btc = abs(btc_balance)
 
         best = None
@@ -1277,7 +1336,8 @@ class TradingBot:
             total_trades=stats.get('total_trades', 0),
             win_rate=stats.get('win_rate', 0),
             db_stats=self._safe_panel('db_stats',
-                                      (lambda: self.db.stats()) if self.db else None,
+                                      (lambda: self.db.stats(self.trading_symbol))
+                                      if self.db else None,
                                       default={}),
             db_model_state=self._safe_panel(
                 'db_model_state',

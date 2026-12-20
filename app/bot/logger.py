@@ -40,8 +40,12 @@ def setup_logger(name="btc_bot"):
     logger.addHandler(console_handler)
 
     # Dosya çıktısı
-    os.makedirs("logs", exist_ok=True)
-    log_file = f"logs/bot_{datetime.now().strftime('%Y%m%d')}.log"
+    # BOT_LOG_DIR: testler gercek log dosyasini kirletmesin diye
+    # gecici dizine yonlendirebilir (tests/conftest.py).
+    log_dir = os.getenv("BOT_LOG_DIR", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_file = os.path.join(
+        log_dir, f"bot_{datetime.now().strftime('%Y%m%d')}.log")
     file_handler = logging.FileHandler(log_file, encoding='utf-8')
     file_handler.setFormatter(logging.Formatter(
         '%(asctime)s | %(levelname)s | %(message)s'

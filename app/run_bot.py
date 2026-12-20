@@ -2251,10 +2251,12 @@ class TradingBot:
             #   - MAX_POSITION_BTC 0.0003 -> ikinci seviye ENGELLENIR
             # Yani bot kaldirac kazanclarini kullanamaz ve hic islem yapamaz.
             is_futures = bool(self.futures)
-            try:
-                total_btc = float(self.exchange.get_btc_balance() or 0)
-            except Exception:
-                total_btc = 0.0
+            # KRITIK (spot): Limit, botun KENDI acik grid pozisyonlarina
+            # uygulanir. Eskiden cuzdandaki TUM serbest BTC sayiliyordu:
+            # hesapta MAX_POSITION_BTC'den (orn. 0.0002) fazla BTC varsa
+            # (elle alinmis ya da eski islemden kalan) bot HIC alim
+            # yapamiyordu ve sebep yalnizca "Toplam BTC limiti" logu idi.
+            total_btc = 0.0 if is_futures else self._open_grid_btc()
 
             if is_futures:
                 # Futures: notional (USD) limiti
@@ -3020,11 +3022,9 @@ class TradingBot:
             return
 
         # TOPLAM BTC limiti (mevcut + yeni) - sadece spot icin gecerli
+        # (cuzdandaki tum BTC degil, botun acik grid pozisyonlari)
         if not self.futures:
-            try:
-                total_btc = float(self.exchange.get_btc_balance() or 0)
-            except Exception:
-                total_btc = 0.0
+            total_btc = self._open_grid_btc()
             if not self.risk.check_total_btc(total_btc, amount):
                 return
 
@@ -3194,6 +3194,16 @@ class TradingBot:
             self._trend_refresh_ts = now
         except Exception as e:
             log.warning("[TREND] Filtre guncellenemedi: {0}".format(e))
+
+    def _open_grid_btc(self):
+        """Botun acik grid seviyelerindeki toplam BTC miktari (mutlak)."""
+        total = 0.0
+        for lv in self.grid_engine.get_open_levels():
+            try:
+                total += abs(float((lv.position or {}).get('amount') or 0))
+            except (TypeError, ValueError):
+                continue
+        return total
 
     def _grid_unrealized(self, price):
         """Acik grid seviyelerinin tahmini K/Z'si (spot/paper icin)."""

@@ -300,6 +300,29 @@ function write_env_atomic(string $file, string $content): bool
  *
  * @param string|null $clear_cache null degilse cache sifirlanir
  */
+/**
+ * Futures sembolunu ccxt perpetual formatina getirir: "BNB/USDT:USDT".
+ * Eski panel "BNBUSDT/USDT:USDT" uretiyordu (bot o sembolle hic islem
+ * yapamiyordu). "BNBUSDT", "BNB/USDT", "BNBUSDT/USDT:USDT" de duzeltilir.
+ */
+function normalize_futures_symbol(string $sym): string
+{
+    $s = strtoupper(trim($sym));
+    if ($s === '') {
+        return $s;
+    }
+    $pair = explode(':', $s, 2)[0];
+    $parts = explode('/', $pair, 2);
+    if (isset($parts[1]) && $parts[1] !== 'USDT') {
+        return $s;
+    }
+    $base = $parts[0];
+    if (strlen($base) > 4 && substr($base, -4) === 'USDT') {
+        $base = substr($base, 0, -4);
+    }
+    return $base === '' ? $s : $base . '/USDT:USDT';
+}
+
 function env_value(string $key, ?string $default = null): ?string
 {
     static $env = null;
@@ -362,7 +385,8 @@ function futures_symbol_catalog(?int $leverage_override = null): array
     if ($leverage < 1) {
         $leverage = 1;
     }
-    $current = env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT');
+    $current = normalize_futures_symbol(
+        (string)env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT'));
     $configured = env_value('FUTURES_SYMBOLS', '');
     $configured_list = array_values(array_filter(array_map('trim',
         explode(',', (string)$configured))));
@@ -445,7 +469,7 @@ function futures_symbol_catalog(?int $leverage_override = null): array
         }
 
         $base = (string)($info['base'] ?? '');
-        $ccxt = (string)($info['ccxt'] ?? $sym);
+        $ccxt = normalize_futures_symbol((string)($info['ccxt'] ?? $sym));
         // BTCUSDT -> BTC, 1000BONKUSDT -> BONK
         $display_base = preg_replace('/USDT$/', '', $base);
         $display_base = preg_replace('/^1000/', '', (string)$display_base);
@@ -589,7 +613,11 @@ function fetch_futures_markets(): ?array
                 $min_notional = (float)($f['notional'] ?? $f['minNotional'] ?? 5.0);
             }
         }
-        $ccxt_symbol = $name . '/USDT:USDT';
+        // KRITIK: $name tam Binance sembolu (BNBUSDT). ccxt formati
+        // BASE/USDT:USDT ister; eskiden "BNBUSDT/USDT:USDT" uretiliyordu ve
+        // bot bu sembolle hicbir fiyat/pozisyon/emir islemi yapamiyordu.
+        $base_asset = (string)($s['baseAsset'] ?? substr($name, 0, -4));
+        $ccxt_symbol = $base_asset . '/USDT:USDT';
         $out[$name] = [
             'base'         => $name,          // BTCUSDT
             'ccxt'         => $ccxt_symbol,   // BTC/USDT:USDT
@@ -1546,9 +1574,11 @@ if ($path === '/api/futures/config') {
     $enabled = isset($body['enabled']) ? (bool)$body['enabled'] : null;
     $leverage = isset($body['leverage']) ? (int)$body['leverage'] : null;
     $margin_mode = isset($body['margin_mode']) ? (string)$body['margin_mode'] : null;
-    $symbol = isset($body['symbol']) ? trim((string)$body['symbol']) : null;
+    $symbol = isset($body['symbol'])
+        ? normalize_futures_symbol((string)$body['symbol']) : null;
     // Mevcut sembol (degisiklik kontrolu icin)
-    $old_symbol = env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT');
+    $old_symbol = normalize_futures_symbol(
+        (string)env_value('FUTURES_SYMBOL', 'BTC/USDT:USDT'));
 
     // Dogrulama
     if ($leverage !== null && ($leverage < 1 || $leverage > 5)) {

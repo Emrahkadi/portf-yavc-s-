@@ -7,6 +7,28 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+
+def normalize_futures_symbol(sym):
+    """Futures sembolunu ccxt perpetual formatina getirir: "BNB/USDT:USDT".
+
+    Panelin eski surumu Binance'in tam sembolune (BNBUSDT) bir de
+    "/USDT:USDT" ekleyip .env'ye "BNBUSDT/USDT:USDT" yaziyordu. ccxt bu
+    sembolu tanimadigi icin fiyat/pozisyon/emir cagrilarinin HEPSI hata
+    veriyor ve bot hic islem acamiyordu. Kabul edilen bicimler:
+    "BNB/USDT:USDT", "BNB/USDT", "BNBUSDT", "BNBUSDT/USDT:USDT".
+    """
+    s = (sym or '').strip().upper()
+    if not s:
+        return s
+    pair = s.split(':', 1)[0]
+    if '/' in pair and pair.split('/', 1)[1] != 'USDT':
+        return s  # USDT disi (orn. USDC) - dokunma
+    base = pair.split('/', 1)[0]
+    if base.endswith('USDT') and len(base) > 4:
+        base = base[:-4]
+    return '{0}/USDT:USDT'.format(base) if base else s
+
+
 class Config:
     """Bot ayarları"""
 
@@ -178,12 +200,13 @@ class Config:
 
     # ---- Binance Futures (kaldiracli) ----
     FUTURES_ENABLED = os.getenv("FUTURES_ENABLED", "false").lower() == "true"
-    FUTURES_SYMBOL = os.getenv("FUTURES_SYMBOL", "BTC/USDT:USDT")
+    FUTURES_SYMBOL = normalize_futures_symbol(
+        os.getenv("FUTURES_SYMBOL", "BTC/USDT:USDT"))
     # Coin secimi: dashboard'dan secilen sembol listesi (virgulle ayrilir).
     # Her biri ccxt perpetual formatinda olmali, orn. "ETH/USDT:USDT".
     # BOS string ise Binance'in PERPETUAL sembol listesinden otomatik
     # secilir (fiyat/balancesa gore uygun olanlar).
-    FUTURES_SYMBOLS = [s.strip() for s in
+    FUTURES_SYMBOLS = [normalize_futures_symbol(s) for s in
                         os.getenv("FUTURES_SYMBOLS", "").split(",")
                         if s.strip()]
     LEVERAGE = int(os.getenv("LEVERAGE", "1"))

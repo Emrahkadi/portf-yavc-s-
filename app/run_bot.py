@@ -112,6 +112,44 @@ def _write_death_record(reason, signum, uptime):
         pass
 
 
+_PROC_START = time.time()
+
+
+def _pid_alive(pid):
+    """Linux'ta surec ayakta mi (/proc). Windows'ta os.kill(pid, 0) sureci
+    OLDURDUGU icin kullanilmaz."""
+    if not os.path.isdir('/proc'):
+        return False
+    try:
+        with open('/proc/{0}/status'.format(pid), 'r') as f:
+            for line in f:
+                if line.startswith('State:'):
+                    return 'Z' not in line.split()[1]  # zombi = cikmis
+        return True
+    except (IOError, OSError):
+        return False
+
+
+def _wait_for_predecessor(timeout=90):
+    """Planli devirde yeni surec, eski surec cikana kadar bekler.
+
+    Ayni anda iki bot calisirsa ayni seviyeye iki emir gidebilir; bu
+    yuzden eski surec tamamen kapanmadan islem dongusu baslamaz.
+    """
+    pid = os.environ.pop('BOT_HANDOVER_FROM', '').strip()
+    if not pid.isdigit():
+        return
+    pid = int(pid)
+    deadline = time.time() + timeout
+    while time.time() < deadline and _pid_alive(pid):
+        time.sleep(0.5)
+    if _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except Exception:
+            pass
+
+
 def _log_death(reason, signum=None):
     """Olum aninda son durumu logla - gercek sebebi bulmak icin."""
     try:
@@ -1157,13 +1195,19 @@ class TradingBot:
         tg_thread.start()
         log.info("[TG-CMD] Telegram komut dinleyici baslatildi (ayri thread)")
 
-        # --- NOT: Self-restart YOK ---
-        # Bot kesintisiz calisir. Hostinger process'i oldururse cron job
-        # sessizce yeniden baslatir (start.sh throttle ile Telegram spam olmaz).
-        # Boylece ogrenme verisi birikir, kesinti minimum olur.
+        # --- Planli devir ---
+        # Hostinger sureci ~60 dk'da SIGKILL ile olduruyor (2026-12-20: 20/20
+        # oturum 59-60 dk). BOT_MAX_UPTIME_MIN (start.sh: 55) dolunca bot
+        # yeni surece devreder (_planned_handover). Devir basarisiz olursa
+        # cron yine yeniden baslatir.
 
         try:
             while self.running:
+                # Hosting sureci ~60 dk'da SIGKILL ile olduruyor; olmeden once
+                # iki dongu arasinda (temiz noktada) yeni surece devret.
+                if self._planned_restart_due():
+                    self._planned_handover()
+
                 # Web dashboard kontrol komutlari (PHP -> data/bot_cmd.json)
                 self._check_control_commands()
 
@@ -1219,6 +1263,64 @@ class TradingBot:
             self._print_final_stats()
             state.update(running=False)
 
+    def _planned_restart_due(self):
+        """BOT_MAX_UPTIME_MIN dolduysa True (0 / tanimsiz = kapali)."""
+        try:
+            limit = float(os.getenv('BOT_MAX_UPTIME_MIN', '0') or 0)
+        except ValueError:
+            return False
+        if limit <= 0 or os.name != 'posix':
+            return False
+        return time.time() - _PROC_START >= limit * 60
+
+    def _planned_handover(self):
+        """
+        Yeni bir bot sureci baslat, PID dosyasini ona devret ve cik.
+
+        Paylasimli hosting (Hostinger) surecleri ~60 dk'da uyarisiz
+        SIGKILL ile olduruyor; ardindan cron'un yeniden baslatmasina kadar
+        ~5 dk bot yoktu (pozisyon yonetimi ve ogrenme duruyordu). Yeni
+        surecin sayaci sifirdan baslar; kesinti yalnizca acilis suresidir.
+        Pozisyonlara DOKUNULMAZ: yeni surec DB + borsa mutabakati ile devralir.
+        """
+        import subprocess
+        uptime = int((time.time() - _PROC_START) / 60)
+        log.warning("[RESTART] Planli devir ({0} dk) - yeni surec baslatiliyor".format(uptime))
+        try:
+            state.update(running=True)
+        except Exception:
+            pass
+        out_path = os.getenv('BOT_OUTPUT_FILE') or os.devnull
+        try:
+            out = open(out_path, 'ab')
+            env = dict(os.environ, BOT_HANDOVER_FROM=str(os.getpid()))
+            child = subprocess.Popen(
+                [sys.executable] + sys.argv, cwd=os.getcwd(), env=env,
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                start_new_session=True, close_fds=True)
+        except Exception as e:
+            # Devir basarisiz: calismaya devam et, hosting oldurunce cron baslatir
+            log.error("[RESTART] Yeni surec baslatilamadi: {0}".format(e))
+            os.environ['BOT_MAX_UPTIME_MIN'] = '0'
+            return
+        pid_file = os.getenv('BOT_PID_FILE')
+        if pid_file:
+            try:
+                with open(pid_file, 'w') as f:
+                    f.write(str(child.pid))
+            except OSError as e:
+                log.warning("[RESTART] PID dosyasi yazilamadi: {0}".format(e))
+        _write_death_record('Planned restart (handover -> PID {0})'.format(child.pid),
+                            None, uptime)
+        log.warning("[RESTART] Devredildi -> PID {0}; eski surec cikiyor".format(child.pid))
+        try:
+            import logging
+            logging.shutdown()
+        except Exception:
+            pass
+        # atexit/Telegram "DURDURULDU" bildirimi CALISMAZ (her saat spam olurdu)
+        os._exit(0)
+
     def _previous_session_info(self, data_dir):
         """
         Bir onceki bot oturumunun nasil bittigini tespit et.
@@ -1271,6 +1373,9 @@ class TradingBot:
                 r = str(death.get('reason', ''))
                 if 'Signal' in r:
                     info.update(kind='signal', reason='sinyal ile durduruldu ({0})'.format(r))
+                elif 'Planned restart' in r:
+                    info.update(kind='planned',
+                                reason='planli devir (hosting 60 dk surec limiti oncesi)')
                 else:
                     info.update(kind='exit', reason='bot kendi kapandi ({0})'.format(r))
             else:
@@ -3414,6 +3519,9 @@ Ornekler:
         if answer not in ('evet', 'yes', 'e', 'y'):
             print("\n[IPTAL] Bot baslatilmadi.\n")
             return
+
+    # Planli devirde: eski surec tamamen cikana kadar bekle (cift bot olmasin)
+    _wait_for_predecessor()
 
     try:
         bot = TradingBot(mode=args.mode)

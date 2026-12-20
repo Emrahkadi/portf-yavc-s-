@@ -50,7 +50,7 @@ log() {
 }
 
 # Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
-SCRIPT_VERSION="v7-reason-20261219"
+SCRIPT_VERSION="v8-handover-20261221"
 
 log "=== Kontrol ($SCRIPT_VERSION) ==="
 log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
@@ -208,6 +208,11 @@ else
     WATCH_VALUE="true"
 fi
 export WATCH_MODE="$WATCH_VALUE"
+# Planli devir: hosting sureci ~60 dk'da SIGKILL ile olduruyor. Bot 55. dk'da
+# kendi yerine yeni surec baslatir, PID dosyasini ona yazar ve cikar.
+export BOT_MAX_UPTIME_MIN="${BOT_MAX_UPTIME_MIN:-55}"
+export BOT_PID_FILE="$PID_FILE"
+export BOT_OUTPUT_FILE="$PUBLIC_DIR/logs/live_output.txt"
 export BOT_STATE_FILE="$STATE_FILE"
 export BOT_DASHBOARD=0
 export DASHBOARD_URL="https://emrahkadi.com"

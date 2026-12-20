@@ -5,6 +5,7 @@ Botun "zeka" katmanı: piyasayı analiz eder ve stratejiye yön verir
 import numpy as np
 from config import Config
 from bot.logger import log
+from bot.precision import round_price
 
 
 class MarketAnalyzer:
@@ -135,14 +136,14 @@ class MarketAnalyzer:
         level_count = max(3, Config.GRID_LEVELS)
         step = (upper - lower) / (level_count - 1)
 
-        log.info(f"📐 Dinamik Grid: [{lower:.0f} - {upper:.0f}] | Adim: {step:.0f} "
+        log.info(f"📐 Dinamik Grid: [{round_price(lower)} - {round_price(upper)}] | Adim: {round_price(step)} "
                  f"({(step / current_price * 100):.3f}%) | {level_count} seviye | "
                  f"Trend: {trend} | Vol: {volatility:.2f}%")
 
         return {
-            'lower': round(lower, 2),
-            'upper': round(upper, 2),
-            'step': round(step, 2),
+            'lower': round_price(lower),
+            'upper': round_price(upper),
+            'step': round_price(step),
             'trend': trend,
             'volatility': round(volatility, 2),
             'rsi': round(self.calculate_rsi(), 1),

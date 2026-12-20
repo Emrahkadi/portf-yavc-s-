@@ -167,6 +167,7 @@ atexit.register(_log_death, "Process exit (atexit)")
 
 from config import Config
 from bot.demo_exchange import DemoExchange
+from bot.precision import round_price
 from bot.market_analyzer import MarketAnalyzer
 from bot.risk_manager import RiskManager
 from bot.logger import log
@@ -366,7 +367,7 @@ class TradingBot:
             self.grid_info = {
                 'lower': info['lower'],
                 'upper': info['upper'],
-                'levels': [round(p, 2) for p in self.strategy.grid_prices],
+                'levels': [round_price(p) for p in self.strategy.grid_prices],
                 'trend': info['trend'],
                 'volatility': info['volatility'],
                 'rsi': info['rsi'],
@@ -378,7 +379,7 @@ class TradingBot:
             self.grid_info = {
                 'lower': self.strategy.lower,
                 'upper': self.strategy.upper,
-                'levels': [round(p, 2) for p in self.strategy.grid_prices],
+                'levels': [round_price(p) for p in self.strategy.grid_prices],
                 'trend': self.analyzer.current_regime,
                 'volatility': self.analyzer.calculate_volatility(),
                 'rsi': round(self.analyzer.calculate_rsi(), 1),
@@ -835,7 +836,7 @@ class TradingBot:
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': 'sell' if is_short else 'buy',
-                    'price': round(price, 2),
+                    'price': round_price(price),
                     'amount': round(pos_amount, 6),
                     'profit': 0,
                     'reason': reason_tag,
@@ -1496,7 +1497,7 @@ class TradingBot:
                     'ts': ts_ms,
                     'time_text': time_str,
                     'side': side,
-                    'price': round(price, 2),
+                    'price': round_price(price),
                     'amount': round(amount, 6),
                     'cost': round(cost, 2),
                     'fee': round(fee_cost, 6),
@@ -1652,7 +1653,7 @@ class TradingBot:
             self.audit.log_signal(
                 signal.get('signal', 'HOLD'),
                 signal.get('confidence', 0),
-                round(price, 2),
+                round_price(price),
                 indicators={
                     'rsi': self.grid_info.get('rsi', 0),
                     'trend': self.grid_info.get('trend', '-'),
@@ -1839,7 +1840,7 @@ class TradingBot:
             log.error("[DASH] Durum guncellemesi basarisiz (islem devam): {0}".format(e))
             log.error("[DASH] Detay:\n{0}".format(traceback.format_exc()))
             try:
-                state.update(price=round(price, 2),
+                state.update(price=round_price(price),
                              balance=round(balance.get('total', 0), 2),
                              signal={**signal, 'trend': self.grid_info.get('trend', '-'),
                                      'rsi': self.grid_info.get('rsi', 0),
@@ -1896,7 +1897,7 @@ class TradingBot:
                                  positions_data, futures_status):
         """Dashboard state'ini tek yerde yaz (hata izolasyonu icin ayrildi)"""
         payload = dict(
-            price=round(price, 2),
+            price=round_price(price),
             balance=round(balance.get('total', 0), 2),
             permission_error=getattr(self.exchange, 'permission_error', None),
             profit=round(stats.get('profit', 0) or 0, 2),
@@ -1986,6 +1987,18 @@ class TradingBot:
         # Eski tek-pozisyon mantigi (fallback)
         if self.position is None:
             if not allow_open:
+                return
+            # KRITIK (futures): Grid kurulamadiysa (orn. fiyat hassasiyeti
+            # yuzunden alt/ust 0 cikti) bu yol her dongude kaldiracli
+            # ALIS gonderiyordu (2026-12-20, 1000SHIB: 2 dk'da 5 emir).
+            # Grid yokken futures'ta yeni pozisyon ACILMAZ.
+            if self.futures:
+                if not getattr(self, '_warned_no_grid', False):
+                    log.warning("[GRID] Grid kurulamadi - futures'ta yeni pozisyon "
+                                "acilmiyor (fiyat {0})".format(price))
+                    self._log_event('block', 'Grid kurulamadi - yeni pozisyon yok',
+                                    None, {'price': price})
+                    self._warned_no_grid = True
                 return
             sig_value = signal['signal']
             if sig_value in ('BUY', 'SELL'):
@@ -2089,7 +2102,7 @@ class TradingBot:
                             'grid_level': level.index,
                             'tp_pct': pct,
                             'amount': round(amount, 8),
-                            'price': round(price, 2),
+                            'price': round_price(price),
                             'remaining': round(res['remaining'], 8)
                         })
                         self.prom.inc('bot_partial_closes_total')
@@ -2469,7 +2482,7 @@ class TradingBot:
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
-                    'price': round(price, 2),
+                    'price': round_price(price),
                     'amount': round(amount, 6),
                     'profit': 0,
                     'reason': 'WATCH_L{0}'.format(level.index)
@@ -2478,7 +2491,7 @@ class TradingBot:
                 self.position_mgr.on_position_open(
                     level.index, price, amount, side=level.side)
                 self.audit.log_order_open(
-                    level.index, level.side, round(price, 2),
+                    level.index, level.side, round_price(price),
                     round(amount, 8), mode='watch')
                 self.prom.inc('bot_orders_sent_total')
                 self.prom.inc_labeled('bot_order_type_total', 'watch')
@@ -2630,7 +2643,7 @@ class TradingBot:
                     self.db.add_bot_trade({
                         'time': datetime.now().strftime('%H:%M:%S'),
                         'side': level.side,
-                        'price': round(fill_price, 2),
+                        'price': round_price(fill_price),
                         'amount': round(filled_amount, 8),
                         'cost': round(fill_price * filled_amount, 2),
                         'reason': 'GRID_L{0}'.format(level.index),
@@ -2650,7 +2663,7 @@ class TradingBot:
             state.add_trade({
                 'time': datetime.now().strftime('%H:%M:%S'),
                 'side': level.side,
-                'price': round(fill_price, 2),
+                'price': round_price(fill_price),
                 'amount': round(filled_amount, 8),
                 'profit': 0,
                 'reason': 'GRID_L{0}'.format(level.index),
@@ -2663,7 +2676,7 @@ class TradingBot:
                 level.index, fill_price, filled_amount, side=level.side)
             # ONEMLI: order['price'] None olabilir -> fill_price kullanilir
             self.audit.log_order_open(
-                level.index, level.side, round(fill_price, 2),
+                level.index, level.side, round_price(fill_price),
                 round(filled_amount, 8), mode=self.mode)
             self.risk.record_success()
             self.prom.inc('bot_orders_sent_total')
@@ -2852,7 +2865,7 @@ class TradingBot:
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': level.side,
-                    'price': round(price, 2),
+                    'price': round_price(price),
                     'amount': round(amount, 6),
                     'profit': round(net_profit, 2),
                     'reason': reason_label,
@@ -2860,7 +2873,7 @@ class TradingBot:
                 })
                 self.position_mgr.on_position_close(level.index)
                 self.audit.log_order_close(
-                    level.index, level.side, round(price, 2),
+                    level.index, level.side, round_price(price),
                     round(net_profit, 4), reason_label, mode='watch')
                 self.prom.inc('bot_trades_total')
                 self.prom.inc_labeled(
@@ -2901,7 +2914,7 @@ class TradingBot:
 
             if order is not None and not success:
                 status = (order.get('status') or '').lower()
-                if status == 'filled':
+                if status in ('filled', 'closed'):
                     success = True
                 elif status in ('open', 'pending', 'created', 'new'):
                     # Limit emir henuz dolmadi - POZISYON KAPATILMAZ.
@@ -2952,7 +2965,7 @@ class TradingBot:
                     self.db.add_bot_trade({
                         'time': datetime.now().strftime('%H:%M:%S'),
                         'side': level.side,
-                        'price': round(price, 2),
+                        'price': round_price(price),
                         'amount': round(amount, 6),
                         'cost': round(price * amount, 2),
                         'profit': round(net_profit, 2),
@@ -2972,7 +2985,7 @@ class TradingBot:
             state.add_trade({
                 'time': datetime.now().strftime('%H:%M:%S'),
                 'side': level.side,
-                'price': round(price, 2),
+                'price': round_price(price),
                 'amount': round(amount, 6),
                 'profit': round(net_profit, 2),
                 'reason': reason_label,
@@ -2980,7 +2993,7 @@ class TradingBot:
             })
             self.position_mgr.on_position_close(level.index)
             self.audit.log_order_close(
-                level.index, level.side, round(price, 2),
+                level.index, level.side, round_price(price),
                 round(net_profit, 4), reason_label, mode=self.mode)
             self.risk.record_success()
             self.prom.inc('bot_trades_total')
@@ -3005,6 +3018,24 @@ class TradingBot:
                 self.metrics.record_trade(profit)
             except Exception:
                 pass
+
+    @staticmethod
+    def _order_filled(order):
+        """Emir doldu mu? ccxt dolan emirleri 'closed' olarak dondurur.
+
+        KRITIK: Eskiden sadece 'filled' kabul ediliyordu. Futures emri
+        'closed' donunce pozisyon kaydedilmiyor, islem gecmisine
+        yazilmiyor ve bir sonraki dongude AYNI emir tekrar gonderiliyordu.
+        """
+        if not order:
+            return False
+        status = (order.get('status') or '').lower()
+        if status in ('filled', 'closed'):
+            return True
+        try:
+            return float(order.get('filled') or 0) > 0
+        except (TypeError, ValueError):
+            return False
 
     def _open_position(self, side, price):
         """Pozisyon aç"""
@@ -3034,7 +3065,7 @@ class TradingBot:
 
         order = self.exchange.create_order(self.trading_symbol, side, amount, price, 'limit')
 
-        if order and (order.get('status') or '').lower() == 'filled':
+        if self._order_filled(order):
             # ONEMLI: Market emirlerde order['price'] None gelebilir
             # (gercek fiyat order['average'] icindedir). None ile
             # aritmetik yapmak sonraki hesaplarda TypeError veriyordu.
@@ -3054,8 +3085,26 @@ class TradingBot:
             }
             # Gunluk islem sayaci (legacy tek-pozisyon yolu)
             self.risk.register_open()
-            log.info(f"📥 Pozisyon açıldı: {side.upper()} @ {fill_price:.2f}")
+            log.info(f"📥 Pozisyon açıldı: {side.upper()} @ {round_price(fill_price)}")
             state.update(position=self.position)
+            # Islem gecmisi (eskiden bu yolda hic yazilmiyordu)
+            trade = {
+                'time': self.position['time'],
+                'side': side,
+                'price': round_price(fill_price),
+                'amount': round(filled_amount, 8),
+                'profit': 0,
+                'reason': 'SIGNAL',
+                'closed': False,
+            }
+            state.add_trade(trade)
+            if self.db:
+                try:
+                    self.db.add_bot_trade(dict(
+                        trade, cost=round(fill_price * filled_amount, 4),
+                        symbol=self.trading_symbol))
+                except Exception as e:
+                    log.warning("[DB] Acilis kaydedilemedi: {0}".format(e))
 
             # Telegram bildirimi
             notifier = get_notifier()
@@ -3112,7 +3161,7 @@ class TradingBot:
                 trade = {
                     'time': datetime.now().strftime('%H:%M:%S'),
                     'side': 'sell',
-                    'price': round(price, 2),
+                    'price': round_price(price),
                     'amount': round(amount, 6),
                     'profit': round(profit, 2),
                     'reason': reason
@@ -3128,7 +3177,7 @@ class TradingBot:
 
         order = self.exchange.create_order(self.trading_symbol, close_side, amount, price, 'limit')
 
-        if order and (order.get('status') or '').lower() == 'filled':
+        if self._order_filled(order):
             # ONEMLI: order['price'] None olabilir -> fill_price kullan
             fill_price = order.get('price') or order.get('average') or price or 0
             try:
@@ -3151,7 +3200,7 @@ class TradingBot:
             trade = {
                 'time': datetime.now().strftime('%H:%M:%S'),
                 'side': self.position['side'],
-                'price': round(fill_price, 2),
+                'price': round_price(fill_price),
                 'amount': round(amount, 6),
                 'profit': round(profit, 2),
                 'reason': reason,

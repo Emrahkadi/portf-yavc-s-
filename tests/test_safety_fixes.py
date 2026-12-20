@@ -126,11 +126,14 @@ class TestProtectiveStop(unittest.TestCase):
         with patch('bot.futures.log'):
             res = ex.ensure_protective_stop(6.0)
         self.assertEqual(res['status'], 'placed')
-        args, _ = ex.exchange.create_order.call_args
-        self.assertEqual(args[1], 'STOP_MARKET')
-        self.assertEqual(args[2], 'sell')
-        self.assertTrue(args[5]['closePosition'])
-        self.assertAlmostEqual(args[5]['stopPrice'], 94.0)
+        # Binance -4120: kosullu emirler Algo Order API ile konur
+        ex.exchange.create_order.assert_not_called()
+        (params,), _ = ex.exchange.fapiPrivatePostAlgoOrder.call_args
+        self.assertEqual(params['algoType'], 'CONDITIONAL')
+        self.assertEqual(params['type'], 'STOP_MARKET')
+        self.assertEqual(params['side'], 'SELL')
+        self.assertEqual(params['closePosition'], 'true')
+        self.assertAlmostEqual(float(params['triggerPrice']), 94.0)
 
     def test_short_stop_is_above_entry(self):
         ex = _make_futures([_pos('short', 0.002, entry=100.0, mark=100.0)])
@@ -138,9 +141,52 @@ class TestProtectiveStop(unittest.TestCase):
         ex.exchange.price_to_precision.side_effect = lambda s, p: str(round(p, 1))
         with patch('bot.futures.log'):
             ex.ensure_protective_stop(6.0)
+        (params,), _ = ex.exchange.fapiPrivatePostAlgoOrder.call_args
+        self.assertEqual(params['side'], 'BUY')
+        self.assertAlmostEqual(float(params['triggerPrice']), 106.0)
+
+    def test_algo_failure_falls_back_to_legacy(self):
+        ex = _make_futures([_pos('long', 0.002, entry=100.0, mark=100.0)])
+        ex.exchange.fetch_open_orders.return_value = []
+        ex.exchange.fapiPrivatePostAlgoOrder.side_effect = Exception('algo yok')
+        ex.exchange.price_to_precision.side_effect = lambda s, p: str(round(p, 1))
+        with patch('bot.futures.log'):
+            res = ex.ensure_protective_stop(6.0)
+        self.assertEqual(res['status'], 'placed')
         args, _ = ex.exchange.create_order.call_args
-        self.assertEqual(args[2], 'buy')
-        self.assertAlmostEqual(args[5]['stopPrice'], 106.0)
+        self.assertEqual(args[1], 'STOP_MARKET')
+
+    def test_existing_algo_stop_kept(self):
+        ex = _make_futures([_pos('long', 0.002, entry=100.0, mark=100.0)])
+        ex.exchange.fetch_open_orders.return_value = []
+        ex.exchange.fapiPrivateGetOpenAlgoOrders.return_value = [
+            {'algoId': 55, 'orderType': 'STOP_MARKET', 'side': 'SELL',
+             'triggerPrice': '94.0'}]
+        with patch('bot.futures.log'):
+            res = ex.ensure_protective_stop(6.0)
+        self.assertEqual(res['status'], 'ok')
+        ex.exchange.fapiPrivatePostAlgoOrder.assert_not_called()
+        ex.exchange.fapiPrivateDeleteAlgoOrder.assert_not_called()
+
+    def test_flat_cancels_leftover_algo_stop(self):
+        ex = _make_futures([])
+        ex.exchange.fetch_open_orders.return_value = []
+        ex.exchange.fapiPrivateGetOpenAlgoOrders.return_value = [
+            {'algoId': 55, 'orderType': 'STOP_MARKET', 'side': 'SELL',
+             'triggerPrice': '94.0'}]
+        with patch('bot.futures.log'):
+            res = ex.ensure_protective_stop(6.0)
+        self.assertEqual(res['status'], 'flat')
+        ex.exchange.fapiPrivateDeleteAlgoOrder.assert_called_once_with({'algoId': 55})
+
+    def test_algo_list_error_places_nothing(self):
+        """Acik algo stoplari okunamazsa mukerrer stop konmaz."""
+        ex = _make_futures([_pos('long', 0.002, entry=100.0, mark=100.0)])
+        ex.exchange.fapiPrivateGetOpenAlgoOrders.side_effect = Exception('net')
+        with patch('bot.futures.log'):
+            res = ex.ensure_protective_stop(6.0)
+        self.assertEqual(res['status'], 'error')
+        ex.exchange.fapiPrivatePostAlgoOrder.assert_not_called()
 
     def test_existing_matching_stop_kept(self):
         ex = _make_futures([_pos('long', 0.002, entry=100.0, mark=100.0)])

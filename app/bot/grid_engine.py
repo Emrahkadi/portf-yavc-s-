@@ -17,6 +17,7 @@ import numpy as np
 
 from config import Config
 from bot.logger import log
+from bot.precision import round_price
 
 
 class GridLevel:
@@ -38,12 +39,12 @@ class GridLevel:
         pos = self.position or {}
         return {
             'index': self.index,
-            'price': round(self.price, 2),
+            'price': round_price(self.price),
             'side': self.side,
             'open': self.is_open,
             'trades': self.trades,
             'profit': round(self.profit, 2),
-            'entry_price': (round(pos['price'], 2)
+            'entry_price': (round_price(pos['price'])
                             if pos.get('price') is not None else None),
             'pnl_pct': (round(pos.get('pnl_pct', 0) or 0, 2)
                         if pos else None),
@@ -430,7 +431,7 @@ class GridEngine:
 
         return {
             'stop_hit': stop_hit,
-            'stop_price': round(stop, 2) if stop else None,
+            'stop_price': round_price(stop) if stop else None,
             'unrealized_pct': round(favorable_pct, 3),
             'activated': level.position.get('trail_activated', False)
         }
@@ -446,9 +447,9 @@ class GridEngine:
                               if lv.position.get('trail_activated'))
 
         return {
-            'lower': round(self.lower, 2),
-            'upper': round(self.upper, 2),
-            'step': round(self.step, 2),
+            'lower': round_price(self.lower),
+            'upper': round_price(self.upper),
+            'step': round_price(self.step),
             'step_pct': round((self.step / self.lower * 100) if self.lower else 0, 3),
             'levels': [lv.to_dict() for lv in self.levels],
             'open_positions': len(open_levels),

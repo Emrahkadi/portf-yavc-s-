@@ -571,15 +571,92 @@ class FuturesExchange:
     # ------------------------------------------------------------------
     # Borsa tarafi koruyucu stop (bot cokse / dursa bile calisir)
     # ------------------------------------------------------------------
+    # Binance 2025-12'den beri STOP_MARKET gibi kosullu emirleri eski
+    # /fapi/v1/order ucunda REDDEDIYOR (-4120 "Please use the Algo Order
+    # API"). Koruyucu stop artik /fapi/v1/algoOrder ile konur.
+    _ALGO_PATHS = {'AlgoOrder': 'algoOrder', 'OpenAlgoOrders': 'openAlgoOrders'}
+
+    def _market_id(self):
+        try:
+            return self.exchange.market(self.symbol)['id']
+        except Exception:
+            return self.symbol.split(':')[0].replace('/', '')
+
+    def _algo_request(self, method, name, params):
+        """Binance Algo Order API cagrisi (ccxt implicit ya da imzali HTTP)."""
+        fn = getattr(self.exchange, 'fapiPrivate{0}{1}'.format(
+            method.capitalize(), name), None)
+        if callable(fn):
+            return fn(params)
+        # Eski ccxt: uc tanimli degil -> imzali istegi kendimiz atariz
+        import hashlib
+        import hmac
+        import requests
+        from urllib.parse import urlencode
+        try:
+            base = self.exchange.urls['api']['fapiPrivate'].rstrip('/')
+        except Exception:
+            base = 'https://fapi.binance.com/fapi/v1'
+        q = dict(params)
+        q['timestamp'] = int(time.time() * 1000)
+        q['recvWindow'] = 10000
+        query = urlencode(q)
+        sig = hmac.new(str(self.exchange.secret).encode(), query.encode(),
+                       hashlib.sha256).hexdigest()
+        url = '{0}/{1}?{2}&signature={3}'.format(
+            base, self._ALGO_PATHS[name], query, sig)
+        resp = requests.request(method.upper(), url, timeout=15,
+                                headers={'X-MBX-APIKEY': str(self.exchange.apiKey)})
+        if resp.status_code >= 400:
+            raise RuntimeError('binance {0}'.format(resp.text[:300]))
+        return resp.json()
+
+    def _open_algo_stops(self):
+        """Algo API'deki acik kosullu stop emirleri (None = okunamadi)."""
+        try:
+            data = self._algo_request('get', 'OpenAlgoOrders',
+                                      {'symbol': self._market_id()})
+        except Exception as e:
+            log.warning("[STOP] Acik algo emirleri okunamadi: {0}".format(e))
+            return None
+        if isinstance(data, dict):
+            data = data.get('orders') or data.get('data') or []
+        out = []
+        for o in data if isinstance(data, list) else []:
+            if not isinstance(o, dict):
+                continue
+            otype = str(o.get('orderType') or o.get('type') or '').lower()
+            if 'stop' not in otype:
+                continue
+            try:
+                trig = float(o.get('triggerPrice') or 0)
+            except (TypeError, ValueError):
+                trig = 0.0
+            out.append({'id': o.get('algoId'), 'side': str(o.get('side') or '').lower(),
+                        'trigger': trig, 'kind': 'algo'})
+        return out
+
+    def _cancel_stop(self, st):
+        if st.get('kind') == 'algo':
+            try:
+                self._algo_request('delete', 'AlgoOrder', {'algoId': st['id']})
+            except Exception as e:
+                log.warning("[STOP] Algo stop iptal hatasi: {0}".format(e))
+        else:
+            self.cancel_order(st['id'], self.symbol, {'trigger': True})
+
     def _open_protective_stops(self):
-        """Bu semboldeki acik STOP_MARKET (closePosition) emirleri."""
+        """Bu semboldeki acik stop emirleri (eski uc + Algo API)."""
+        algo = self._open_algo_stops()
+        if algo is None:
+            return None
         try:
             orders = self.exchange.fetch_open_orders(
                 self.symbol, None, None, {'trigger': True})
         except Exception as e:
             log.warning("[STOP] Acik stop emirleri okunamadi: {0}".format(e))
-            return None
-        out = []
+            orders = []
+        out = list(algo)
         for o in orders or []:
             info = o.get('info') or {}
             otype = str(o.get('type') or info.get('orderType') or
@@ -593,7 +670,7 @@ class FuturesExchange:
             except (TypeError, ValueError):
                 trig = 0.0
             out.append({'id': o.get('id'), 'side': o.get('side'),
-                        'trigger': trig})
+                        'trigger': trig, 'kind': 'legacy'})
         return out
 
     def ensure_protective_stop(self, stop_pct):
@@ -622,7 +699,7 @@ class FuturesExchange:
 
         if not positions:
             for st in stops:
-                self.cancel_order(st['id'], self.symbol, {'trigger': True})
+                self._cancel_stop(st)
             return {'status': 'flat', 'cancelled': len(stops)}
 
         pos = positions[0]
@@ -652,26 +729,39 @@ class FuturesExchange:
                     abs(st['trigger'] - target) / target < 0.002):
                 keep = st
             else:
-                self.cancel_order(st['id'], self.symbol, {'trigger': True})
+                self._cancel_stop(st)
         if keep:
             return {'status': 'ok', 'target': keep['trigger']}
 
         try:
             stop_px = float(self.exchange.price_to_precision(self.symbol, target))
         except Exception:
-            stop_px = round(target, 2)
+            stop_px = float('{0:.8g}'.format(target))
         try:
-            self.exchange.create_order(
-                self.symbol, 'STOP_MARKET', close_side, None, None,
-                {'stopPrice': stop_px, 'closePosition': True,
-                 'workingType': 'MARK_PRICE'})
-            log.warning("[STOP] Borsa tarafi koruyucu stop: {0} @ {1} "
-                        "(giris {2:.2f}, %{3})".format(
+            self._algo_request('post', 'AlgoOrder', {
+                'algoType': 'CONDITIONAL', 'symbol': self._market_id(),
+                'side': close_side.upper(), 'type': 'STOP_MARKET',
+                'triggerPrice': str(stop_px), 'closePosition': 'true',
+                'workingType': 'MARK_PRICE'})
+            log.warning("[STOP] Borsa tarafi koruyucu stop (algo): {0} @ {1} "
+                        "(giris {2}, %{3})".format(
                             close_side.upper(), stop_px, entry, stop_pct))
             return {'status': 'placed', 'target': stop_px}
-        except Exception as e:
-            log.error("[STOP] Koruyucu stop KONULAMADI: {0}".format(e))
-            return {'status': 'error', 'error': str(e)}
+        except Exception as algo_err:
+            # Yedek: eski uc (testnet / eski hesap tipleri)
+            try:
+                self.exchange.create_order(
+                    self.symbol, 'STOP_MARKET', close_side, None, None,
+                    {'stopPrice': stop_px, 'closePosition': True,
+                     'workingType': 'MARK_PRICE'})
+                log.warning("[STOP] Borsa tarafi koruyucu stop: {0} @ {1} "
+                            "(giris {2}, %{3})".format(
+                                close_side.upper(), stop_px, entry, stop_pct))
+                return {'status': 'placed', 'target': stop_px}
+            except Exception as e:
+                log.error("[STOP] Koruyucu stop KONULAMADI: algo={0} | eski={1}".format(
+                    algo_err, e))
+                return {'status': 'error', 'error': str(e)}
 
     # ------------------------------------------------------------------
     def get_ticker(self, symbol=None):

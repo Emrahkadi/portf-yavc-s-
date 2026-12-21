@@ -226,6 +226,9 @@ class Database:
         additions = [
             ('positions', 'symbol', "TEXT DEFAULT ''"),
             ('trades', 'symbol', "TEXT DEFAULT ''"),
+            # Acilis anindaki piyasa durumu (JSON) - ogrenme modeli icin.
+            # Saatlik yeniden baslatmada kayboluyordu (2026-12-21).
+            ('positions', 'entry_signal', "TEXT"),
         ]
         for table, column, decl in additions:
             try:
@@ -401,15 +404,49 @@ class Database:
             })
         return out
 
+    def chart_trades(self, symbol=None, limit=300):
+        """Grafik isaretleri icin bot islemleri (tam zaman damgasi ile)."""
+        if symbol:
+            rows = self._query(
+                "SELECT ts, side, price, amount, profit, reason, closed, symbol FROM trades "
+                "WHERE source='bot' AND (symbol=? OR symbol='' OR symbol IS NULL) "
+                "ORDER BY ts DESC LIMIT ?", (symbol, limit))
+        else:
+            rows = self._query(
+                "SELECT ts, side, price, amount, profit, reason, closed, symbol FROM trades "
+                "WHERE source='bot' ORDER BY ts DESC LIMIT ?", (limit,))
+        return [{'ts': int(r['ts']), 'side': r['side'], 'price': r['price'],
+                 'amount': r['amount'], 'profit': r['profit'], 'reason': r['reason'],
+                 'closed': bool(r['closed']), 'symbol': r['symbol'] or ''} for r in rows]
+
+    def closed_bot_profits(self, symbol=None, limit=2000):
+        """Kapanan bot islemlerinin net kari (eskiden yeniye) - metrikler icin."""
+        if symbol:
+            rows = self._query(
+                "SELECT profit FROM trades WHERE source='bot' AND closed=1 "
+                "AND (symbol=? OR symbol='' OR symbol IS NULL) ORDER BY ts DESC LIMIT ?",
+                (symbol, limit))
+        else:
+            rows = self._query(
+                "SELECT profit FROM trades WHERE source='bot' AND closed=1 "
+                "ORDER BY ts DESC LIMIT ?", (limit,))
+        return [float(r['profit'] or 0) for r in reversed(rows)]
+
     def count_trades(self):
         row = self._query('SELECT COUNT(*) AS c FROM trades')
         return row[0]['c'] if row else 0
 
     # ---------------- POZISYONLAR ----------------
     def open_position(self, level_index, side, price, amount, ts=None, status='open',
-                      symbol=''):
+                      symbol='', entry_signal=None):
         """Grid pozisyonu ac (DB'ye yaz)"""
         ts = ts or int(time.time() * 1000)
+        sig_json = None
+        if entry_signal:
+            try:
+                sig_json = json.dumps(entry_signal, default=str)
+            except (TypeError, ValueError):
+                sig_json = None
         # Ayni seviyede acik pozisyon varsa once kapat
         self._execute(
             "UPDATE positions SET status='closed', closed_ts=?, closed_at=?, "
@@ -417,10 +454,11 @@ class Database:
             (ts, datetime.now().isoformat(), price, level_index))
         return self._execute(
             """INSERT INTO positions
-               (level_index, side, entry_price, amount, opened_ts, opened_at, status, symbol)
-               VALUES (?,?,?,?,?,?,?,?)""",
+               (level_index, side, entry_price, amount, opened_ts, opened_at, status, symbol,
+                entry_signal)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
             (level_index, side, price, amount, ts,
-             datetime.now().isoformat(), status, symbol or '')) is not None
+             datetime.now().isoformat(), status, symbol or '', sig_json)) is not None
 
     def close_position(self, level_index, price, profit, ts=None):
         """Grid pozisyonu kapat"""

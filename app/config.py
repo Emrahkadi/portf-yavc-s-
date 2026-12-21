@@ -59,6 +59,17 @@ class Config:
     # Grid pozisyonu en fazla bu kadar saat acik kalir; dolunca piyasa
     # fiyatindan kapatilir. 0 = sinirsiz.
     MAX_HOLD_HOURS = float(os.getenv("MAX_HOLD_HOURS", "24"))
+
+    # --- Gecmis grafikten egitim (bot/history_trainer.py) ---
+    # Bot gecmis grafigi parcalara bolup grid ayarlarini simule eder;
+    # en iyi ayari uygular ve ogrenme modelini bu islemlerle egitir.
+    HISTORY_TRAINING_ENABLED = os.getenv("HISTORY_TRAINING_ENABLED", "true").lower() == "true"
+    HISTORY_TRAINING_APPLY = os.getenv("HISTORY_TRAINING_APPLY", "true").lower() == "true"
+    HISTORY_TRAINING_INTERVAL_HOURS = float(os.getenv("HISTORY_TRAINING_INTERVAL_HOURS", "6"))
+    HISTORY_MIN_DAYS = int(os.getenv("HISTORY_MIN_DAYS", "2"))
+    HISTORY_MAX_DAYS = int(os.getenv("HISTORY_MAX_DAYS", "14"))
+    HISTORY_SEGMENT_HOURS = float(os.getenv("HISTORY_SEGMENT_HOURS", "12"))
+    HISTORY_MIN_TRADES = int(os.getenv("HISTORY_MIN_TRADES", "40"))
     # Borsa komisyonu (Binance spot taker %0.10). 2 emir = %0.20.
     # Grid adimi bu esigin + MIN_PROFIT altinda kalirsa islem zarar eder.
     EXCHANGE_FEE_RATE = float(os.getenv("EXCHANGE_FEE_RATE", "0.001"))

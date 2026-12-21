@@ -107,6 +107,8 @@ class GridEngine:
         self.fee_rate = float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.001))
         # SPOT modu: short (sell) acilamaz, sadece long + close
         self.spot_mode = True
+        # Simulasyon (history_trainer) her saat grid kurar: log basmasin
+        self.quiet = False
 
     def setup(self, lower, upper, level_count):
         """
@@ -117,12 +119,20 @@ class GridEngine:
 
         # Cok buyuk degisiklikte tamamen yeniden kur
         if self.levels and abs(new_step - self.step) / max(self.step, 1) > 0.25:
-            log.info("[GRID] Grid araligi buyuk degisti - yeniden kuruluyor")
-            self.levels = []
+            if not self.quiet:
+                log.info("[GRID] Grid araligi buyuk degisti - yeniden kuruluyor")
+            # KRITIK: Eskiden self.levels = [] ile ACIK POZISYONLAR da
+            # siliniyordu; borsada acik kalan pozisyonu bot artik
+            # yonetmiyordu (hedef/stop/sure yok). Acik pozisyonlar korunur.
+            had_open = any(lv.is_open for lv in self.levels)
             self.lower = lower
             self.upper = upper
             self.step = new_step
-            self._build_levels(level_count)
+            if had_open:
+                self._rebuild_preserving_positions(level_count)
+            else:
+                self.levels = []
+                self._build_levels(level_count)
             return
 
         self.lower = lower
@@ -144,6 +154,8 @@ class GridEngine:
         for i, price in enumerate(prices):
             self.levels.append(GridLevel(i, float(price), self._side_for(price, midpoint)))
 
+        if self.quiet:
+            return
         log.info("[GRID] {0} seviye kuruldu: {1:.0f} - {2:.0f} (adim {3:.0f}){4}".format(
             level_count, self.lower, self.upper, self.step,
             " [SPOT]" if self.spot_mode else ""))

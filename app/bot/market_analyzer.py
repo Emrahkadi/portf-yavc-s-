@@ -104,7 +104,9 @@ class MarketAnalyzer:
         trend = self.detect_trend()
 
         # Temel genişlik: ATR benzeri volatilite
-        base_range = current_price * (Config.GRID_PERCENT_RANGE / 100)
+        # range_override_pct: gecmis grafik egitiminin sectigi genislik
+        range_pct = getattr(self, 'range_override_pct', None) or Config.GRID_PERCENT_RANGE
+        base_range = current_price * (float(range_pct) / 100)
 
         # Volatilite yüksekse genişlet, düşükse daralt
         vol_factor = 1.0

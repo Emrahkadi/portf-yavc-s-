@@ -1171,6 +1171,83 @@ if ($path === '/api/bot/restart') {
     ]);
 }
 
+// --- /api/klines - grafik mumlari (Binance public, kisa onbellek) ---
+// Parametreler: interval (1m,5m,15m,1h,4h,1d), limit (50-1500), end (ms, daha eski veri icin)
+if ($path === '/api/klines') {
+    $intervals = ['1m' => 5, '5m' => 15, '15m' => 20, '1h' => 30, '4h' => 60, '1d' => 120];
+    $iv = (string)($_GET['interval'] ?? '15m');
+    if (!isset($intervals[$iv])) {
+        $iv = '15m';
+    }
+    $limit = max(50, min(1500, (int)($_GET['limit'] ?? 500)));
+    $end = isset($_GET['end']) ? max(0, (int)$_GET['end']) : 0;
+    $st = read_state();
+    $sym = (string)($st['symbol'] ?? '');
+    $futures = strpos($sym, ':') !== false;
+    $parts = explode(':', $sym);
+    $id = strtoupper((string)preg_replace('/[^A-Za-z0-9]/', '', $parts[0]));
+    if ($id === '') {
+        $id = 'BTCUSDT';
+    }
+    $cache_dir = dirname(CMD_FILE) . '/cache';
+    if (!is_dir($cache_dir)) {
+        @mkdir($cache_dir, 0775, true);
+    }
+    $cache = $cache_dir . '/kl_' . ($futures ? 'f' : 's') . '_' . $id . '_' . $iv . '_' . $limit . '_' . $end . '.json';
+    $ttl = $end > 0 ? 3600 : $intervals[$iv];
+    if (is_file($cache) && (time() - (int)@filemtime($cache)) < $ttl) {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        readfile($cache);
+        exit;
+    }
+    $q = ['symbol' => $id, 'interval' => $iv, 'limit' => $limit];
+    if ($end > 0) {
+        $q['endTime'] = $end;
+    }
+    $url = ($futures ? 'https://fapi.binance.com/fapi/v1/klines' : 'https://api.binance.com/api/v3/klines')
+        . '?' . http_build_query($q);
+    $raw = binance_public_get($url);
+    if (!is_array($raw)) {
+        json_out(['error' => 'Binance mum verisi alinamadi', 'symbol' => $sym], 502);
+    }
+    $candles = [];
+    foreach ($raw as $k) {
+        if (!is_array($k) || count($k) < 6) {
+            continue;
+        }
+        $candles[] = [(int)floor($k[0] / 1000), (float)$k[1], (float)$k[2], (float)$k[3], (float)$k[4], (float)$k[5]];
+    }
+    $payload = json_encode(['symbol' => $sym, 'id' => $id, 'interval' => $iv, 'futures' => $futures,
+                            'candles' => $candles]);
+    @file_put_contents($cache, $payload, LOCK_EX);
+    // Eski onbellek dosyalarini temizle (1 saatten eski)
+    if (mt_rand(1, 50) === 1) {
+        foreach ((array)glob($cache_dir . '/kl_*.json') as $f) {
+            if (is_file($f) && time() - (int)@filemtime($f) > 3600) {
+                @unlink($f);
+            }
+        }
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo $payload;
+    exit;
+}
+
+// --- /api/train (POST) - gecmis grafikten egitimi simdi baslat ---
+if ($path === '/api/train') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    @file_put_contents($dir . '/.train', (string) time(), LOCK_EX);
+    json_out(['ok' => true, 'note' => 'Egitim bir sonraki bot dongusunde baslar (birkac saniye)']);
+}
+
 // --- /api/trades ---
 if ($path === '/api/trades') {
     $s = read_state();

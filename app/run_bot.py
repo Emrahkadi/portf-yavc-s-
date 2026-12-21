@@ -212,6 +212,7 @@ from bot.logger import log
 from bot.telegram import get_notifier, get_command_listener
 from bot.adaptive import AdaptiveEngine
 from bot.learning import OnlineLearner
+from bot.history_trainer import HistoryTrainer
 from bot.grid_engine import GridEngine
 from bot.database import get_db
 from bot.trailing import MultiTakeProfit
@@ -325,6 +326,22 @@ class TradingBot:
         self.grid_engine.fee_rate = float(Config.EXCHANGE_FEE_RATE)
         self.trend_filter = None
         self._trend_refresh_ts = 0.0
+
+        # --- Gecmis grafikten egitim (bot/history_trainer.py) ---
+        # Son rapor DB'de saklanir: saatlik devirlerde yeniden egitilmez,
+        # secilen ayar yeni surecte de uygulanir.
+        self._train_thread = None
+        self._trainer = None
+        self._train_error = None
+        self.training_report = {}
+        self.trained_params = None
+        self._chart_trades_cache = (0.0, [])
+        try:
+            rep = (self.db.get_model_state('history_training') if self.db else None) or {}
+            if isinstance(rep, dict) and rep.get('ok'):
+                self.training_report = rep
+        except Exception:
+            pass
         self.multi_symbol = MultiSymbolManager(symbols=Config.TRADING_SYMBOLS,
                                                enabled=Config.MULTI_SYMBOL_ENABLED)
         self.last_orderbook = None
@@ -398,6 +415,8 @@ class TradingBot:
             price = self._get_price()
 
         if Config.DYNAMIC_GRID and price > 0:
+            # Egitimin sectigi grid genisligi (yoksa .env ayari)
+            self.analyzer.range_override_pct = (getattr(self, 'trained_params', None) or {}).get('range_pct')
             info = self.analyzer.calculate_dynamic_grid(price)
             self.strategy.lower = info['lower']
             self.strategy.upper = info['upper']
@@ -471,7 +490,7 @@ class TradingBot:
         """
         lower = float(self.grid_info.get('lower') or 0)
         upper = float(self.grid_info.get('upper') or 0)
-        wanted = max(2, int(Config.GRID_LEVELS))
+        wanted = max(2, int((getattr(self, 'trained_params', None) or {}).get('levels') or Config.GRID_LEVELS))
         if lower <= 0 or upper <= lower:
             return wanted
         fee_pct = float(Config.EXCHANGE_FEE_RATE) * 2 * 100
@@ -757,6 +776,12 @@ class TradingBot:
                     try:
                         if p.get('opened_ts'):
                             lv.position['opened_ts'] = float(p['opened_ts']) / 1000.0
+                    except (TypeError, ValueError):
+                        pass
+                    # Acilis anindaki piyasa durumu (ogrenme icin) - DB'den
+                    try:
+                        if p.get('entry_signal'):
+                            lv.position['entry_signal'] = json.loads(p['entry_signal'])
                     except (TypeError, ValueError):
                         pass
                     used_levels.add(lv.index)
@@ -1215,6 +1240,10 @@ class TradingBot:
         # yeni surece devreder (_planned_handover). Devir basarisiz olursa
         # cron yine yeniden baslatir.
 
+        self._restore_metrics()
+        # Grafik isaretleri onbellegi: yeni islemde hemen yenilensin
+        self._chart_trades_cache = (0.0, [])
+
         try:
             while self.running:
                 # Hosting sureci ~60 dk'da SIGKILL ile olduruyor; olmeden once
@@ -1224,6 +1253,9 @@ class TradingBot:
 
                 # Web dashboard kontrol komutlari (PHP -> data/bot_cmd.json)
                 self._check_control_commands()
+
+                # Gecmis grafikten egitim (arka planda, gerektiginde)
+                self._maybe_start_training()
 
                 if self.paused:
                     time.sleep(loop_delay)
@@ -2030,10 +2062,8 @@ class TradingBot:
                                       (lambda: self.db.stats(self.trading_symbol))
                                       if self.db else None,
                                       default={}),
-            db_model_state=self._safe_panel(
-                'db_model_state',
-                (lambda: self.db.get_model_state('learning')) if self.db else None,
-                default={}),
+            training=self._safe_panel('training', self._training_status, default={}),
+            chart_trades=self._safe_panel('chart_trades', self._chart_trades, default=[]),
             db_events=self._safe_panel(
                 'db_events',
                 (lambda: [{'time': e.get('time_text'), 'category': e.get('category'),
@@ -2775,8 +2805,10 @@ class TradingBot:
                 try:
                     self.db.open_position(level.index, level.side,
                                          fill_price, filled_amount,
-                                         symbol=self.trading_symbol)
+                                         symbol=self.trading_symbol,
+                                         entry_signal=(level.position or {}).get('entry_signal'))
                     self.db.add_bot_trade({
+                        'symbol': self.trading_symbol,
                         'time': datetime.now().strftime('%H:%M:%S'),
                         'side': level.side,
                         'price': round_price(fill_price),
@@ -2996,7 +3028,7 @@ class TradingBot:
                 entry_snapshot = (level.position or {}).get('entry_signal')
                 self.grid_engine.commit_close(level, preview)
                 self.risk.record_trade(net_profit)
-                self._learn(net_profit, entry_price, entry_snapshot)
+                self._learn(net_profit, entry_price, entry_snapshot, side=level.side)
                 self._record_metrics(net_profit)
                 state.add_trade({
                     'time': datetime.now().strftime('%H:%M:%S'),
@@ -3085,7 +3117,7 @@ class TradingBot:
             # (Aksi halde acilis -> kapanis sonrasi seviye 90 sn bekler.)
             self._clear_level_cooldown(level.index)
             self.risk.record_trade(net_profit)
-            self._learn(net_profit, entry_price, entry_snapshot)
+            self._learn(net_profit, entry_price, entry_snapshot, side=level.side)
             self._record_metrics(net_profit)
 
             log.info("[GRID] Seviye {0} {1} @ {2:.2f} | Brut {3}${4:.2f} "
@@ -3099,6 +3131,7 @@ class TradingBot:
                 try:
                     self.db.close_position(level.index, price, net_profit)
                     self.db.add_bot_trade({
+                        'symbol': self.trading_symbol,
                         'time': datetime.now().strftime('%H:%M:%S'),
                         'side': level.side,
                         'price': round_price(price),
@@ -3446,10 +3479,149 @@ class TradingBot:
         sig.setdefault('volatility', self.grid_info.get('volatility', 1))
         return sig
 
-    def _learn(self, profit, entry_price, entry_snapshot=None):
+    # ------------------------------------------------------------------
+    # GECMIS GRAFIKTEN EGITIM
+    # ------------------------------------------------------------------
+    def _train_flag_file(self):
+        return os.path.join(os.path.dirname(self._control_cmd_file()), '.train')
+
+    def _maybe_start_training(self):
+        """Gerekirse arka planda egitimi baslat (6 saatte bir / panelden)."""
+        if not getattr(Config, 'HISTORY_TRAINING_ENABLED', True):
+            return
+        if self._train_thread is not None and self._train_thread.is_alive():
+            return
+        rep = self.training_report or {}
+        # Saklanan raporun ayarini uygula (yeni surec / sembol ayni ise)
+        if self.trained_params is None and rep.get('ok') and rep.get('symbol') == self.trading_symbol \
+                and rep.get('apply') and getattr(Config, 'HISTORY_TRAINING_APPLY', True):
+            ch = rep.get('chosen') or {}
+            if ch.get('range_pct') and ch.get('levels'):
+                self.trained_params = {'range_pct': float(ch['range_pct']), 'levels': int(ch['levels'])}
+                log.info("[EGITIM] Kayitli egitim ayari uygulaniyor: grid %{0} x {1} seviye".format(
+                    self.trained_params['range_pct'], self.trained_params['levels']))
+        forced = os.path.exists(self._train_flag_file())
+        interval = float(getattr(Config, 'HISTORY_TRAINING_INTERVAL_HOURS', 6)) * 3600
+        last = 0.0
+        try:
+            if rep.get('ran_at') and rep.get('symbol') == self.trading_symbol:
+                last = datetime.fromisoformat(rep['ran_at']).timestamp()
+        except (TypeError, ValueError):
+            last = 0.0
+        if not forced and time.time() - last < interval:
+            return
+        # Basarisiz denemeden sonra 15 dk bekle (ag hatasi dongusu olmasin)
+        if not forced and time.time() - getattr(self, '_train_fail_ts', 0) < 900:
+            return
+        if forced:
+            try:
+                os.remove(self._train_flag_file())
+            except OSError:
+                pass
+        self._train_thread = threading.Thread(target=self._training_worker, daemon=True,
+                                              name='history-trainer')
+        self._train_thread.start()
+
+    def _training_worker(self):
+        try:
+            log.info("[EGITIM] Gecmis grafik analizi basladi ({0})".format(self.trading_symbol))
+            self._trainer = HistoryTrainer(self.trading_symbol, futures=bool(self.futures),
+                                           fee_rate=float(Config.EXCHANGE_FEE_RATE))
+            # Karsilastirma tabani: kullanicinin .env ayari
+            current = {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS)}
+            report, samples = self._trainer.run(current)
+            if not report.get('ok'):
+                self._train_error = report.get('error')
+                self._train_fail_ts = time.time()
+                log.warning("[EGITIM] Basarisiz: {0}".format(self._train_error))
+                return
+            report['ml'] = self.learner.set_sim_samples(
+                samples, {'ran_at': report['ran_at'], 'symbol': report['symbol'],
+                          'lookback_days': report['lookback_days']})
+            if report.get('apply') and getattr(Config, 'HISTORY_TRAINING_APPLY', True):
+                ch = report['chosen']
+                self.trained_params = {'range_pct': float(ch['range_pct']), 'levels': int(ch['levels'])}
+            else:
+                self.trained_params = None
+            report['applied'] = self.trained_params is not None
+            self.training_report = report
+            self._train_error = None
+            if self.db:
+                try:
+                    self.db.set_model_state('history_training', report)
+                except Exception as e:
+                    log.warning("[EGITIM] Rapor kaydedilemedi: {0}".format(e))
+            self._log_event('training', 'Egitim: {0} gun, {1} kesit, secilen grid %{2} x {3} ({4})'.format(
+                report['lookback_days'], len(report['segments']), report['chosen']['range_pct'],
+                report['chosen']['levels'], report['apply_reason']), None, report['chosen'])
+        except Exception as e:
+            self._train_error = str(e)
+            self._train_fail_ts = time.time()
+            log.warning("[EGITIM] Hata: {0}".format(e))
+        finally:
+            self._trainer = None
+
+    def _training_status(self):
+        rep = dict(self.training_report or {})
+        running = self._train_thread is not None and self._train_thread.is_alive()
+        interval_h = float(getattr(Config, 'HISTORY_TRAINING_INTERVAL_HOURS', 6))
+        nxt = None
+        try:
+            if rep.get('ran_at'):
+                nxt = datetime.fromtimestamp(
+                    datetime.fromisoformat(rep['ran_at']).timestamp() + interval_h * 3600
+                ).isoformat(timespec='seconds')
+        except (TypeError, ValueError):
+            nxt = None
+        rep.update({
+            'enabled': bool(getattr(Config, 'HISTORY_TRAINING_ENABLED', True)),
+            'auto_apply': bool(getattr(Config, 'HISTORY_TRAINING_APPLY', True)),
+            'running': running,
+            'progress': (self._trainer.progress if (running and self._trainer) else ''),
+            'error': self._train_error,
+            'active_params': self.trained_params,
+            'env_params': {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS)},
+            'interval_hours': interval_h,
+            'next_run_at': nxt,
+        })
+        return rep
+
+    def _chart_trades(self):
+        """Grafik isaretleri: tam zaman damgali bot islemleri (60 sn onbellek)."""
+        ts, data = self._chart_trades_cache
+        if time.time() - ts < 60 and data:
+            return data
+        if not self.db:
+            return []
+        data = self.db.chart_trades(self.trading_symbol, limit=300)
+        self._chart_trades_cache = (time.time(), data)
+        return data
+
+    def _restore_metrics(self):
+        """Performans metrikleri her saatlik yeniden baslatmada sifirlaniyordu."""
+        if not self.db or getattr(self.metrics, 'total_trades', 0):
+            return
+        try:
+            profits = self.db.closed_bot_profits(self.trading_symbol)
+            for pr in profits:
+                self.metrics.record_trade(pr)
+            if profits:
+                log.info("[METRIK] {0} kapanmis islem DB'den yuklendi".format(len(profits)))
+        except Exception as e:
+            log.warning("[METRIK] DB'den yuklenemedi: {0}".format(e))
+
+    def _learn(self, profit, entry_price, entry_snapshot=None, side=None):
         """Ogrenme motorlarini besle - islem sonucu ile (ACILIS anindaki durum)"""
         try:
-            signal = entry_snapshot or self.last_signal or {}
+            signal = entry_snapshot
+            if not signal:
+                # Acilis bilgisi yok (eski kayit): yon MUTLAKA pozisyonun
+                # yonu olmali. Eskiden kapanis anindaki analizor sinyali
+                # kullaniliyordu -> short'lar "BUY" olarak ogreniliyordu.
+                signal = dict(self.last_signal or {})
+                if side in ('buy', 'sell'):
+                    signal['signal'] = 'BUY' if side == 'buy' else 'SELL'
+                signal['_fallback'] = True
             grid_pos = signal.get('position_pct')
 
             # ML modeli

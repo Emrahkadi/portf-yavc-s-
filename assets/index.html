@@ -8,7 +8,7 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#050519">
 <link rel="icon" href="/assets/conqueror.svg">
-<script nonce="<?= auth_csp_nonce() ?>" src="/assets/chart.umd.min.js"></script>
+<script nonce="<?= auth_csp_nonce() ?>" src="/assets/lightweight-charts.js"></script>
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261219b" defer></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -98,6 +98,38 @@
     canvas { max-height: 320px; }
     .chart-wrap { position: relative; height: 320px; }
     .chart-wrap canvas { max-height: none; }
+    .chart-wrap.pro { height: 440px; border-radius: 10px; overflow: hidden;
+        background: linear-gradient(180deg, rgba(10,14,25,.55), rgba(5,5,25,.35)); }
+    #proChart { position: absolute; inset: 0; }
+    .chart-legend { position: absolute; top: 8px; left: 10px; z-index: 3; pointer-events: none;
+        font-size: 11.5px; font-variant-numeric: tabular-nums; display: flex; gap: 5px; flex-wrap: wrap;
+        background: rgba(5,8,20,.55); padding: 3px 8px; border-radius: 6px; }
+    .chart-legend .muted { font-size: 11px; }
+    .chart-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 4;
+        font-size: 12px; color: var(--muted); background: rgba(5,8,20,.85); padding: 8px 14px; border-radius: 8px; }
+    .chart-status[hidden] { display: none; }
+    .tf-group { display: flex; gap: 2px; background: rgba(255,255,255,.04); border: 1px solid var(--border);
+        border-radius: 8px; padding: 2px; }
+    .tf-btn { padding: 3px 9px; font-size: 11px; font-weight: 600; border: 0; border-radius: 6px; cursor: pointer;
+        background: transparent; color: var(--muted); transition: background .15s, color .15s; }
+    .tf-btn:hover { color: var(--neon-soft); background: rgba(77,255,158,.08); }
+    .tf-btn.active { background: rgba(77,255,158,.18); color: var(--neon-soft); }
+    .seg-strip { display: flex; gap: 2px; align-items: flex-end; height: 40px; padding: 2px; border-radius: 6px;
+        background: rgba(255,255,255,.03); }
+    .seg { flex: 1; height: 100%; display: flex; align-items: flex-end; border-bottom: 3px solid transparent; cursor: help; }
+    .seg.up { border-bottom-color: rgba(63,185,80,.7); }
+    .seg.down { border-bottom-color: rgba(248,81,73,.7); }
+    .seg.flat { border-bottom-color: rgba(139,152,169,.5); }
+    .seg-bar { width: 100%; border-radius: 2px 2px 0 0; }
+    .seg-bar.pos { background: rgba(63,185,80,.75); }
+    .seg-bar.neg { background: rgba(248,81,73,.75); }
+    .seg-legend { font-size: 10px; color: var(--muted); margin-top: 3px; display: flex; gap: 6px; align-items: center; }
+    .seg-legend .up { color: rgba(63,185,80,.9); } .seg-legend .down { color: rgba(248,81,73,.9); }
+    .seg-legend .flat { color: rgba(139,152,169,.9); }
+    .train-note { font-size: 10.5px; color: var(--muted); margin: 2px 0 6px; line-height: 1.4; }
+    .train-table { font-size: 11px; }
+    .train-table th, .train-table td { padding: 4px 6px; }
+    .train-table tr.chosen td { background: rgba(77,255,158,.08); font-weight: 600; }
     .chart-detail {
         position: relative; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center;
         margin-top: 10px; padding: 10px 40px 10px 12px; font-size: 12px;
@@ -362,17 +394,24 @@
         <div class="card">
             <div class="chart-head">
                 <h3 id="chartTitle">Fiyat Grafiği</h3>
+                <div class="tf-group" id="tfButtons"></div>
                 <div class="chart-tools">
-                    <button class="tool-btn active" id="btnGrid" data-action="toggleGridLevels">Grid Seviyeleri</button>
+                    <button class="tool-btn active" id="btnGrid" data-action="toggleGridLevels">Grid</button>
                     <button class="tool-btn active" id="btnBuy" data-action="togglePoints" data-arg="buy">▲ Alış</button>
                     <button class="tool-btn active" id="btnSell" data-action="togglePoints" data-arg="sell">▼ Satış</button>
+                    <button class="tool-btn active" id="btnVol" data-action="toggleVolume">Hacim</button>
+                    <button class="tool-btn" data-action="fitChart" title="Tüm yüklü veriyi göster">⤢ Sığdır</button>
                     <button class="tool-btn" data-action="resetChart">Sıfırla</button>
                 </div>
             </div>
-            <div class="chart-wrap"><canvas id="priceChart"></canvas></div>
+            <div class="chart-wrap pro">
+                <div id="proChart"></div>
+                <div id="chartLegend" class="chart-legend"></div>
+                <div id="chartStatus" class="chart-status" hidden></div>
+            </div>
             <div id="chartDetail" class="chart-detail" hidden></div>
             <div class="chart-hint" id="chartHint">
-                ▲ alış · ▼ satış — işaretlere tıklayınca detay açılır
+                ▲ alış · ▼ satış — oka tıklayınca detay açılır · sola kaydırınca eski veriler yüklenir
             </div>
         </div>
         <div class="card">
@@ -394,6 +433,10 @@
         <div class="card">
             <h3>Grid Ayarları</h3>
             <div id="gridBox" class="muted">Yükleniyor...</div>
+        </div>
+        <div class="card">
+            <h3>🧠 Geçmişten Öğrenme</h3>
+            <div id="trainingBox" class="muted">Yükleniyor...</div>
         </div>
         <div class="card">
             <h3>Öğrenme Durumu</h3>

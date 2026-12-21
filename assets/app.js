@@ -257,7 +257,8 @@ const chartOverlay = {
                 const py = y.getPixelForValue(lvl.price);
                 if (py < area.top - 1 || py > area.bottom + 1) return;
                 const buy = isBuySide(lvl.side);
-                const col = buy ? C_BUY : C_SELL;
+                const neutral = !buy && String(lvl.side || '').toUpperCase() !== 'SELL';
+                const col = neutral ? '#8b98a9' : (buy ? C_BUY : C_SELL);
                 c.beginPath();
                 c.setLineDash(lvl.open ? [] : [6, 5]);
                 c.lineWidth = lvl.open ? 1.4 : 1;
@@ -266,7 +267,8 @@ const chartOverlay = {
                 c.lineTo(area.right, py);
                 c.stroke();
                 drawPill(c, area.left + 4, py,
-                    'L' + (i + 1) + ' ' + (buy ? 'AL' : 'SAT') + ' ' + fmtPrice(lvl.price), col, 'left', false);
+                    'L' + (i + 1) + ' ' + (neutral ? 'ORTA' : (buy ? 'AL' : 'SAT')) + ' ' + fmtPrice(lvl.price),
+                    col, 'left', false);
             });
         }
         // Acik pozisyonlarin giris fiyati
@@ -776,10 +778,33 @@ async function update() {
             document.getElementById('positionDetail').textContent =
                 fmt(d.position.amount, 6) + ' BTC @ $' + fmt(d.position.price, 2);
         } else {
+            // Grid pozisyonlari: eski tek-pozisyon alani (position) bos olsa da
+            // grid seviyelerinde acik pozisyon olabilir. Eskiden kutu "Yok"
+            // yazarken hemen altinda SHORT listeleniyordu.
             const pos = document.getElementById('position');
-            pos.textContent = 'Yok';
-            pos.className = 'value muted';
-            document.getElementById('positionDetail').textContent = 'Pozisyon yok';
+            const glv = ((d.grid_engine && d.grid_engine.levels) || d.grid_levels || [])
+                .filter(l => l && l.open);
+            if (glv.length) {
+                const longs = glv.filter(l => isBuySide(l.side)).length;
+                const shorts = glv.length - longs;
+                const parts = [];
+                if (longs) parts.push((longs > 1 ? longs + ' ' : '') + 'LONG');
+                if (shorts) parts.push((shorts > 1 ? shorts + ' ' : '') + 'SHORT');
+                pos.textContent = parts.join(' · ');
+                pos.className = 'value ' + (shorts && !longs ? 'loss' : (longs && !shorts ? 'profit' : ''));
+                document.getElementById('positionDetail').textContent = glv.map(function (l) {
+                    const pnl = (l.pnl_pct !== null && l.pnl_pct !== undefined)
+                        ? ' (' + (l.pnl_pct >= 0 ? '+' : '') + Number(l.pnl_pct).toFixed(2) + '%)' : '';
+                    let txt = (isBuySide(l.side) ? 'Long' : 'Short') + ' @ $' + fmtPrice(l.entry_price) + pnl;
+                    if (l.tp_price) txt += ' · hedef $' + fmtPrice(l.tp_price);
+                    if (l.stop_price) txt += ' · stop $' + fmtPrice(l.stop_price);
+                    return txt;
+                }).join('  |  ');
+            } else {
+                pos.textContent = 'Yok';
+                pos.className = 'value muted';
+                document.getElementById('positionDetail').textContent = 'Pozisyon yok';
+            }
         }
 
         // Acik pozisyon listesi (futures) - kapatma butonu ile
@@ -1679,6 +1704,7 @@ function syncRiskControls(cfg) {
     setVal('riskDrawdown', cfg.MAX_DRAWDOWN_PERCENT);
     setVal('riskMinConfidence', cfg.MIN_CONFIDENCE);
     setVal('riskConsecLosses', cfg.MAX_CONSECUTIVE_LOSSES);
+    setVal('riskMaxHold', cfg.MAX_HOLD_HOURS !== undefined ? cfg.MAX_HOLD_HOURS : 24);
     setVal('riskGridRange', cfg.GRID_PERCENT_RANGE);
     setVal('riskGridLevels', cfg.GRID_LEVELS);
     setVal('riskGridMinProfit', cfg.GRID_MIN_PROFIT_PCT);
@@ -1793,7 +1819,8 @@ async function applyRiskConfig(btn) {
         STOP_LOSS_PERCENT: num('riskStopLoss'),
         MAX_DRAWDOWN_PERCENT: num('riskDrawdown'),
         MIN_CONFIDENCE: num('riskMinConfidence'),
-        MAX_CONSECUTIVE_LOSSES: num('riskConsecLosses')
+        MAX_CONSECUTIVE_LOSSES: num('riskConsecLosses'),
+        MAX_HOLD_HOURS: num('riskMaxHold')
     };
 
     // undefined degerleri temizle
@@ -1921,7 +1948,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const riskIds = ['riskWatchMode', 'riskOrderAmount', 'riskMaxPosition',
                      'riskDailyLoss', 'riskDailyTrades', 'riskGridPositions',
                      'riskTakeProfit', 'riskStopLoss', 'riskDrawdown',
-                     'riskMinConfidence', 'riskConsecLosses'];
+                     'riskMinConfidence', 'riskConsecLosses', 'riskMaxHold'];
     riskIds.forEach(function (id) {
         const el = document.getElementById(id);
         if (!el) return;

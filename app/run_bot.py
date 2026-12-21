@@ -752,6 +752,13 @@ class TradingBot:
                     self.grid_engine.open_position(lv, entry)
                     lv.position['amount'] = amt
                     lv.position['time'] = p.get('opened_at') or datetime.now().strftime('%H:%M:%S')
+                    # Acilis zamani DB'den: en uzun tutma suresi her
+                    # yeniden baslatmada sifirlanmasin.
+                    try:
+                        if p.get('opened_ts'):
+                            lv.position['opened_ts'] = float(p['opened_ts']) / 1000.0
+                    except (TypeError, ValueError):
+                        pass
                     used_levels.add(lv.index)
                     loaded += 1
                     if self.db and (p.get('level_index') != lv.index or
@@ -1918,12 +1925,14 @@ class TradingBot:
             pos = lvl.position or {}
             grid_levels_data.append({
                 'index': lvl.index,
-                'price': round(lvl.price, 2),
+                'price': round_price(lvl.price),
                 'side': lvl.side,
                 'open': lvl.is_open,
                 'pnl_pct': round(pos.get('pnl_pct', 0) or 0, 2),
-                'entry_price': (round(pos['price'], 2)
-                                if pos.get('price') is not None else None)
+                'entry_price': (round_price(pos['price'])
+                                if pos.get('price') is not None else None),
+                'tp_price': round_price(pos['tp']) if pos.get('tp') else None,
+                'stop_price': round_price(pos['stop']) if pos.get('stop') else None,
             })
 
         # Acik pozisyonlar (Telegram icin)
@@ -2144,17 +2153,19 @@ class TradingBot:
         # GRID_STOP_LOSS_PCT kadar cikarsa tum pozisyonlar kapatilir.
         # KRITIK: Eskiden sadece asagi yon kontrol ediliyordu -> short
         # pozisyonlarin yukari yonde HIC stop-loss'u yoktu.
-        grid_lower = self.grid_info.get('lower', 0)
-        grid_upper = self.grid_info.get('upper', 0)
-        grid_stop_pct = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0))
-        drop_pct = ((grid_lower - price) / grid_lower) * 100 if grid_lower > 0 else 0
-        rise_pct = ((price - grid_upper) / grid_upper) * 100 if grid_upper > 0 else 0
-        if drop_pct >= grid_stop_pct or rise_pct >= grid_stop_pct:
+        # 2026-12-21: Stop artik GIRISE SABIT (grid_engine._ensure_targets).
+        # Eskiden grid sinirina gore olculuyordu; grid her saat fiyatin
+        # etrafina yeniden kuruldugu icin stop pozisyonla birlikte kayiyor
+        # ve aleyhte giden pozisyon icin hic tetiklenmiyordu.
+        stop_levels = self.grid_engine.stop_hits(price)
+        if stop_levels:
             open_levels = self.grid_engine.get_open_levels()
             if open_levels:
-                log.warning("[GRID] STOP-LOSS tetiklendi! Fiyat grid {0} {1:.2f}% disinda".format(
-                    'altina' if drop_pct >= grid_stop_pct else 'ustune',
-                    max(drop_pct, rise_pct)))
+                lv0 = stop_levels[0]
+                log.warning("[GRID] STOP-LOSS tetiklendi! Seviye {0} ({1}) giris {2} stop {3} fiyat {4}".format(
+                    lv0.index, 'SHORT' if lv0.side == 'sell' else 'LONG',
+                    round_price(lv0.position.get('price')), round_price(lv0.position.get('stop')),
+                    round_price(price)))
                 self._close_all_levels(price, reason='GRID_STOP')
                 # Stop dongusunu onle: bekleme suresi + grid'i yeni
                 # fiyata gore yeniden kur. (Eskiden grid ayni kaliyordu,
@@ -2171,6 +2182,19 @@ class TradingBot:
 
         if time.time() < getattr(self, '_grid_stop_until', 0):
             allow_open = False
+
+        # 0b) EN UZUN TUTMA SURESI: fiyat ne hedefe ne stop'a gidip uzun sure
+        # yatay kalirsa pozisyon teminati bagliyor. MAX_HOLD_HOURS dolunca
+        # pozisyon piyasa fiyatindan kapatilir (0 = kapali).
+        max_hold = float(getattr(Config, 'MAX_HOLD_HOURS', 0) or 0)
+        for level in self.grid_engine.held_too_long(max_hold):
+            # Emir basarisiz olursa her dongude tekrar denemesin (60 sn ara)
+            if time.time() - float(level.position.get('hold_try') or 0) < 60:
+                continue
+            level.position['hold_try'] = time.time()
+            log.warning("[GRID] Seviye {0} {1:.0f} saattir acik - MAX_HOLD ile kapatiliyor @ {2}".format(
+                level.index, max_hold, round_price(price)))
+            self._execute_grid_close(level, price, reason='MAX_HOLD')
 
         # 1) TRAILING STOP - kârı takip et, kâr kilitle
         # Adaptif motorun sectigi profil trailing mesafesini ayarlar

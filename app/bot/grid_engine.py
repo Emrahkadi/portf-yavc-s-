@@ -13,6 +13,8 @@ Cozum: Her grid seviyesinde BAGIMSIZ bir pozisyon tutulur.
 Boylece her seviye bagimsiz kazandir: fiyat asagi inip tekrar yukselirse
 birden fazla seviye kapanir, toplam kar = seviye_sayisi x grid_adimi.
 """
+import time
+
 import numpy as np
 
 from config import Config
@@ -26,8 +28,12 @@ class GridLevel:
     def __init__(self, index, price, side):
         self.index = index
         self.price = price
-        self.side = side              # 'buy' veya 'sell'
-        self.position = None          # acik pozisyon bilgisi
+        self.side = side              # 'buy', 'sell' veya 'none' (orta seviye)
+        # Seviyenin grid'deki asil yonu. Geri yukleme/mutabakat bir
+        # pozisyonu farkli yonlu seviyeye baglayabilir (side degisir);
+        # pozisyon kapaninca seviye asil yonune doner.
+        self.base_side = side
+        self._position = None         # acik pozisyon bilgisi
         self.trades = 0
         self.profit = 0.0
         # Seviye ancak fiyat KARSI tarafinda goruldukten sonra tetiklenir.
@@ -42,6 +48,16 @@ class GridLevel:
             self.armed = True
         elif self.side == 'sell' and current_price < self.price:
             self.armed = True
+
+    @property
+    def position(self):
+        return self._position
+
+    @position.setter
+    def position(self, value):
+        self._position = value
+        if value is None:
+            self.side = self.base_side
 
     @property
     def is_open(self):
@@ -60,7 +76,10 @@ class GridLevel:
                             if pos.get('price') is not None else None),
             'pnl_pct': (round(pos.get('pnl_pct', 0) or 0, 2)
                         if pos else None),
-            'opened_at': pos.get('time')
+            'opened_at': pos.get('time'),
+            'tp_price': (round_price(pos['tp']) if pos.get('tp') else None),
+            'stop_price': (round_price(pos['stop']) if pos.get('stop') else None),
+            'opened_ts': pos.get('opened_ts'),
         }
 
 
@@ -123,17 +142,92 @@ class GridEngine:
 
         self.levels = []
         for i, price in enumerate(prices):
-            if self.spot_mode:
-                # Spot: short acilamaz -> tum seviyeler AL (buy).
-                # Kapanma bir ust seviyeye cikanda olur.
-                side = 'buy'
-            else:
-                side = 'buy' if price < midpoint else 'sell'
-            self.levels.append(GridLevel(i, float(price), side))
+            self.levels.append(GridLevel(i, float(price), self._side_for(price, midpoint)))
 
         log.info("[GRID] {0} seviye kuruldu: {1:.0f} - {2:.0f} (adim {3:.0f}){4}".format(
             level_count, self.lower, self.upper, self.step,
             " [SPOT]" if self.spot_mode else ""))
+
+    def _side_for(self, price, midpoint):
+        """
+        Seviyenin yonu.
+        Spot: short acilamaz -> tum seviyeler AL; kapanis bir ust seviyede.
+        Futures: ortanin alti AL (long), ustu SAT (short).
+
+        ORTA SEVIYE NOTR ('none'): Grid her yeniden kurulusta guncel
+        fiyatin etrafina ortalaniyor. Eskiden orta seviye 'sell' sayiliyordu
+        (price < midpoint degil) ve fiyat hep onun yaninda oldugu icin bot
+        2 gun boyunca SADECE short acti (2026-12-21: 10/10 islem GRID_L2
+        short). Orta seviye artik islem acmaz; AL ve SAT seviyeleri fiyatin
+        bir adim altinda/ustunde simetrik durur.
+        """
+        if self.spot_mode:
+            return 'buy'
+        tol = max(float(self.step or 0) * 0.25, abs(midpoint) * 1e-9)
+        if abs(price - midpoint) <= tol:
+            return 'none'
+        return 'buy' if price < midpoint else 'sell'
+
+    def _ensure_targets(self, level):
+        """
+        Acik pozisyonun kar hedefi (tp) ve zarar durdurma (stop) fiyatlari.
+
+        GIRISE SABITLENIR: Eskiden hedef "komsu seviye", stop "grid sinirinin
+        %GRID_STOP_LOSS_PCT disi" idi. Grid her saat (planli devir) fiyatin
+        etrafina yeniden kuruldugu icin hedef ve stop pozisyonla birlikte
+        kayiyordu; aleyhte giden bir pozisyonun stop'u hic gelmiyordu.
+        Simdi: tp = giris -/+ 1 grid adimi, stop = giris +/- (GRID_STOP_LOSS_PCT
+        + grid yari genisligi) - eski davranisin acilis anindaki karsiligi.
+        """
+        pos = level.position
+        if not pos:
+            return
+        if pos.get('target_side') == level.side and pos.get('tp') and pos.get('stop'):
+            return
+        entry = float(pos.get('price') or 0)
+        if entry <= 0:
+            return
+        step = float(self.step or 0) or entry * 0.005
+        mid = (self.lower + self.upper) / 2 if (self.lower and self.upper) else entry
+        half_pct = ((self.upper - self.lower) / 2 / mid * 100) if mid > 0 and self.upper > self.lower else 0.0
+        stop_pct = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0)) + half_pct
+        if level.side == 'sell':
+            pos['tp'] = entry - step
+            pos['stop'] = entry * (1 + stop_pct / 100)
+        else:
+            pos['tp'] = entry + step
+            pos['stop'] = entry * (1 - stop_pct / 100)
+        pos['target_side'] = level.side
+
+    def stop_hits(self, current_price):
+        """Girise sabit stop fiyatini asan acik seviyeler."""
+        hits = []
+        for level in self.levels:
+            if not level.is_open:
+                continue
+            self._ensure_targets(level)
+            stop = level.position.get('stop')
+            if not stop:
+                continue
+            if level.side == 'sell' and current_price >= stop:
+                hits.append(level)
+            elif level.side != 'sell' and current_price <= stop:
+                hits.append(level)
+        return hits
+
+    def held_too_long(self, max_hours, now=None):
+        """MAX_HOLD_HOURS'tan uzun suredir acik seviyeler (0 = kapali)."""
+        if not max_hours or max_hours <= 0:
+            return []
+        now = now or time.time()
+        out = []
+        for level in self.levels:
+            if not level.is_open:
+                continue
+            ts = level.position.get('opened_ts')
+            if ts and now - float(ts) >= max_hours * 3600:
+                out.append(level)
+        return out
 
     def spot_safe_levels(self):
         """
@@ -161,11 +255,7 @@ class GridEngine:
 
         new_levels = []
         for i, price in enumerate(prices):
-            if self.spot_mode:
-                side = 'buy'
-            else:
-                side = 'buy' if price < midpoint else 'sell'
-            new_levels.append(GridLevel(i, float(price), side))
+            new_levels.append(GridLevel(i, float(price), self._side_for(price, midpoint)))
 
         # Eski acik pozisyonlari yeni seviyelere eslestir (en yakin fiyata)
         for old in open_levels:
@@ -204,8 +294,9 @@ class GridEngine:
             buys = [lv for lv in self.levels if lv.side == 'buy']
             for idx, level in enumerate(buys):
                 if level.is_open:
-                    target = (buys[idx + 1].price if idx + 1 < len(buys)
-                              else level.price + self.step)
+                    self._ensure_targets(level)
+                    target = level.position.get('tp') or (
+                        buys[idx + 1].price if idx + 1 < len(buys) else level.price + self.step)
                     if current_price >= target:
                         to_close.append(level)
                 else:
@@ -216,16 +307,22 @@ class GridEngine:
 
         for idx, level in enumerate(self.levels):
             if level.is_open:
-                # Kapanma: fiyat bir ust seviyeye cikti (BUY) / alt seviyeye indi (SELL)
+                # Kapanma: fiyat girisin 1 adim ustune cikti (BUY) / altina indi (SELL)
+                self._ensure_targets(level)
+                tp = level.position.get('tp')
                 if level.side == 'buy':
-                    target = self.levels[idx + 1].price if idx + 1 < len(self.levels) else level.price + self.step
+                    target = tp or (self.levels[idx + 1].price if idx + 1 < len(self.levels)
+                                    else level.price + self.step)
                     if current_price >= target:
                         to_close.append(level)
                 else:
-                    target = self.levels[idx - 1].price if idx - 1 >= 0 else level.price - self.step
+                    target = tp or (self.levels[idx - 1].price if idx - 1 >= 0
+                                    else level.price - self.step)
                     if current_price <= target:
                         to_close.append(level)
             else:
+                if level.side not in ('buy', 'sell'):
+                    continue          # orta (notr) seviye islem acmaz
                 # Acilma: fiyat seviyeye GELDI (once karsi tarafta goruldu)
                 level.arm_if_away(current_price)
                 if not level.armed:
@@ -258,8 +355,10 @@ class GridEngine:
             'time': None,
             'pnl_pct': 0.0,
             'trailing_stop': None,
-            'trail_activated': False
+            'trail_activated': False,
+            'opened_ts': time.time(),
         }
+        self._ensure_targets(level)
         level.trades += 1
 
     def step_pct(self):

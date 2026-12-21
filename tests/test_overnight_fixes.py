@@ -57,21 +57,21 @@ class TestTrailingLocksNetProfit(unittest.TestCase):
 
 class TestNoInstantOpenAfterSetup(unittest.TestCase):
 
-    def test_mid_level_not_opened_on_first_tick(self):
-        """Grid fiyatin etrafinda kuruldu: ilk tick'te hicbir sey acilmaz."""
+    def test_level_not_opened_on_first_tick(self):
+        """Fiyat bir SAT seviyesinin ustunde kuruldu: ilk tick'te acilmaz."""
         eng = _engine(1478.0, 1523.0)
-        mid = eng.levels[2]
-        self.assertEqual(mid.side, 'sell')
-        acts = eng.update(mid.price + 0.01)   # tam orta seviyede/ustunde
+        lv = eng.levels[3]
+        self.assertEqual(lv.side, 'sell')
+        acts = eng.update(lv.price + 0.01)
         self.assertEqual(acts['to_open'], [])
 
     def test_opens_after_price_comes_back_to_level(self):
         eng = _engine(1478.0, 1523.0)
-        mid = eng.levels[2]
-        eng.update(mid.price + 0.01)          # kurulus: aninda yok
-        eng.update(mid.price - 5.0)           # fiyat asagida -> seviye kurulur
-        acts = eng.update(mid.price + 0.5)    # geri geldi -> ac
-        self.assertIn(mid, acts['to_open'])
+        lv = eng.levels[3]
+        eng.update(lv.price + 0.01)           # kurulus: aninda yok
+        eng.update(lv.price - 5.0)            # fiyat asagida -> seviye kurulur
+        acts = eng.update(lv.price + 0.5)     # geri geldi -> ac
+        self.assertIn(lv, acts['to_open'])
 
     def test_far_levels_armed_immediately_and_retry(self):
         """Uzaktaki seviye hemen kurulur; engellenen giris sonraki

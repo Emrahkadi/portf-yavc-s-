@@ -490,6 +490,10 @@
                         <span style="font-size:11px;color:#8b98a9;">Max Grid Pozisyonu</span>
                         <input type="number" id="riskGridPositions" step="1" min="1" max="5" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:6px 8px;font-size:12px;">
                     </label>
+                    <label style="display:flex; flex-direction:column; gap:4px;" title="Pozisyon bu kadar saat kapanmazsa piyasa fiyatından kapatılır. 0 = sınırsız">
+                        <span style="font-size:11px;color:#8b98a9;">En Uzun Tutma (saat, 0=sınırsız)</span>
+                        <input type="number" id="riskMaxHold" step="1" min="0" max="168" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:6px 8px;font-size:12px;">
+                    </label>
                     <label style="display:flex; flex-direction:column; gap:4px;">
                         <span style="font-size:11px;color:#8b98a9;">Kâr Hedefi (%)</span>
                         <input type="number" id="riskTakeProfit" step="0.1" min="0" style="background:rgba(3,6,18,.8);color:#e6edf3;border:1px solid rgba(120,150,180,.16);border-radius:6px;padding:6px 8px;font-size:12px;">

@@ -1098,6 +1098,7 @@ if ($path === '/api/status') {
             'WATCH_MODE', 'ORDER_AMOUNT_USDT', 'MAX_POSITION_BTC',
             'MAX_POSITION_USDT',
             'DAILY_LOSS_LIMIT_USDT', 'MAX_DAILY_TRADES', 'MAX_CONSECUTIVE_LOSSES',
+            'MAX_HOLD_HOURS',
             'MAX_GRID_POSITIONS', 'TAKE_PROFIT_PERCENT', 'STOP_LOSS_PERCENT',
             'MAX_DRAWDOWN_PERCENT', 'TRAILING_ENABLED', 'KELLY_ENABLED',
             'FUTURES_ENABLED', 'LEVERAGE', 'MARGIN_MODE', 'MIN_CONFIDENCE',
@@ -1321,6 +1322,7 @@ if ($path === '/api/risk/config') {
         'DAILY_LOSS_LIMIT_USDT'       => 'float',
         'MAX_DAILY_TRADES'            => 'int',
         'MAX_CONSECUTIVE_LOSSES'      => 'int',
+        'MAX_HOLD_HOURS'              => 'float',
         'MAX_GRID_POSITIONS'          => 'int',
         'TAKE_PROFIT_PERCENT'         => 'float',
         'STOP_LOSS_PERCENT'           => 'float',
@@ -1389,6 +1391,9 @@ if ($path === '/api/risk/config') {
         }
         if ($key === 'MAX_DAILY_TRADES' && ($new_val < 1 || $new_val > 50)) {
             json_out(['error' => 'MAX_DAILY_TRADES 1-50 araliginda olmali'], 400);
+        }
+        if ($key === 'MAX_HOLD_HOURS' && ($new_val < 0 || $new_val > 168)) {
+            json_out(['error' => 'MAX_HOLD_HOURS 0-168 araliginda olmali (0 = sinirsiz)'], 400);
         }
         if ($key === 'MIN_CONFIDENCE' && ($new_val < 0 || $new_val > 100)) {
             json_out(['error' => 'MIN_CONFIDENCE 0-100 araliginda olmali'], 400);

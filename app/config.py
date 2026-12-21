@@ -56,6 +56,9 @@ class Config:
     MAX_GRID_POSITIONS = int(os.getenv("MAX_GRID_POSITIONS", "5"))
     GRID_MIN_PROFIT_PCT = float(os.getenv("GRID_MIN_PROFIT_PCT", "0.08"))
     GRID_STOP_LOSS_PCT = float(os.getenv("GRID_STOP_LOSS_PCT", "4.0"))
+    # Grid pozisyonu en fazla bu kadar saat acik kalir; dolunca piyasa
+    # fiyatindan kapatilir. 0 = sinirsiz.
+    MAX_HOLD_HOURS = float(os.getenv("MAX_HOLD_HOURS", "24"))
     # Borsa komisyonu (Binance spot taker %0.10). 2 emir = %0.20.
     # Grid adimi bu esigin + MIN_PROFIT altinda kalirsa islem zarar eder.
     EXCHANGE_FEE_RATE = float(os.getenv("EXCHANGE_FEE_RATE", "0.001"))

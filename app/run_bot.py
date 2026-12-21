@@ -213,6 +213,7 @@ from bot.telegram import get_notifier, get_command_listener
 from bot.adaptive import AdaptiveEngine
 from bot.learning import OnlineLearner
 from bot.history_trainer import HistoryTrainer
+from bot.scanner import CoinScanner
 from bot.grid_engine import GridEngine
 from bot.database import get_db
 from bot.trailing import MultiTakeProfit
@@ -336,10 +337,18 @@ class TradingBot:
         self.training_report = {}
         self.trained_params = None
         self._chart_trades_cache = (0.0, [])
+        self.scan_report = {}
+        self.backtest_report = {}
+        self._bt_thread = None
+        self._bt_trainer = None
         try:
             rep = (self.db.get_model_state('history_training') if self.db else None) or {}
             if isinstance(rep, dict) and rep.get('ok'):
                 self.training_report = rep
+            for attr, key in (('scan_report', 'coin_scan'), ('backtest_report', 'panel_backtest')):
+                val = (self.db.get_model_state(key) if self.db else None) or {}
+                if isinstance(val, dict):
+                    setattr(self, attr, val)
         except Exception:
             pass
         self.multi_symbol = MultiSymbolManager(symbols=Config.TRADING_SYMBOLS,
@@ -414,6 +423,8 @@ class TradingBot:
         if price is None:
             price = self._get_price()
 
+        # Egitimin sectigi stop mesafesi (yeni acilan pozisyonlara uygulanir)
+        self.grid_engine.stop_loss_pct = self._trained('stop_pct', None)
         if Config.DYNAMIC_GRID and price > 0:
             # Egitimin sectigi grid genisligi (yoksa .env ayari)
             self.analyzer.range_override_pct = (getattr(self, 'trained_params', None) or {}).get('range_pct')
@@ -1256,6 +1267,7 @@ class TradingBot:
 
                 # Gecmis grafikten egitim (arka planda, gerektiginde)
                 self._maybe_start_training()
+                self._maybe_start_backtest()
 
                 if self.paused:
                     time.sleep(loop_delay)
@@ -1963,7 +1975,10 @@ class TradingBot:
                 'pnl_pct': round(pos.get('pnl_pct', 0) or 0, 2),
                 'entry_price': (round_price(pos['price'])
                                 if pos.get('price') is not None else None),
-                'tp_price': round_price(pos['tp']) if pos.get('tp') else None,
+                'tp_price': round_price(pos.get('tp_eff') or pos['tp']) if pos.get('tp') else None,
+                'roi_stage': pos.get('roi_stage', 0) if pos else None,
+                'tp_on_exchange': bool(pos.get('tp_order_id')) if pos else False,
+                'entry_mode': pos.get('entry_mode') if pos else None,
                 'stop_price': round_price(pos['stop']) if pos.get('stop') else None,
             })
 
@@ -2011,6 +2026,8 @@ class TradingBot:
 
         # 5b. Borsa tarafi koruyucu stop
         self._maintain_protective_stop(price)
+        # 5c. Borsa tarafi hedef (take-profit) emirleri
+        self._maintain_tp_orders(price)
 
         # 6. Risk kontrolu
         # KRITIK: Eski kod burada "return" yapiyordu -> grid stop-loss,
@@ -2063,6 +2080,9 @@ class TradingBot:
                                       if self.db else None,
                                       default={}),
             training=self._safe_panel('training', self._training_status, default={}),
+            scanner=self._safe_panel('scanner', lambda: self.scan_report, default={}),
+            backtest=self._safe_panel('backtest', self._backtest_status, default={}),
+            side_block=self._safe_panel('side_block', self._side_block_status, default={}),
             chart_trades=self._safe_panel('chart_trades', self._chart_trades, default=[]),
             db_events=self._safe_panel(
                 'db_events',
@@ -2216,7 +2236,7 @@ class TradingBot:
         # 0b) EN UZUN TUTMA SURESI: fiyat ne hedefe ne stop'a gidip uzun sure
         # yatay kalirsa pozisyon teminati bagliyor. MAX_HOLD_HOURS dolunca
         # pozisyon piyasa fiyatindan kapatilir (0 = kapali).
-        max_hold = float(getattr(Config, 'MAX_HOLD_HOURS', 0) or 0)
+        max_hold = float(self._trained('max_hold_h', getattr(Config, 'MAX_HOLD_HOURS', 0)) or 0)
         for level in self.grid_engine.held_too_long(max_hold):
             # Emir basarisiz olursa her dongude tekrar denemesin (60 sn ara)
             if time.time() - float(level.position.get('hold_try') or 0) < 60:
@@ -2316,6 +2336,9 @@ class TradingBot:
             if self._level_in_cooldown(level.index):
                 continue
             if not self.grid_engine.can_open(level):
+                continue
+            # STOP SONRASI SOGUMA: stop olan yonde bir sure yeni islem yok
+            if self._side_blocked(level.side):
                 continue
 
             # KOMISYON KORUMASI - grid adimi komisyonu asmazsa islem zarar eder.
@@ -2722,8 +2745,20 @@ class TradingBot:
                 return False
             self._cooldown_level(level.index)
 
-            order = self.exchange.create_order(
-                self.trading_symbol, level.side, amount, price, 'market')
+            fill_mode = 'market'
+            if (self._is_live_futures() and getattr(Config, 'MAKER_ENTRY_ENABLED', True)
+                    and hasattr(self.exchange, 'maker_entry')):
+                # LIMIT (maker) giris: komisyon %0.05 yerine %0.02
+                order, fill_mode = self.exchange.maker_entry(
+                    level.side, amount, price,
+                    timeout=float(getattr(Config, 'MAKER_ENTRY_TIMEOUT_SEC', 20)),
+                    fallback_market=bool(getattr(Config, 'MAKER_FALLBACK_MARKET', True)))
+                if order is None and fill_mode == 'unfilled':
+                    log.info("[MAKER] Seviye {0} limit giris dolmadi - atlandi".format(level.index))
+                    return False
+            else:
+                order = self.exchange.create_order(
+                    self.trading_symbol, level.side, amount, price, 'market')
 
             if order is None:
                 # Emir gonderilemedi (dogrulama hatasi / yetki / bakiye).
@@ -2782,6 +2817,9 @@ class TradingBot:
             # Pozisyon slotu tuketildi - ayni dongude baska seviye acilmasin
             self._grid_slots = max(0, getattr(self, '_grid_slots', 1) - 1)
             level.position['time'] = datetime.now().strftime('%H:%M:%S')
+            level.position['entry_mode'] = fill_mode
+            # Hedefi hemen borsaya koy (bot dursa bile hedef calisir)
+            self._last_tp_check = 0.0
 
             # FIFO - gercek borsa muhacebesi
             try:
@@ -2956,6 +2994,11 @@ class TradingBot:
         level.profit += net
         remaining = round(total - closed, 8)
         level.position['amount'] = remaining
+        if level.position.get('tp_order_id'):
+            # Borsadaki hedef emri eski miktarda: bir sonraki kontrolde
+            # iptal edilip kalan miktarla yeniden konur.
+            level.position['tp_order_stage'] = -1
+            self._last_tp_check = 0.0
         pm = self.position_mgr.positions.get(level.index)
         if pm:
             pm['remaining'] = remaining
@@ -2984,7 +3027,8 @@ class TradingBot:
         if cd:
             cd.pop(level_index, None)
 
-    def _execute_grid_close(self, level, price, profit=None, force=False, reason=None):
+    def _execute_grid_close(self, level, price, profit=None, force=False, reason=None,
+                            prefilled=None):
         """
         Grid seviyesinde pozisyon kapat.
 
@@ -2998,6 +3042,18 @@ class TradingBot:
         emir gonderiyordu -> hicbir pozisyon kapanamiyordu.
         """
         try:
+            # --- 0) BORSADAKI HEDEF EMRI ---
+            # Bot kendisi kapatacaksa once borsadaki hedef emri iptal edilir
+            # (yoksa sonradan yeni pozisyonu kapatabilir). Iptal aninda
+            # dolmus cikarsa kapanis ONUN fiyatiyla kaydedilir.
+            if not prefilled and (level.position or {}).get('tp_order_id'):
+                tp_fill = self._cancel_tp_order(level)
+                if tp_fill:
+                    prefilled = tp_fill
+                    reason = 'TP_EXCHANGE'
+            if prefilled:
+                price = float(prefilled.get('price') or price)
+
             # --- 1) MIKTAR ve NET KAR HESAPLA (state degismez) ---
             preview = self.grid_engine.preview_close(level, price)
             if not preview:
@@ -3028,6 +3084,7 @@ class TradingBot:
                 entry_snapshot = (level.position or {}).get('entry_signal')
                 self.grid_engine.commit_close(level, preview)
                 self.risk.record_trade(net_profit)
+                self._register_stop_cooldown(level.side, reason_label, net_profit)
                 self._learn(net_profit, entry_price, entry_snapshot, side=level.side)
                 self._record_metrics(net_profit)
                 state.add_trade({
@@ -3051,7 +3108,12 @@ class TradingBot:
             # --- 2) EMIR GONDER ---
             order = None
             success = False
-            if hasattr(self.exchange, 'close_position_order'):
+            if prefilled:
+                # Borsadaki hedef emri zaten doldu - yeni emir YOK
+                success = True
+                log.info("[TP] Seviye {0} borsadaki hedef emriyle kapandi @ {1}".format(
+                    level.index, round_price(price)))
+            elif hasattr(self.exchange, 'close_position_order'):
                 # FUTURES: guvenli kapatma (reduceOnly / net pozisyon kontrolu).
                 # KRITIK: Eski kod close_short() basarisiz gorununce (orn.
                 # timeout ama emir aslinda dolmus) IKINCI bir BUY market emri
@@ -3117,6 +3179,7 @@ class TradingBot:
             # (Aksi halde acilis -> kapanis sonrasi seviye 90 sn bekler.)
             self._clear_level_cooldown(level.index)
             self.risk.record_trade(net_profit)
+            self._register_stop_cooldown(level.side, reason_label, net_profit)
             self._learn(net_profit, entry_price, entry_snapshot, side=level.side)
             self._record_metrics(net_profit)
 
@@ -3480,6 +3543,137 @@ class TradingBot:
         return sig
 
     # ------------------------------------------------------------------
+    # STOP SONRASI YON SOGUMASI (Freqtrade "StoplossGuard" benzeri)
+    # ------------------------------------------------------------------
+    def _side_block_state(self):
+        if getattr(self, '_side_block', None) is None:
+            data = None
+            if self.db:
+                try:
+                    data = self.db.get_sync_state('side_block')
+                except Exception:
+                    data = None
+            self._side_block = data if isinstance(data, dict) else {}
+        return self._side_block
+
+    def _register_stop_cooldown(self, side, reason, net_profit):
+        """Zararla biten STOP kapanisindan sonra o yonde STOP_COOLDOWN_MINUTES islem yok."""
+        mins = float(self._trained('cooldown_min', getattr(Config, 'STOP_COOLDOWN_MINUTES', 120)) or 0)
+        if mins <= 0 or side not in ('buy', 'sell') or net_profit >= 0:
+            return
+        if 'STOP' not in str(reason or '').upper():
+            return
+        st = self._side_block_state()
+        st[side] = time.time() + mins * 60
+        if self.db:
+            try:
+                self.db.set_sync_state('side_block', st)
+            except Exception:
+                pass
+        log.warning("[SOGUMA] {0} stop oldu - {1:.0f} dk yeni {0} acilmayacak".format(
+            'LONG' if side == 'buy' else 'SHORT', mins))
+        self._log_event('block', '{0} stop sonrasi {1:.0f} dk soguma'.format(
+            'LONG' if side == 'buy' else 'SHORT', mins), None, {'side': side, 'reason': reason})
+
+    def _side_blocked(self, side):
+        until = float(self._side_block_state().get(side) or 0)
+        if until <= time.time():
+            return False
+        key = (side, int(until))
+        if getattr(self, '_side_block_logged', None) != key:
+            log.info("[SOGUMA] Yeni {0} acilmiyor - {1:.0f} dk kaldi".format(
+                'LONG' if side == 'buy' else 'SHORT', (until - time.time()) / 60))
+            self._side_block_logged = key
+        return True
+
+    def _side_block_status(self):
+        now = time.time()
+        return {k: round((float(v) - now) / 60, 1) for k, v in self._side_block_state().items()
+                if float(v or 0) > now}
+
+    # ------------------------------------------------------------------
+    # BORSADAKI HEDEF (TAKE-PROFIT) EMIRLERI
+    # ------------------------------------------------------------------
+    def _cancel_tp_order(self, level):
+        """Hedef emrini iptal et. Iptalden once dolduysa {'price': ort} doner."""
+        pos = level.position or {}
+        oid = pos.get('tp_order_id')
+        if not oid:
+            return None
+        pos['tp_order_id'] = None
+        try:
+            self.exchange.cancel_order(oid, self.trading_symbol)
+            st = self.exchange.order_state(oid)
+        except Exception as e:
+            log.warning("[TP] Hedef emri iptal/durum hatasi: {0}".format(e))
+            return None
+        if st and st.get('status') in ('closed', 'filled'):
+            return {'price': float(st.get('average') or pos.get('tp_order_px') or 0) or None}
+        return None
+
+    def _maintain_tp_orders(self, price):
+        """Acik pozisyonlarin hedef emirlerini borsada tut, dolanlari kaydet."""
+        if not self._is_live_futures() or not getattr(Config, 'EXCHANGE_TP_ENABLED', True):
+            return
+        if not hasattr(self.exchange, 'place_tp_order'):
+            return
+        now = time.time()
+        if now - getattr(self, '_last_tp_check', 0) < 20:
+            return
+        self._last_tp_check = now
+        # Yeni surec: onceki surecin hedef emirleri kim oldugu bilinmez ->
+        # temizle ve yeniden koy (yetim emir kalmasin).
+        if not getattr(self, '_tp_synced', False):
+            try:
+                n = self.exchange.cancel_tp_orders()
+                if n:
+                    log.info("[TP] Onceki surecten {0} hedef emri temizlendi".format(n))
+            except Exception as e:
+                log.warning("[TP] Eski hedef emirleri temizlenemedi: {0}".format(e))
+                return
+            for lv in self.grid_engine.get_open_levels():
+                lv.position['tp_order_id'] = None
+            self._tp_synced = True
+
+        for lv in list(self.grid_engine.get_open_levels()):
+            pos = lv.position
+            target, stage = self.grid_engine.roi_target(lv)
+            if not target:
+                continue
+            oid = pos.get('tp_order_id')
+            if oid:
+                st = self.exchange.order_state(oid)
+                if st is None:
+                    continue
+                if st['status'] in ('closed', 'filled'):
+                    avg = float(st.get('average') or pos.get('tp_order_px') or target)
+                    self._execute_grid_close(lv, avg, reason='TP_EXCHANGE', prefilled={'price': avg})
+                    continue
+                if st['status'] in ('canceled', 'cancelled', 'expired', 'rejected'):
+                    pos['tp_order_id'] = None
+                elif stage != pos.get('tp_order_stage'):
+                    # Zamana bagli hedef kucludu -> emri yeni fiyata tasi
+                    fill = self._cancel_tp_order(lv)
+                    if fill:
+                        self._execute_grid_close(lv, fill['price'] or target, reason='TP_EXCHANGE',
+                                                 prefilled=fill)
+                        continue
+                else:
+                    continue
+            if now - float(pos.get('tp_try') or 0) < 60:
+                continue
+            pos['tp_try'] = now
+            # Fiyat hedefi zaten gectiyse post-only reddedilir; bot kendisi kapatir
+            if (lv.side == 'sell' and price <= target) or (lv.side == 'buy' and price >= target):
+                continue
+            close_side = 'buy' if lv.side == 'sell' else 'sell'
+            new_id = self.exchange.place_tp_order(close_side, float(pos.get('amount') or 0), target)
+            if new_id:
+                pos['tp_order_id'] = new_id
+                pos['tp_order_px'] = target
+                pos['tp_order_stage'] = stage
+
+    # ------------------------------------------------------------------
     # GECMIS GRAFIKTEN EGITIM
     # ------------------------------------------------------------------
     def _train_flag_file(self):
@@ -3497,9 +3691,8 @@ class TradingBot:
                 and rep.get('apply') and getattr(Config, 'HISTORY_TRAINING_APPLY', True):
             ch = rep.get('chosen') or {}
             if ch.get('range_pct') and ch.get('levels'):
-                self.trained_params = {'range_pct': float(ch['range_pct']), 'levels': int(ch['levels'])}
-                log.info("[EGITIM] Kayitli egitim ayari uygulaniyor: grid %{0} x {1} seviye".format(
-                    self.trained_params['range_pct'], self.trained_params['levels']))
+                self.trained_params = self._params_from_choice(ch)
+                log.info("[EGITIM] Kayitli egitim ayari uygulaniyor: {0}".format(self.trained_params))
         forced = os.path.exists(self._train_flag_file())
         interval = float(getattr(Config, 'HISTORY_TRAINING_INTERVAL_HOURS', 6)) * 3600
         last = 0.0
@@ -3522,13 +3715,39 @@ class TradingBot:
                                               name='history-trainer')
         self._train_thread.start()
 
+    def _sim_fee_rate(self):
+        """Simulasyon komisyonu: maker giris + borsadaki hedef aciksa maker/taker ortalamasi."""
+        taker = float(Config.EXCHANGE_FEE_RATE)
+        if self.futures and getattr(Config, 'MAKER_ENTRY_ENABLED', True) \
+                and getattr(Config, 'EXCHANGE_TP_ENABLED', True):
+            maker = float(getattr(Config, 'MAKER_FEE_RATE', taker))
+            return round(min(taker, (maker + taker) / 2), 6)
+        return taker
+
+    @staticmethod
+    def _params_from_choice(ch):
+        """Egitim raporundaki secimi canli ayarlara cevirir (risk alanlari opsiyonel)."""
+        out = {'range_pct': float(ch['range_pct']), 'levels': int(ch['levels'])}
+        for key in ('stop_pct', 'cooldown_min', 'max_hold_h'):
+            if ch.get(key) is not None:
+                out[key] = float(ch[key])
+        return out
+
+    def _trained(self, key, default):
+        """Egitimin sectigi ayar; yoksa .env varsayilani."""
+        val = (getattr(self, 'trained_params', None) or {}).get(key)
+        return default if val is None else val
+
     def _training_worker(self):
         try:
             log.info("[EGITIM] Gecmis grafik analizi basladi ({0})".format(self.trading_symbol))
             self._trainer = HistoryTrainer(self.trading_symbol, futures=bool(self.futures),
-                                           fee_rate=float(Config.EXCHANGE_FEE_RATE))
+                                           fee_rate=self._sim_fee_rate())
             # Karsilastirma tabani: kullanicinin .env ayari
-            current = {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS)}
+            current = {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS),
+                       'stop_pct': float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0)),
+                       'cooldown_min': float(getattr(Config, 'STOP_COOLDOWN_MINUTES', 120) or 0),
+                       'max_hold_h': float(getattr(Config, 'MAX_HOLD_HOURS', 24) or 0)}
             report, samples = self._trainer.run(current)
             if not report.get('ok'):
                 self._train_error = report.get('error')
@@ -3539,8 +3758,7 @@ class TradingBot:
                 samples, {'ran_at': report['ran_at'], 'symbol': report['symbol'],
                           'lookback_days': report['lookback_days']})
             if report.get('apply') and getattr(Config, 'HISTORY_TRAINING_APPLY', True):
-                ch = report['chosen']
-                self.trained_params = {'range_pct': float(ch['range_pct']), 'levels': int(ch['levels'])}
+                self.trained_params = self._params_from_choice(report['chosen'])
             else:
                 self.trained_params = None
             report['applied'] = self.trained_params is not None
@@ -3560,6 +3778,74 @@ class TradingBot:
             log.warning("[EGITIM] Hata: {0}".format(e))
         finally:
             self._trainer = None
+        self._run_scanner()
+
+    # ------------------------------------------------------------------
+    # COIN TARAYICI (oneri) ve PANELDEN BACKTEST
+    # ------------------------------------------------------------------
+    def _run_scanner(self):
+        if not getattr(Config, 'SCANNER_ENABLED', True):
+            return
+        try:
+            self.scan_report = CoinScanner(futures=bool(self.futures)).scan(current_symbol=self.trading_symbol)
+            if self.db:
+                self.db.set_model_state('coin_scan', self.scan_report)
+        except Exception as e:
+            log.warning("[TARAMA] Hata: {0}".format(e))
+
+    def _backtest_flag_file(self):
+        return os.path.join(os.path.dirname(self._control_cmd_file()), '.backtest')
+
+    def _maybe_start_backtest(self):
+        path = self._backtest_flag_file()
+        if not os.path.exists(path):
+            return
+        if self._bt_thread is not None and self._bt_thread.is_alive():
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                req = json.load(f)
+        except (OSError, ValueError):
+            req = {}
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if not isinstance(req, dict):
+            req = {}
+        self._bt_thread = threading.Thread(target=self._backtest_worker, args=(req,), daemon=True,
+                                           name='panel-backtest')
+        self._bt_thread.start()
+
+    def _backtest_worker(self, req):
+        try:
+            log.info("[BACKTEST] Panelden test istendi: {0}".format(req))
+            fee = req.get('fee_rate')
+            self._bt_trainer = HistoryTrainer(self.trading_symbol, futures=bool(self.futures),
+                                              fee_rate=float(fee) if fee else self._sim_fee_rate())
+            res = self._bt_trainer.backtest(req.get('days', 7), req)
+            self.backtest_report = res
+            if res.get('ok'):
+                sm = res['summary']
+                log.info("[BACKTEST] {0} gun: net %{1} / {2} islem / kazanma %{3} / max DD %{4}".format(
+                    res['days'], sm['net_pct'], sm['trades'], sm['win_rate'], sm['max_dd']))
+            else:
+                log.warning("[BACKTEST] Basarisiz: {0}".format(res.get('error')))
+            if self.db:
+                self.db.set_model_state('panel_backtest', res)
+        except Exception as e:
+            self.backtest_report = {'ok': False, 'error': str(e)[:200],
+                                    'ran_at': datetime.now().isoformat(timespec='seconds')}
+            log.warning("[BACKTEST] Hata: {0}".format(e))
+        finally:
+            self._bt_trainer = None
+
+    def _backtest_status(self):
+        rep = dict(self.backtest_report or {})
+        running = self._bt_thread is not None and self._bt_thread.is_alive()
+        rep['running'] = running
+        rep['progress'] = self._bt_trainer.progress if (running and self._bt_trainer) else ''
+        return rep
 
     def _training_status(self):
         rep = dict(self.training_report or {})
@@ -3580,7 +3866,10 @@ class TradingBot:
             'progress': (self._trainer.progress if (running and self._trainer) else ''),
             'error': self._train_error,
             'active_params': self.trained_params,
-            'env_params': {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS)},
+            'env_params': {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS),
+                           'stop_pct': float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0)),
+                           'cooldown_min': float(getattr(Config, 'STOP_COOLDOWN_MINUTES', 120) or 0),
+                           'max_hold_h': float(getattr(Config, 'MAX_HOLD_HOURS', 24) or 0)},
             'interval_hours': interval_h,
             'next_run_at': nxt,
         })

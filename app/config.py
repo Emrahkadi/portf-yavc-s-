@@ -70,6 +70,25 @@ class Config:
     HISTORY_MAX_DAYS = int(os.getenv("HISTORY_MAX_DAYS", "14"))
     HISTORY_SEGMENT_HOURS = float(os.getenv("HISTORY_SEGMENT_HOURS", "12"))
     HISTORY_MIN_TRADES = int(os.getenv("HISTORY_MIN_TRADES", "40"))
+
+    # --- Diger botlardan alinan ozellikler (2026-12-21) ---
+    # Limit (maker) giris: post-only emir, dolmazsa piyasa emri.
+    MAKER_ENTRY_ENABLED = os.getenv("MAKER_ENTRY_ENABLED", "true").lower() == "true"
+    MAKER_ENTRY_TIMEOUT_SEC = float(os.getenv("MAKER_ENTRY_TIMEOUT_SEC", "20"))
+    MAKER_FALLBACK_MARKET = os.getenv("MAKER_FALLBACK_MARKET", "true").lower() == "true"
+    # Hedef emri borsada (reduceOnly limit) - bot kapaliyken de calisir.
+    EXCHANGE_TP_ENABLED = os.getenv("EXCHANGE_TP_ENABLED", "true").lower() == "true"
+    # Zamana bagli hedef: "saat:oran" - oran 1 = tam adim, 0 = basa bas.
+    ROI_TABLE = os.getenv("ROI_TABLE", "0:1,4:0.6,8:0.35,16:0")
+    # Zararla biten stop sonrasi ayni yonde bu kadar dakika yeni islem yok.
+    STOP_COOLDOWN_MINUTES = float(os.getenv("STOP_COOLDOWN_MINUTES", "120"))
+    # Binance USDT-M maker komisyonu (post-only emirler). Egitim simulasyonu
+    # maker giris/hedef aciksa maker ile taker'in ortalamasini kullanir
+    # (stop ve sure dolumu kapanislari piyasa emridir).
+    MAKER_FEE_RATE = float(os.getenv("MAKER_FEE_RATE", "0.0002"))
+    # Coin tarayici (grid icin uygun coin onerileri).
+    SCANNER_ENABLED = os.getenv("SCANNER_ENABLED", "true").lower() == "true"
+    SCANNER_TOP_N = int(os.getenv("SCANNER_TOP_N", "40"))
     # Borsa komisyonu (Binance spot taker %0.10). 2 emir = %0.20.
     # Grid adimi bu esigin + MIN_PROFIT altinda kalirsa islem zarar eder.
     EXCHANGE_FEE_RATE = float(os.getenv("EXCHANGE_FEE_RATE", "0.001"))

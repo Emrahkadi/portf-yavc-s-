@@ -1,0 +1,373 @@
+# -*- coding: utf-8 -*-
+"""
+2026-12-21: Diger botlardan alinan ozellikler.
+
+- ROI tablosu: zamanla kuculen kar hedefi
+- Stop sonrasi yon sogumasi
+- Maker (post-only) giris + borsada duran hedef emri
+- Egitim risk ayarlarini da secer (stop %, soguma, tutma) + tutarlilik kontrolu
+- Panelden backtest, coin tarayici
+"""
+import json
+import os
+import tempfile
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+from bot.futures import FuturesExchange
+from bot.grid_engine import GridEngine, parse_roi_table
+from bot.history_trainer import HistoryTrainer
+from bot.scanner import CoinScanner
+
+from test_training import _FakeClient
+
+
+def _engine(lower=1454.0, upper=1498.0, levels=5):
+    eng = GridEngine()
+    eng.spot_mode = False
+    eng.fee_rate = 0.0005
+    with patch('bot.grid_engine.log'):
+        eng.setup(lower, upper, levels)
+    return eng
+
+
+class TestRoiTable(unittest.TestCase):
+
+    def test_parse(self):
+        self.assertEqual(parse_roi_table('8:0.35, 0:1,4:0.6,bad,16:0'),
+                         [(0.0, 1.0), (4.0, 0.6), (8.0, 0.35), (16.0, 0.0)])
+        self.assertEqual(parse_roi_table(''), [])
+
+    def test_target_shrinks_with_time(self):
+        eng = _engine()
+        eng.roi_stages = parse_roi_table('0:1,4:0.5,16:0')
+        lv = eng.levels[3]                  # sell
+        with patch('bot.grid_engine.log'):
+            eng.open_position(lv, 1490.0)
+        now = time.time()
+        lv.position['opened_ts'] = now
+        full, st0 = eng.roi_target(lv, now=now)
+        half, st1 = eng.roi_target(lv, now=now + 5 * 3600)
+        floor, st2 = eng.roi_target(lv, now=now + 20 * 3600)
+        self.assertEqual((st0, st1, st2), (0, 1, 2))
+        self.assertLess(full, half)          # short: hedef girisin altinda, zamanla yaklasir
+        self.assertLess(half, floor)
+        # en dusuk hedef bile komisyonu karsilar
+        self.assertLessEqual(floor, 1490.0 * (1 - (0.0005 * 2 + 0.0005)) + 1e-9)
+        self.assertEqual(lv.position['tp_eff'], floor)
+
+    def test_stop_override(self):
+        eng = _engine()
+        lv = eng.levels[1]                  # buy
+        eng.stop_loss_pct = 1.0
+        with patch('bot.grid_engine.log'):
+            eng.open_position(lv, 1460.0)
+        eng._ensure_targets(lv)
+        tight = lv.position['stop']
+        eng2 = _engine()
+        lv2 = eng2.levels[1]
+        eng2.stop_loss_pct = 4.0
+        with patch('bot.grid_engine.log'):
+            eng2.open_position(lv2, 1460.0)
+        eng2._ensure_targets(lv2)
+        self.assertGreater(tight, lv2.position['stop'])
+        self.assertLess(tight, 1460.0)
+
+
+def _fx():
+    fx = FuturesExchange.__new__(FuturesExchange)
+    fx.symbol = 'ETH/USDT:USDT'
+    fx.watch_mode = False
+    fx.exchange = MagicMock()
+    fx.exchange.price_to_precision.side_effect = lambda s, p: '{0:.2f}'.format(p)
+    return fx
+
+
+class TestMakerAndTpOrders(unittest.TestCase):
+
+    def test_maker_entry_filled(self):
+        fx = _fx()
+        fx.exchange.fetch_order_book.return_value = {'bids': [[1480.1, 1]], 'asks': [[1480.2, 1]]}
+        fx.create_order = MagicMock(return_value={'id': '1', 'status': 'open', 'filled': 0})
+        fx.exchange.fetch_order.return_value = {'status': 'closed', 'filled': 0.02, 'average': 1480.1,
+                                                'amount': 0.02}
+        with patch('bot.futures.log'), patch('bot.futures.time.sleep'):
+            order, mode = fx.maker_entry('buy', 0.02, 1480.15, timeout=5, poll=0)
+        self.assertEqual(mode, 'maker')
+        args, kw = fx.create_order.call_args
+        self.assertEqual(args[3], 1480.1)              # en iyi alis fiyati
+        self.assertEqual(args[4], 'limit')
+        self.assertEqual(args[5], {'timeInForce': 'GTX'})
+
+    def test_maker_entry_falls_back_to_market(self):
+        fx = _fx()
+        fx.exchange.fetch_order_book.return_value = {'bids': [[1480.1, 1]], 'asks': [[1480.2, 1]]}
+        calls = []
+
+        def create(sym, side, amount, price, typ, params=None):
+            calls.append(typ)
+            if typ == 'limit':
+                return {'id': '1', 'status': 'open', 'filled': 0}
+            return {'id': '2', 'status': 'closed', 'filled': amount, 'price': price}
+        fx.create_order = create
+        fx.exchange.fetch_order.side_effect = [
+            {'status': 'open', 'filled': 0}, {'status': 'canceled', 'filled': 0}]
+        fx.exchange.cancel_order.return_value = {}
+        with patch('bot.futures.log'), patch('bot.futures.time.sleep'), \
+                patch('bot.futures.time.time', side_effect=[0, 0, 100, 100, 100]):
+            order, mode = fx.maker_entry('sell', 0.02, 1480.15, timeout=5, poll=0)
+        self.assertEqual(mode, 'market')
+        self.assertEqual(calls, ['limit', 'market'])
+
+    def test_place_tp_is_reduce_only_post_only(self):
+        fx = _fx()
+        fx.create_order = MagicMock(return_value={'id': '77', 'status': 'open'})
+        with patch('bot.futures.log'):
+            oid = fx.place_tp_order('buy', 0.017, 1466.153)
+        self.assertEqual(oid, '77')
+        params = fx.create_order.call_args[0][5]
+        self.assertTrue(params['reduceOnly'])
+        self.assertEqual(params['timeInForce'], 'GTX')
+
+    def test_place_tp_rejected_returns_none(self):
+        fx = _fx()
+        fx.create_order = MagicMock(return_value={'id': '77', 'status': 'expired'})
+        with patch('bot.futures.log'):
+            self.assertIsNone(fx.place_tp_order('buy', 0.017, 1466.0))
+
+    def test_cancel_tp_orders_skips_stops(self):
+        fx = _fx()
+        fx.exchange.fetch_open_orders.return_value = [
+            {'id': 'a', 'type': 'limit', 'reduceOnly': True},
+            {'id': 'b', 'type': 'limit', 'reduceOnly': False},
+            {'id': 'c', 'type': 'stop_market', 'reduceOnly': True},
+            {'id': 'd', 'type': None, 'reduceOnly': None, 'info': {'type': 'LIMIT', 'reduceOnly': 'true'}},
+        ]
+        fx.exchange.cancel_order.return_value = {}
+        self.assertEqual(fx.cancel_tp_orders(), 2)
+        ids = [c[0][0] for c in fx.exchange.cancel_order.call_args_list]
+        self.assertEqual(ids, ['a', 'd'])
+
+    def test_unknown_order_is_canceled(self):
+        fx = _fx()
+        fx.exchange.fetch_order.side_effect = Exception('binance {"code":-2013,"msg":"Order does not exist."}')
+        with patch('bot.futures.log'):
+            self.assertEqual(fx.order_state('9')['status'], 'canceled')
+
+
+def _bot():
+    from run_bot import TradingBot
+    bot = TradingBot.__new__(TradingBot)
+    bot.trading_symbol = 'ETH/USDT:USDT'
+    bot.db = None
+    bot.trained_params = None
+    bot._side_block = None
+    return bot
+
+
+class TestSideCooldownAndTrainedParams(unittest.TestCase):
+
+    def test_stop_loss_blocks_side(self):
+        bot = _bot()
+        with patch('run_bot.log'), patch('run_bot.Config') as C:
+            C.STOP_COOLDOWN_MINUTES = 120
+            bot._register_stop_cooldown('sell', 'GRID_STOP', -0.4)
+            self.assertTrue(bot._side_blocked('sell'))
+            self.assertFalse(bot._side_blocked('buy'))
+        self.assertAlmostEqual(bot._side_block_status()['sell'], 120, delta=1)
+
+    def test_no_block_for_profit_or_non_stop(self):
+        bot = _bot()
+        with patch('run_bot.log'):
+            bot._register_stop_cooldown('sell', 'GRID_STOP', 0.2)
+            bot._register_stop_cooldown('buy', 'MAX_HOLD', -0.3)
+        self.assertEqual(bot._side_block_status(), {})
+
+    def test_trained_cooldown_overrides_env(self):
+        bot = _bot()
+        bot.trained_params = {'range_pct': 3.0, 'levels': 5, 'cooldown_min': 360.0}
+        with patch('run_bot.log'):
+            bot._register_stop_cooldown('buy', 'STOP', -1.0)
+        self.assertAlmostEqual(bot._side_block_status()['buy'], 360, delta=1)
+
+    def test_params_from_choice(self):
+        from run_bot import TradingBot
+        p = TradingBot._params_from_choice({'range_pct': 3, 'levels': 5, 'stop_pct': 1, 'cooldown_min': 360,
+                                            'max_hold_h': 12, 'net_pct': 4})
+        self.assertEqual(p, {'range_pct': 3.0, 'levels': 5, 'stop_pct': 1.0, 'cooldown_min': 360.0,
+                             'max_hold_h': 12.0})
+        bot = _bot()
+        bot.trained_params = p
+        self.assertEqual(bot._trained('max_hold_h', 24), 12.0)
+        self.assertEqual(bot._trained('missing', 7), 7)
+
+
+class _Lv:
+    def __init__(self, side, pos):
+        self.side = side
+        self.position = pos
+        self.index = 2
+
+
+class TestExchangeTpLifecycle(unittest.TestCase):
+
+    def _bot(self, lv, state):
+        bot = _bot()
+        bot._is_live_futures = lambda: True
+        bot._tp_synced = True
+        bot._last_tp_check = 0
+        bot.grid_engine = MagicMock()
+        bot.grid_engine.get_open_levels.return_value = [lv]
+        bot.grid_engine.roi_target.return_value = (1466.15, 0)
+        bot.exchange = MagicMock()
+        bot.exchange.order_state.return_value = state
+        bot._execute_grid_close = MagicMock()
+        return bot
+
+    def test_filled_tp_closes_without_new_order(self):
+        lv = _Lv('sell', {'price': 1477.26, 'amount': 0.017, 'tp_order_id': '5', 'tp_order_stage': 0})
+        bot = self._bot(lv, {'status': 'closed', 'average': 1466.15, 'filled': 0.017})
+        with patch('run_bot.log'):
+            bot._maintain_tp_orders(1470.0)
+        args, kw = bot._execute_grid_close.call_args
+        self.assertEqual(kw['reason'], 'TP_EXCHANGE')
+        self.assertEqual(kw['prefilled'], {'price': 1466.15})
+        bot.exchange.place_tp_order.assert_not_called()
+
+    def test_places_missing_tp(self):
+        lv = _Lv('sell', {'price': 1477.26, 'amount': 0.017})
+        bot = self._bot(lv, None)
+        bot.exchange.place_tp_order.return_value = '9'
+        with patch('run_bot.log'):
+            bot._maintain_tp_orders(1475.0)
+        bot.exchange.place_tp_order.assert_called_once_with('buy', 0.017, 1466.15)
+        self.assertEqual(lv.position['tp_order_id'], '9')
+
+    def test_skip_when_price_past_target(self):
+        lv = _Lv('sell', {'price': 1477.26, 'amount': 0.017})
+        bot = self._bot(lv, None)
+        with patch('run_bot.log'):
+            bot._maintain_tp_orders(1465.0)
+        bot.exchange.place_tp_order.assert_not_called()
+
+
+class TestTrainerRiskSearch(unittest.TestCase):
+
+    def test_report_has_risk_and_halves(self):
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, fee_rate=0.0005, client=_FakeClient())
+        tr.RANGE_CANDIDATES = [3.0, 5.0]
+        tr.LEVEL_CANDIDATES = [5]
+        tr.STOP_CANDIDATES = [1.0, 4.0]
+        tr.COOLDOWN_CANDIDATES = [0.0]
+        tr.HOLD_CANDIDATES = [24.0]
+        with patch('bot.history_trainer.log'):
+            rep, _ = tr.run({'range_pct': 3.0, 'levels': 5, 'stop_pct': 4.0, 'cooldown_min': 120,
+                             'max_hold_h': 24})
+        self.assertTrue(rep['ok'])
+        for key in ('stop_pct', 'cooldown_min', 'max_hold_h', 'first_half', 'second_half'):
+            self.assertIn(key, rep['chosen'])
+            self.assertIn(key, rep['baseline'])
+        self.assertEqual(rep['baseline']['cooldown_min'], 120.0)
+        if rep['apply']:
+            ch = rep['chosen']
+            self.assertTrue((ch['first_half'] > 0 and ch['second_half'] > 0) or
+                            (ch['first_half'] >= rep['baseline']['first_half'] and
+                             ch['second_half'] >= rep['baseline']['second_half']))
+        json.dumps(rep)
+
+    def test_tighter_stop_stops_more(self):
+        client = _FakeClient(days=4, seed_trend=-0.15)
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, fee_rate=0.0005, client=client)
+        tr.use_trend_filter = False
+        candles = client.rows
+        ctx = tr._build_ctx(candles)
+        tight = tr.simulate(candles, 400, len(candles), 3.0, 5, ctx,
+                            risk={'stop_pct': 0.3, 'cooldown_min': 0, 'max_hold_h': 0})
+        wide = tr.simulate(candles, 400, len(candles), 3.0, 5, ctx,
+                           risk={'stop_pct': 15.0, 'cooldown_min': 0, 'max_hold_h': 0})
+        n_t = sum(1 for c in tight['closes'] if c[2] == 'STOP')
+        n_w = sum(1 for c in wide['closes'] if c[2] == 'STOP')
+        self.assertGreater(n_t, n_w)
+
+    def test_backtest(self):
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, fee_rate=0.0002, client=_FakeClient(days=8))
+        res = tr.backtest(5, {'range_pct': 3, 'levels': 5, 'stop_pct': 2, 'cooldown_min': 0,
+                              'max_hold_h': 12})
+        self.assertTrue(res['ok'], res.get('error'))
+        self.assertEqual(res['params']['levels'], 5)
+        self.assertEqual(res['summary']['trades'], len(res['equity']))
+        if res['equity']:
+            self.assertAlmostEqual(res['equity'][-1][1], res['summary']['net_pct'], delta=0.01)
+        json.dumps(res)
+
+    def test_backtest_clamps_and_reports_errors(self):
+        class Boom:
+            def fetch_ohlcv(self, *a, **k):
+                raise RuntimeError('network down')
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, client=Boom())
+        res = tr.backtest(999, {'levels': 50})
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['days'], 30)
+        self.assertEqual(res['params']['levels'], 12)
+        self.assertIn('network', res['error'])
+
+
+class TestScanner(unittest.TestCase):
+
+    def test_ranging_beats_trending(self):
+        import math
+        rang = [[i, 0, 100 + 2 * math.sin(i / 3) + 0.8, 100 + 2 * math.sin(i / 3) - 0.8,
+                 100 + 2 * math.sin(i / 3), 1] for i in range(72)]
+        trend = [[i, 0, 100 + i * 0.5 + 0.8, 100 + i * 0.5 - 0.8, 100 + i * 0.5, 1] for i in range(72)]
+        mr, mt = CoinScanner.metrics(rang), CoinScanner.metrics(trend)
+        self.assertLess(mr['er'], 0.3)
+        self.assertGreater(mt['er'], 0.9)
+        self.assertGreater(CoinScanner.score(mr, 5e8), CoinScanner.score(mt, 5e8))
+        self.assertIsNone(CoinScanner.metrics(rang[:5]))
+
+    def test_scan_with_fake_client(self):
+        import math
+
+        class Client:
+            def fetch_tickers(self):
+                return {
+                    'ETH/USDT:USDT': {'quoteVolume': 9e9, 'last': 1500, 'percentage': 1},
+                    'CHOP/USDT:USDT': {'quoteVolume': 5e8, 'last': 10, 'percentage': 0},
+                    'TINY/USDT:USDT': {'quoteVolume': 1e5, 'last': 1, 'percentage': 0},
+                    'ETH/USDT': {'quoteVolume': 9e9, 'last': 1500, 'percentage': 1},
+                }
+
+            def fetch_ohlcv(self, sym, tf, since=None, limit=None):
+                if sym.startswith('CHOP'):
+                    return [[i, 0, 10 + 0.3 * math.sin(i / 2) + 0.1, 10 + 0.3 * math.sin(i / 2) - 0.1,
+                             10 + 0.3 * math.sin(i / 2), 1] for i in range(73)]
+                return [[i, 0, 1400 + i * 3 + 2, 1400 + i * 3 - 2, 1400 + i * 3, 1] for i in range(73)]
+        with patch('bot.scanner.log'):
+            res = CoinScanner(futures=True, client=Client()).scan(current_symbol='ETH/USDT:USDT')
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['scanned'], 2)                  # dusuk hacim + spot elendi
+        self.assertEqual(res['coins'][0]['symbol'], 'CHOP/USDT:USDT')
+        self.assertEqual(res['current']['rank'], 2)
+        json.dumps(res)
+
+
+class TestBacktestRequestFile(unittest.TestCase):
+
+    def test_flag_file_starts_worker(self):
+        bot = _bot()
+        d = tempfile.mkdtemp()
+        bot._control_cmd_file = lambda: os.path.join(d, 'bot_cmd.json')
+        bot._bt_thread = None
+        with open(os.path.join(d, '.backtest'), 'w', encoding='utf-8') as f:
+            json.dump({'days': 3, 'levels': 5}, f)
+        seen = []
+        bot._backtest_worker = lambda req: seen.append(req)
+        bot._maybe_start_backtest()
+        bot._bt_thread.join(2)
+        self.assertEqual(seen, [{'days': 3, 'levels': 5}])
+        self.assertFalse(os.path.exists(os.path.join(d, '.backtest')))
+
+
+if __name__ == '__main__':
+    unittest.main()

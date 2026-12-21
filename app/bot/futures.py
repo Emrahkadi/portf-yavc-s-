@@ -1062,6 +1062,139 @@ class FuturesExchange:
             log.error("[FUTURES] Emir hatasi: {0}".format(e))
             raise
 
+    # ------------------------------------------------------------------
+    # MAKER (limit) emirleri - komisyon: maker %0.02 / taker %0.05
+    # ------------------------------------------------------------------
+    _DONE = ('closed', 'filled')
+    _DEAD = ('canceled', 'cancelled', 'expired', 'rejected')
+
+    def best_bid_ask(self):
+        ob = self.exchange.fetch_order_book(self.symbol, limit=5) or {}
+        bids = ob.get('bids') or []
+        asks = ob.get('asks') or []
+        return (float(bids[0][0]) if bids else None, float(asks[0][0]) if asks else None)
+
+    def _px(self, price):
+        try:
+            return float(self.exchange.price_to_precision(self.symbol, price))
+        except Exception:
+            return float('{0:.8g}'.format(price))
+
+    def order_state(self, order_id):
+        """Emir durumu: {'status','filled','average','amount'} veya None (okunamadi)."""
+        if not order_id or self.watch_mode:
+            return None
+        try:
+            o = self.exchange.fetch_order(order_id, self.symbol)
+        except Exception as e:
+            msg = str(e)
+            if '-2013' in msg or 'does not exist' in msg.lower():
+                return {'status': 'canceled', 'filled': 0.0, 'average': None, 'amount': 0.0}
+            log.warning("[MAKER] Emir durumu okunamadi ({0}): {1}".format(order_id, e))
+            return None
+        return {'status': str(o.get('status') or '').lower(),
+                'filled': float(o.get('filled') or 0),
+                'average': o.get('average') or o.get('price'),
+                'amount': float(o.get('amount') or 0),
+                'order': o}
+
+    def maker_entry(self, side, amount, ref_price, timeout=20, poll=2.0, fallback_market=True):
+        """
+        Post-only (GTX) limit giris: emir defterinin en iyi fiyatina konur,
+        `timeout` sn icinde dolmazsa iptal edilir. Kismi dolum kabul edilir.
+        Dolmazsa fallback_market=True ise piyasa emri gonderilir.
+
+        Donus: (order|None, mod)  mod: 'maker' | 'partial' | 'market' | 'unfilled'
+        """
+        if self.watch_mode:
+            return self.create_order(self.symbol, side, amount, ref_price, 'market'), 'watch'
+        try:
+            bid, ask = self.best_bid_ask()
+        except Exception as e:
+            log.warning("[MAKER] Emir defteri okunamadi: {0}".format(e))
+            bid = ask = None
+        px = bid if side == 'buy' else ask
+        last = None
+        if px:
+            px = self._px(px)
+            try:
+                o = self.create_order(self.symbol, side, amount, px, 'limit',
+                                      {'timeInForce': 'GTX'})
+            except Exception as e:
+                log.warning("[MAKER] Limit emir reddedildi: {0}".format(e))
+                o = None
+            if o and o.get('id'):
+                oid = o['id']
+                last = {'status': str(o.get('status') or '').lower(),
+                        'filled': float(o.get('filled') or 0), 'order': o}
+                deadline = time.time() + max(1.0, float(timeout))
+                while last['status'] not in self._DONE + self._DEAD and time.time() < deadline:
+                    time.sleep(poll)
+                    st = self.order_state(oid)
+                    if st:
+                        last = st
+                if last['status'] not in self._DONE + self._DEAD:
+                    self.cancel_order(oid, self.symbol)
+                    st = self.order_state(oid)
+                    if st:
+                        last = st
+                filled = float(last.get('filled') or 0)
+                order = dict(last.get('order') or o)
+                if last['status'] in self._DONE:
+                    order.setdefault('price', last.get('average') or px)
+                    log.info("[MAKER] Limit giris doldu: {0} {1} @ {2}".format(side, order.get('filled'), px))
+                    return order, 'maker'
+                if filled > 0:
+                    order.update(status='closed', amount=filled, filled=filled,
+                                 price=last.get('average') or px)
+                    log.info("[MAKER] Limit giris KISMEN doldu: {0} {1} @ {2}".format(side, filled, px))
+                    return order, 'partial'
+                log.info("[MAKER] Limit giris {0} sn'de dolmadi ({1})".format(timeout, last['status']))
+        if not fallback_market:
+            return None, 'unfilled'
+        return self.create_order(self.symbol, side, amount, ref_price, 'market'), 'market'
+
+    def place_tp_order(self, close_side, amount, price):
+        """
+        Borsada duran hedef (take-profit) emri: reduceOnly + post-only limit.
+        reduceOnly -> asla yeni pozisyon acamaz. Fiyat zaten hedefi gectiyse
+        (post-only reddi) None doner; bot hedefi kendisi kapatir.
+        """
+        if self.watch_mode or amount <= 0 or not price:
+            return None
+        try:
+            o = self.create_order(self.symbol, close_side, amount, self._px(price), 'limit',
+                                  {'reduceOnly': True, 'timeInForce': 'GTX'})
+        except Exception as e:
+            log.warning("[TP] Hedef emri konulamadi: {0}".format(e))
+            return None
+        st = str((o or {}).get('status') or '').lower()
+        if not o or not o.get('id') or st in self._DEAD:
+            return None
+        log.info("[TP] Borsada hedef emri: {0} {1} @ {2}".format(close_side.upper(), amount, self._px(price)))
+        return o['id']
+
+    def cancel_tp_orders(self):
+        """Bu semboldeki tum reduceOnly LIMIT emirleri iptal et (stop'lara dokunmaz)."""
+        if self.watch_mode:
+            return 0
+        try:
+            orders = self.exchange.fetch_open_orders(self.symbol)
+        except Exception as e:
+            log.warning("[TP] Acik emirler okunamadi: {0}".format(e))
+            return 0
+        n = 0
+        for o in orders or []:
+            info = o.get('info') or {}
+            otype = str(o.get('type') or info.get('type') or '').lower()
+            ro = o.get('reduceOnly')
+            if ro is None:
+                ro = str(info.get('reduceOnly')).lower() == 'true'
+            if otype == 'limit' and ro:
+                if self.cancel_order(o.get('id'), self.symbol) is not False:
+                    n += 1
+        return n
+
     def cancel_order(self, order_id, symbol=None, params=None):
         """Emir iptal"""
         if self.watch_mode:

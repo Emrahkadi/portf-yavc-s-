@@ -22,6 +22,21 @@ from bot.logger import log
 from bot.precision import round_price
 
 
+def parse_roi_table(text):
+    """'0:1,4:0.6,8:0.35,16:0' -> [(0.0, 1.0), (4.0, 0.6), ...] (saate gore sirali)."""
+    out = []
+    for part in str(text or '').split(','):
+        if ':' not in part:
+            continue
+        h, f = part.split(':', 1)
+        try:
+            out.append((max(0.0, float(h)), max(0.0, min(1.0, float(f)))))
+        except ValueError:
+            continue
+    out.sort()
+    return out
+
+
 class GridLevel:
     """Tek bir grid seviyesinin durumu"""
 
@@ -77,7 +92,8 @@ class GridLevel:
             'pnl_pct': (round(pos.get('pnl_pct', 0) or 0, 2)
                         if pos else None),
             'opened_at': pos.get('time'),
-            'tp_price': (round_price(pos['tp']) if pos.get('tp') else None),
+            'tp_price': (round_price(pos.get('tp_eff') or pos['tp']) if pos.get('tp') else None),
+            'roi_stage': pos.get('roi_stage', 0) if pos else None,
             'stop_price': (round_price(pos['stop']) if pos.get('stop') else None),
             'opened_ts': pos.get('opened_ts'),
         }
@@ -109,6 +125,12 @@ class GridEngine:
         self.spot_mode = True
         # Simulasyon (history_trainer) her saat grid kurar: log basmasin
         self.quiet = False
+        # Egitimin sectigi stop mesafesi (None = Config.GRID_STOP_LOSS_PCT)
+        self.stop_loss_pct = None
+        # ZAMANA BAGLI HEDEF (Freqtrade "minimal_roi" benzeri):
+        # [(saat, hedef_orani)] - pozisyon acik kaldikca kar hedefi
+        # kuculur; 0 = basa bas (komisyon + %0.05).
+        self.roi_stages = parse_roi_table(getattr(Config, 'ROI_TABLE', '0:1,4:0.6,8:0.35,16:0'))
 
     def setup(self, lower, upper, level_count):
         """
@@ -202,7 +224,10 @@ class GridEngine:
         step = float(self.step or 0) or entry * 0.005
         mid = (self.lower + self.upper) / 2 if (self.lower and self.upper) else entry
         half_pct = ((self.upper - self.lower) / 2 / mid * 100) if mid > 0 and self.upper > self.lower else 0.0
-        stop_pct = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0)) + half_pct
+        base_stop = getattr(self, 'stop_loss_pct', None)
+        if base_stop is None:
+            base_stop = float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0))
+        stop_pct = float(base_stop) + half_pct
         if level.side == 'sell':
             pos['tp'] = entry - step
             pos['stop'] = entry * (1 + stop_pct / 100)
@@ -210,6 +235,35 @@ class GridEngine:
             pos['tp'] = entry + step
             pos['stop'] = entry * (1 - stop_pct / 100)
         pos['target_side'] = level.side
+
+    def roi_target(self, level, now=None):
+        """
+        Zamana bagli kar hedefi: (hedef_fiyat, asama).
+        Asama 0 = tam hedef (giris -/+ 1 adim). Sonraki asamalarda hedef
+        mesafesi ROI_TABLE oranina kuculur; en az komisyon + %0.05 net.
+        """
+        pos = level.position
+        if not pos:
+            return None, 0
+        self._ensure_targets(level)
+        tp = pos.get('tp')
+        entry = float(pos.get('price') or 0)
+        if not tp or entry <= 0:
+            return tp, 0
+        stage = 0
+        frac = 1.0
+        ts = pos.get('opened_ts')
+        if self.roi_stages and ts:
+            hours = ((now or time.time()) - float(ts)) / 3600.0
+            for i, (h, f) in enumerate(self.roi_stages):
+                if hours >= h:
+                    stage, frac = i, f
+        dist = abs(tp - entry) * frac
+        dist = max(dist, entry * (self.fee_rate * 2 + 0.0005))
+        target = entry - dist if level.side == 'sell' else entry + dist
+        pos['tp_eff'] = target
+        pos['roi_stage'] = stage
+        return target, stage
 
     def stop_hits(self, current_price):
         """Girise sabit stop fiyatini asan acik seviyeler."""
@@ -288,9 +342,10 @@ class GridEngine:
 
         self.levels = new_levels
 
-    def update(self, current_price):
+    def update(self, current_price, now=None):
         """
         Fiyat degistiginde seviyeleri kontrol et.
+        now: simulasyonda sanal zaman (zamana bagli hedef icin).
         Donus: {'to_open': [...], 'to_close': [...]}
         """
         if not self.levels or current_price <= 0:
@@ -306,8 +361,7 @@ class GridEngine:
             buys = [lv for lv in self.levels if lv.side == 'buy']
             for idx, level in enumerate(buys):
                 if level.is_open:
-                    self._ensure_targets(level)
-                    target = level.position.get('tp') or (
+                    target = self.roi_target(level, now)[0] or (
                         buys[idx + 1].price if idx + 1 < len(buys) else level.price + self.step)
                     if current_price >= target:
                         to_close.append(level)
@@ -320,8 +374,7 @@ class GridEngine:
         for idx, level in enumerate(self.levels):
             if level.is_open:
                 # Kapanma: fiyat girisin 1 adim ustune cikti (BUY) / altina indi (SELL)
-                self._ensure_targets(level)
-                tp = level.position.get('tp')
+                tp = self.roi_target(level, now)[0]
                 if level.side == 'buy':
                     target = tp or (self.levels[idx + 1].price if idx + 1 < len(self.levels)
                                     else level.price + self.step)

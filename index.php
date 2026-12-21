@@ -1248,6 +1248,39 @@ if ($path === '/api/train') {
     json_out(['ok' => true, 'note' => 'Egitim bir sonraki bot dongusunde baslar (birkac saniye)']);
 }
 
+// --- /api/backtest (POST) - panelden tek ayarli geriye donuk test ---
+if ($path === '/api/backtest') {
+    if ($method !== 'POST') {
+        json_out(['error' => 'POST gerekli'], 405);
+    }
+    $body = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($body)) {
+        $body = [];
+    }
+    $lim = [
+        'days' => [1, 30], 'range_pct' => [1, 20], 'levels' => [2, 12],
+        'stop_pct' => [0.2, 20], 'cooldown_min' => [0, 1440], 'max_hold_h' => [0, 168],
+        'fee_rate' => [0, 0.002],
+    ];
+    $req = [];
+    foreach ($lim as $k => $r) {
+        if (!isset($body[$k]) || $body[$k] === '' || !is_numeric($body[$k])) {
+            continue;
+        }
+        $v = (float) $body[$k];
+        if ($v < $r[0] || $v > $r[1]) {
+            json_out(['error' => "$k {$r[0]}-{$r[1]} araliginda olmali"], 400);
+        }
+        $req[$k] = in_array($k, ['days', 'levels'], true) ? (int) $v : $v;
+    }
+    $dir = dirname(CMD_FILE);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    @file_put_contents($dir . '/.backtest', json_encode($req), LOCK_EX);
+    json_out(['ok' => true, 'note' => 'Test bir sonraki bot dongusunde baslar']);
+}
+
 // --- /api/trades ---
 if ($path === '/api/trades') {
     $s = read_state();

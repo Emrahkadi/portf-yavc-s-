@@ -633,29 +633,42 @@ function renderTraining(d) {
         html += '<div class="muted" style="font-size:11px;margin:10px 0 4px">Grid ayarları (simülasyon, ' +
             escHtml(tr.lookback_days) + ' gün)</div>';
         html += '<table class="train-table"><thead><tr><th>Grid</th><th>Seviye</th><th>Net</th><th>İşlem</th>' +
-            '<th>Kazanma</th><th>Max DD</th><th>Stop</th><th>Skor</th></tr></thead><tbody>' +
-            (tr.candidates || []).slice(0, 6).map(function (c) {
-                const isCh = c.range_pct === ch.range_pct && c.levels === ch.levels;
-                const isBase = c.range_pct === base.range_pct && c.levels === base.levels;
+            '<th>Risk</th><th>Kazanma</th><th>Max DD</th><th>Stop</th><th>Skor</th></tr></thead><tbody>' +
+            (tr.candidates || []).slice(0, 8).map(function (c) {
+                const isCh = sameSetting(c, ch);
+                const isBase = sameSetting(c, base);
                 return '<tr class="' + (isCh ? 'chosen' : '') + '"><td>%' + c.range_pct + (isBase ? ' <span class="muted">(.env)</span>' : '') +
                     '</td><td>' + c.levels + '</td><td class="' + (c.net_pct >= 0 ? 'profit' : 'loss') + '">' +
-                    (c.net_pct >= 0 ? '+' : '') + fmt(c.net_pct, 2) + '%</td><td>' + c.trades + '</td><td>%' +
+                    (c.net_pct >= 0 ? '+' : '') + fmt(c.net_pct, 2) + '%</td><td>' + c.trades +
+                    '</td><td class="muted" title="stop % · soğuma · en uzun tutma">' + riskText(c) + '</td><td>%' +
                     fmt(c.win_rate, 0) + '</td><td>%' + fmt(c.max_dd, 1) + '</td><td>' + (c.stops || 0) + '</td><td>' +
                     fmt(c.score, 2) + '</td></tr>';
             }).join('') + '</tbody></table>';
-        if (!(tr.candidates || []).some(function (c) { return c.range_pct === base.range_pct && c.levels === base.levels; }) && base.range_pct) {
-            html += '<div class="train-note">.env ayarı (%' + base.range_pct + ' × ' + base.levels + '): net ' +
+        if (base.range_pct && !(tr.candidates || []).slice(0, 8).some(function (c) { return sameSetting(c, base); })) {
+            html += '<div class="train-note">.env ayarı (%' + base.range_pct + ' × ' + base.levels + ', ' + riskText(base) + '): net ' +
                 (base.net_pct >= 0 ? '+' : '') + fmt(base.net_pct, 2) + '%, ' + base.trades + ' işlem, ' +
                 (base.stops || 0) + ' stop, skor ' + fmt(base.score, 2) + '</div>';
         }
         const act = tr.active_params;
         html += '<div class="learn-row" style="margin-top:8px"><span>Uygulanan</span><span>' +
-            (act ? '<span class="learn-badge active">grid %' + act.range_pct + ' × ' + act.levels + ' seviye</span>'
+            (act ? '<span class="learn-badge active">grid %' + act.range_pct + ' × ' + act.levels + ' seviye</span>' +
+                    (act.stop_pct !== undefined ? ' <span class="muted">' + riskText(act) + '</span>' : '')
                 : '<span class="learn-badge dim">.env ayarı (%' + escHtml((tr.env_params || {}).range_pct) + ' × ' +
                   escHtml((tr.env_params || {}).levels) + ')</span>') + '</span></div>';
+        if (ch.first_half !== undefined) {
+            html += '<div class="learn-row"><span>Tutarlılık</span><span>1. yarı ' + signPct(ch.first_half) +
+                ' · 2. yarı ' + signPct(ch.second_half) + '</span></div>';
+        }
         html += '<div class="train-note">' + escHtml(tr.apply_reason || '') +
             (tr.auto_apply ? '' : ' · otomatik uygulama kapalı') + '</div>';
     }
+    // Stop sonrasi yon sogumasi
+    const sb = d.side_block || {};
+    const sbKeys = Object.keys(sb);
+    html += '<div class="learn-row"><span>Yön soğuması</span><span>' + (sbKeys.length ? sbKeys.map(function (k) {
+        return '<span class="learn-badge" style="background:var(--red)">' + (k === 'buy' ? 'Long' : 'Short') +
+            ' kapalı · ' + fmt(sb[k], 0) + ' dk</span>';
+    }).join(' ') : '<span class="muted">yok</span>') + '</span></div>';
     // Model
     html += '<div class="muted" style="font-size:11px;margin:10px 0 4px">Öğrenme modeli</div>';
     html += '<div class="learn-row"><span>Örnekler</span><span>' + (ml.samples || 0) + ' canlı + ' +
@@ -669,6 +682,130 @@ function renderTraining(d) {
     html += '<button class="tool-btn" style="margin-top:10px" data-action="trainNow"' +
         (tr.running ? ' disabled' : '') + '>🧠 Şimdi Eğit</button>';
     box.innerHTML = html;
+}
+
+function sameSetting(a, b) {
+    if (!a || !b) return false;
+    return a.range_pct === b.range_pct && a.levels === b.levels && a.stop_pct === b.stop_pct &&
+        a.cooldown_min === b.cooldown_min && a.max_hold_h === b.max_hold_h;
+}
+
+function riskText(c) {
+    if (!c || c.stop_pct === undefined || c.stop_pct === null) return '-';
+    return 'S%' + fmt(c.stop_pct, 1) + ' · ' + (c.cooldown_min ? fmt(c.cooldown_min / 60, 0) + 'sa soğuma' : 'soğuma yok') +
+        ' · ' + (c.max_hold_h ? fmt(c.max_hold_h, 0) + 'sa tut' : 'süresiz');
+}
+
+function signPct(v) {
+    if (v === null || v === undefined) return '-';
+    return '<span class="' + (v >= 0 ? 'profit' : 'loss') + '">' + (v >= 0 ? '+' : '') + fmt(v, 2) + '%</span>';
+}
+
+function renderScanner(d) {
+    const box = document.getElementById('scannerBox');
+    if (!box) return;
+    const sc = d.scanner || {};
+    if (!sc.ran_at) {
+        box.innerHTML = '<div class="muted">Henüz tarama yok — her eğitimden sonra (6 saatte bir) çalışır.</div>';
+        return;
+    }
+    if (!sc.ok) {
+        box.innerHTML = '<div class="muted">Tarama başarısız: ' + escHtml(sc.error || '-') + '</div>';
+        return;
+    }
+    let html = '<div class="train-note">Grid için en uygun coinler: yatay ama hareketli olanlar yüksek puan alır. ' +
+        'Bot sembolü kendisi değiştirmez — sadece öneri.</div>';
+    html += '<table class="train-table"><thead><tr><th>#</th><th>Coin</th><th>Puan</th><th>Saatlik hareket</th>' +
+        '<th>Yön verimi</th><th>3g değişim</th><th>Hacim</th></tr></thead><tbody>' +
+        (sc.coins || []).slice(0, 10).map(function (c) {
+            return '<tr class="' + (c.current ? 'chosen' : '') + '"><td>' + c.rank + '</td><td>' +
+                escHtml(String(c.symbol).split('/')[0]) + (c.current ? ' <span class="muted">(şu an)</span>' : '') +
+                '</td><td><b>' + fmt(c.score, 1) + '</b></td><td>%' + fmt(c.atr_pct, 2) + '</td><td>%' +
+                fmt(c.er * 100, 0) + '</td><td class="' + (c.change_pct >= 0 ? 'profit' : 'loss') + '">' +
+                (c.change_pct >= 0 ? '+' : '') + fmt(c.change_pct, 1) + '%</td><td>$' + fmtVol(c.volume) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    const cur = sc.current;
+    html += '<div class="learn-row" style="margin-top:8px"><span>Mevcut coin</span><span>' +
+        (cur ? escHtml(String(cur.symbol).split('/')[0]) + ': ' + sc.scanned + ' coin içinde <b>#' + cur.rank +
+            '</b> (puan ' + fmt(cur.score, 1) + ')' : '<span class="muted">listede yok</span>') + '</span></div>';
+    html += '<div class="muted" style="font-size:11px">Son tarama: ' + fmtDT(sc.ran_at) +
+        ' · yön verimi düşük = yatay salınım (grid için iyi)</div>';
+    box.innerHTML = html;
+}
+
+function renderBacktest(d) {
+    const box = document.getElementById('backtestResult');
+    if (!box) return;
+    const bt = d.backtest || {};
+    const btn = document.getElementById('btnBacktest');
+    if (btn) btn.disabled = !!bt.running;
+    if (bt.running) {
+        box.innerHTML = '<span class="learn-badge active">Test çalışıyor…</span> <span class="muted">' +
+            escHtml(bt.progress || '') + '</span>';
+        return;
+    }
+    if (!bt.ran_at) {
+        box.innerHTML = '<div class="muted">Ayarları girip “Testi Çalıştır”a basın. Boş alanlar mevcut .env ayarını kullanır.</div>';
+        return;
+    }
+    if (!bt.ok) {
+        box.innerHTML = '<div class="muted">Test başarısız: ' + escHtml(bt.error || '-') + '</div>';
+        return;
+    }
+    const sm = bt.summary || {};
+    const p = bt.params || {};
+    let html = '<div class="muted" style="font-size:11px;margin-bottom:6px">' + escHtml(bt.symbol) + ' · ' +
+        escHtml(bt.days) + ' gün · grid %' + escHtml(p.range_pct) + ' × ' + escHtml(p.levels) + ' · ' + riskText(p) +
+        ' · ücret %' + fmt((bt.fee_rate || 0) * 100, 3) + ' · ' + fmtDT(bt.ran_at) + '</div>';
+    html += '<div class="bt-stats">' +
+        '<div><span>Net</span>' + signPct(sm.net_pct) + '</div>' +
+        '<div><span>İşlem</span><b>' + (sm.trades || 0) + '</b></div>' +
+        '<div><span>Kazanma</span><b>%' + fmt(sm.win_rate, 0) + '</b></div>' +
+        '<div><span>Max DD</span><b class="loss">%' + fmt(sm.max_dd, 2) + '</b></div>' +
+        '<div><span>Stop</span><b>' + (sm.stops || 0) + '</b></div>' +
+        '<div><span>Al-tut</span>' + signPct(bt.hold_pct) + '</div></div>';
+    const eq = bt.equity || [];
+    if (eq.length > 1) {
+        const W = 600, H = 90;
+        const vals = eq.map(function (e) { return e[1]; }).concat([0]);
+        const mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+        const span = (mx - mn) || 1;
+        const t0 = eq[0][0], t1 = eq[eq.length - 1][0];
+        const y = function (v) { return (H - 4 - (v - mn) / span * (H - 8)).toFixed(1); };
+        const pts = eq.map(function (e) {
+            return ((e[0] - t0) / ((t1 - t0) || 1) * W).toFixed(1) + ',' + y(e[1]);
+        }).join(' ');
+        const last = eq[eq.length - 1][1];
+        html += '<svg class="bt-eq" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+            '<line x1="0" x2="' + W + '" y1="' + y(0) + '" y2="' + y(0) + '" class="zero"/>' +
+            '<polyline points="' + pts + '" class="' + (last >= 0 ? 'pos' : 'neg') + '"/></svg>';
+        html += '<div class="muted" style="font-size:11px">Kümülatif net % (işlem başına, kaldıraçsız)</div>';
+    }
+    const rs = bt.reasons || {};
+    const rk = Object.keys(rs);
+    if (rk.length) {
+        html += '<div class="train-note">Kapanış nedenleri: ' + rk.map(function (k) {
+            return escHtml(k) + ' ' + escHtml(rs[k]);
+        }).join(' · ') + '</div>';
+    }
+    box.innerHTML = html;
+}
+
+async function runBacktest(arg, btn) {
+    const body = {};
+    ['days', 'range_pct', 'levels', 'stop_pct', 'cooldown_min', 'max_hold_h', 'fee_rate'].forEach(function (k) {
+        const el = document.getElementById('bt_' + k);
+        if (el && el.value !== '') body[k] = Number(el.value);
+    });
+    if (btn) setButtonState(btn, true);
+    try {
+        await postCSRF('/api/backtest', body);
+        showToast('Backtest başlatılıyor — birkaç saniye sürer', 'success');
+    } catch (e) {
+        showToast('Hata: ' + e.message, 'error');
+    } finally {
+        if (btn) setTimeout(function () { setButtonState(btn, false); }, 1500);
+    }
 }
 
 function escAttrSafe(v) {
@@ -847,8 +984,13 @@ async function update() {
                     const pnl = (l.pnl_pct !== null && l.pnl_pct !== undefined)
                         ? ' (' + (l.pnl_pct >= 0 ? '+' : '') + Number(l.pnl_pct).toFixed(2) + '%)' : '';
                     let txt = (isBuySide(l.side) ? 'Long' : 'Short') + ' @ $' + fmtPrice(l.entry_price) + pnl;
-                    if (l.tp_price) txt += ' · hedef $' + fmtPrice(l.tp_price);
+                    if (l.tp_price) {
+                        txt += ' · hedef $' + fmtPrice(l.tp_price);
+                        if (l.roi_stage) txt += ' (ROI ' + l.roi_stage + '. kademe)';
+                        if (l.tp_on_exchange) txt += ' [borsada]';
+                    }
                     if (l.stop_price) txt += ' · stop $' + fmtPrice(l.stop_price);
+                    if (l.entry_mode === 'maker' || l.entry_mode === 'partial') txt += ' · maker giriş';
                     return txt;
                 }).join('  |  ');
             } else {
@@ -920,6 +1062,8 @@ async function update() {
 
         // Gecmisten ogrenme paneli
         try { renderTraining(d); } catch (e) { console.error(e); }
+        try { renderScanner(d); } catch (e) { console.error(e); }
+        try { renderBacktest(d); } catch (e) { console.error(e); }
 
         // Ogrenme durumu
         const learnBox = document.getElementById('learningBox');
@@ -1358,7 +1502,8 @@ const ACTIONS = {
     setTimeframe: function (arg) { return setTimeframe(arg); },
     fitChart: function () { return fitChart(); },
     toggleVolume: function () { return toggleVolume(); },
-    trainNow: function (arg, el) { return trainNow(arg, el); }
+    trainNow: function (arg, el) { return trainNow(arg, el); },
+    runBacktest: function (arg, el) { return runBacktest(arg, el); }
 };
 
 document.addEventListener('click', function (ev) {

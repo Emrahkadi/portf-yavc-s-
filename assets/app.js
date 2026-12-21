@@ -687,13 +687,63 @@ function renderTraining(d) {
 function sameSetting(a, b) {
     if (!a || !b) return false;
     return a.range_pct === b.range_pct && a.levels === b.levels && a.stop_pct === b.stop_pct &&
-        a.cooldown_min === b.cooldown_min && a.max_hold_h === b.max_hold_h;
+        a.cooldown_min === b.cooldown_min && a.max_hold_h === b.max_hold_h &&
+        (a.max_positions || 0) === (b.max_positions || 0) && (a.trend_pause_er || 0) === (b.trend_pause_er || 0);
 }
 
 function riskText(c) {
     if (!c || c.stop_pct === undefined || c.stop_pct === null) return '-';
-    return 'S%' + fmt(c.stop_pct, 1) + ' · ' + (c.cooldown_min ? fmt(c.cooldown_min / 60, 0) + 'sa soğuma' : 'soğuma yok') +
+    let t = 'S%' + fmt(c.stop_pct, 1) + ' · ' + (c.cooldown_min ? fmt(c.cooldown_min / 60, 0) + 'sa soğuma' : 'soğuma yok') +
         ' · ' + (c.max_hold_h ? fmt(c.max_hold_h, 0) + 'sa tut' : 'süresiz');
+    if (c.max_positions) t += ' · ' + c.max_positions + ' poz';
+    if (c.trend_pause_er) t += ' · trend dur ' + fmt(c.trend_pause_er, 2);
+    return t;
+}
+
+function renderSimLive(d) {
+    const box = document.getElementById('simLiveBox');
+    if (!box) return;
+    const sl = d.sim_live || {};
+    const rg = d.regime || {};
+    let html = '';
+    // Piyasa korumasi
+    let st = '<span class="learn-badge dim">Normal</span>';
+    if (rg.paused === 'shock') {
+        st = '<span class="learn-badge" style="background:var(--red)">Ani hareket · ' + fmt(rg.shock_left_min, 0) + ' dk bekleme</span>';
+    } else if (rg.paused === 'trend') {
+        st = '<span class="learn-badge" style="background:var(--amber)">Güçlü trend · yeni işlem yok</span>';
+    }
+    html += '<div class="learn-row"><span>Piyasa koruması</span><span>' + st + '</span></div>';
+    if (rg.er !== undefined) {
+        html += '<div class="train-note">Son 4 sa hareket ' + signPct(rg.move_pct) + ' · yön verimi %' + fmt((rg.er || 0) * 100, 0) +
+            ' · trend durdurma ' + (rg.er_min ? 'açık (≥%' + fmt(rg.er_min * 100, 0) + ' ve ≥%' + fmt(rg.move_min, 1) + ')' : 'kapalı') +
+            ' · son mum sıçraması %' + fmt(rg.jump_pct, 2) + '</div>';
+    }
+    if (!sl.total) {
+        html += '<div class="muted" style="margin-top:8px">Henüz karşılaştırma yok — her eğitimde (6 saatte bir) son dönemin ' +
+            'simülasyonu gerçek işlemlerle karşılaştırılır.</div>';
+        box.innerHTML = html;
+        return;
+    }
+    const t = sl.total;
+    const gap = (t.live_net || 0) - (t.sim_net || 0);
+    html += '<div class="bt-stats" style="margin-top:8px">' +
+        '<div><span>Simülasyon</span>' + signPct(t.sim_net) + '<span class="muted" style="font-size:10px">' + t.sim_trades + ' işlem</span></div>' +
+        '<div><span>Gerçek</span>' + signPct(t.live_net) + '<span class="muted" style="font-size:10px">' + t.live_trades + ' işlem · ' +
+            (t.live_usdt >= 0 ? '+' : '') + fmt(t.live_usdt, 2) + ' $</span></div>' +
+        '<div><span>Fark</span>' + signPct(gap) + '</div>' +
+        '<div><span>Süre</span><b>' + fmt(t.hours, 0) + ' sa</b></div></div>';
+    html += '<div class="train-note">' + (Math.abs(gap) <= Math.max(1, Math.abs(t.sim_net) * 0.5)
+        ? 'Gerçek sonuçlar simülasyona yakın — eğitimin seçimlerine güvenilebilir.'
+        : (gap < 0 ? 'Gerçek sonuç simülasyondan kötü — kayma, gecikme veya kaçan dolumlar olabilir; eğitimin tahmini iyimser.'
+            : 'Gerçek sonuç simülasyondan iyi — simülasyon temkinli.')) +
+        ' (işlem başına net % toplamı, kaldıraçsız)</div>';
+    html += '<table class="train-table"><thead><tr><th>Dönem</th><th>Sim</th><th>Gerçek</th><th>İşlem (s/g)</th></tr></thead><tbody>' +
+        (sl.recent || []).slice().reverse().map(function (h) {
+            return '<tr><td>' + fmtDT(new Date(h.to_ts).toISOString()) + ' <span class="muted">(' + fmt(h.hours, 0) + ' sa)</span></td><td>' +
+                signPct(h.sim_net) + '</td><td>' + signPct(h.live_net) + '</td><td>' + h.sim_trades + ' / ' + h.live_trades + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    box.innerHTML = html;
 }
 
 function signPct(v) {
@@ -793,7 +843,8 @@ function renderBacktest(d) {
 
 async function runBacktest(arg, btn) {
     const body = {};
-    ['days', 'range_pct', 'levels', 'stop_pct', 'cooldown_min', 'max_hold_h', 'fee_rate'].forEach(function (k) {
+    ['days', 'range_pct', 'levels', 'stop_pct', 'cooldown_min', 'max_hold_h', 'fee_rate', 'max_positions',
+        'trend_pause_er'].forEach(function (k) {
         const el = document.getElementById('bt_' + k);
         if (el && el.value !== '') body[k] = Number(el.value);
     });
@@ -1063,6 +1114,7 @@ async function update() {
         // Gecmisten ogrenme paneli
         try { renderTraining(d); } catch (e) { console.error(e); }
         try { renderScanner(d); } catch (e) { console.error(e); }
+        try { renderSimLive(d); } catch (e) { console.error(e); }
         try { renderBacktest(d); } catch (e) { console.error(e); }
 
         // Ogrenme durumu

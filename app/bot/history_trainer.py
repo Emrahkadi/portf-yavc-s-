@@ -33,13 +33,17 @@ import numpy as np
 from config import Config
 from bot.grid_engine import GridEngine
 from bot.learning import OnlineLearner
+from bot import regime
 from bot.logger import log
 
 
 TIMEFRAME = '5m'
 TF_MS = 5 * 60 * 1000
 CANDLES_PER_HOUR = 12
-LOOKBACK_STEPS = [2, 3, 5, 7, 10, 14]
+LOOKBACK_STEPS = [2, 3, 5, 7, 10, 14, 21, 30]
+
+
+RISK_KEYS = ('stop_pct', 'cooldown_min', 'max_hold_h', 'trend_pause_er', 'max_positions')
 
 
 def _cfg(name, default):
@@ -50,9 +54,11 @@ class HistoryTrainer:
 
     RANGE_CANDIDATES = [3.0, 4.0, 5.0, 6.0, 8.0]
     LEVEL_CANDIDATES = [4, 5, 6, 7]
-    STOP_CANDIDATES = [1.0, 2.0, 4.0]          # GRID_STOP_LOSS_PCT (+ grid yari genisligi)
-    COOLDOWN_CANDIDATES = [0.0, 120.0, 360.0]  # dakika
+    STOP_CANDIDATES = [0.5, 1.0, 2.0, 4.0]     # GRID_STOP_LOSS_PCT (+ grid yari genisligi)
+    COOLDOWN_CANDIDATES = [0.0, 360.0]         # dakika
+    MAXPOS_CANDIDATES = [1, 2]                 # ayni anda acik pozisyon
     HOLD_CANDIDATES = [12.0, 24.0]             # saat
+    TREND_PAUSE_CANDIDATES = [0.0, 0.45, 0.6]  # trend durdurma ER esigi (0 = kapali)
 
     def __init__(self, symbol, futures=True, fee_rate=None, client=None):
         self.symbol = symbol
@@ -72,6 +78,12 @@ class HistoryTrainer:
         self.stop_cooldown_min = float(_cfg('STOP_COOLDOWN_MINUTES', 120) or 0)
         self.trend_period = int(_cfg('TREND_EMA_PERIOD', 96))
         self.trend_threshold = float(_cfg('TREND_THRESHOLD_PCT', 0.5)) / 100.0
+        self.trend_pause_er = float(_cfg('TREND_PAUSE_ER', 0) or 0)
+        self.trend_pause_move = float(_cfg('TREND_PAUSE_MOVE_PCT', 1.5))
+        self.trend_pause_bars = int(_cfg('TREND_PAUSE_LOOKBACK', 16))
+        self.shock_pct = float(_cfg('SHOCK_PCT', 1.5) or 0)
+        self.shock_pause_min = float(_cfg('SHOCK_PAUSE_MINUTES', 30) or 0)
+        self._last_data = None
         # Gostergeler (trend EMA'si 96 x 15m = 24 saat) icin isinma suresi
         self.warmup_hours = max(8.0, self.trend_period * 0.25 + 2)
         self.progress = ''
@@ -187,13 +199,17 @@ class HistoryTrainer:
         risk = dict(risk or {})
         cool_min = float(risk.get('cooldown_min', self.stop_cooldown_min) or 0)
         hold_h = float(risk.get('max_hold_h', self.max_hold_h) or 0)
+        pause_er = float(risk.get('trend_pause_er', self.trend_pause_er) or 0)
+        max_pos = int(risk.get('max_positions') or self.max_positions)
+        shock_until = 0.0
+        pauses = {'trend': 0, 'shock': 0}
         eng = GridEngine()
         eng.quiet = True
         if risk.get('stop_pct') is not None:
             eng.stop_loss_pct = float(risk['stop_pct'])
         eng.spot_mode = not self.futures
         eng.fee_rate = self.fee_rate
-        eng.max_open_positions = self.max_positions
+        eng.max_open_positions = max_pos
         fee2 = self.fee_rate * 2 * 100
         thr = self.trend_threshold
 
@@ -239,6 +255,22 @@ class HistoryTrainer:
                         close(lv, lv.position.get('tp_eff') or lv.position.get('tp') or px, 'TP', i)
                 if not acts['to_open']:
                     continue
+                # Trend durdurma / ani hareket (canli botla ayni kural)
+                if pause_er > 0 or self.shock_pct > 0:
+                    if now_s < shock_until:
+                        pauses['shock'] += 1
+                        continue
+                    lo15 = max(0, i15 - self.trend_pause_bars - 1)
+                    g = regime.check(closes15[lo15:i15], px, lookback=self.trend_pause_bars,
+                                     er_min=pause_er, move_min=self.trend_pause_move,
+                                     shock_pct=self.shock_pct)
+                    if g['shock'] and self.shock_pause_min > 0:
+                        shock_until = now_s + self.shock_pause_min * 60
+                        pauses['shock'] += 1
+                        continue
+                    if g['trend']:
+                        pauses['trend'] += 1
+                        continue
                 open_n = len(eng.get_open_levels())
                 ok, _, _ = eng.is_step_profitable()
                 # Canli trend filtresi (EMA, 15m): trende karsi acilis yok
@@ -250,7 +282,7 @@ class HistoryTrainer:
                     elif px > e * (1 + thr) and e > ep:
                         direction = 'up'
                 for lv in acts['to_open']:
-                    if not ok or open_n >= self.max_positions or lv.is_open:
+                    if not ok or open_n >= max_pos or lv.is_open:
                         continue
                     if (direction == 'down' and lv.side == 'buy') or (direction == 'up' and lv.side == 'sell'):
                         continue
@@ -270,7 +302,7 @@ class HistoryTrainer:
         last_c = candles[end - 1][4]
         for lv in eng.get_open_levels():
             close(lv, last_c, 'END', end - 1)
-        return {'closes': closes, 'samples': samples}
+        return {'closes': closes, 'samples': samples, 'pauses': pauses}
 
     @staticmethod
     def _summary(closes):
@@ -336,6 +368,27 @@ class HistoryTrainer:
         return closes15, map15, ema
 
     # ------------------------------------------------------ ana akis
+    def recent_check(self, params, hours=24):
+        """
+        Son `hours` saati verilen ayarla simule et (run() sonrasi, ayni veriyle).
+        Canli sonucla karsilastirmak icin: donem sonunda acik kalanlar sayilmaz
+        (canlida da henuz kapanmadilar).
+        """
+        if not self._last_data or not params:
+            return None
+        candles, ctx = self._last_data
+        warm = int(self.warmup_hours * CANDLES_PER_HOUR)
+        start = max(warm, len(candles) - int(hours * CANDLES_PER_HOUR))
+        if start >= len(candles) - 1:
+            return None
+        sim = self.simulate(candles, start, len(candles), float(params['range_pct']), int(params['levels']),
+                            ctx, risk={k: params[k] for k in RISK_KEYS if params.get(k) is not None})
+        closes = [c for c in sim['closes'] if c[2] != 'END']
+        tot = self._summary(closes)
+        return {'from_ts': int(candles[start][0]), 'to_ts': int(candles[-1][0]),
+                'sim_net': tot['net_pct'], 'sim_trades': tot['trades'], 'sim_stops': tot['stops'],
+                'sim_win_rate': tot['win_rate']}
+
     def backtest(self, days, params):
         """
         Panelden istenen tek ayarli geriye donuk test.
@@ -350,6 +403,8 @@ class HistoryTrainer:
             'stop_pct': max(0.2, min(20.0, float(p.get('stop_pct') or _cfg('GRID_STOP_LOSS_PCT', 4.0)))),
             'cooldown_min': max(0.0, min(1440.0, float(p.get('cooldown_min', self.stop_cooldown_min) or 0))),
             'max_hold_h': max(0.0, min(168.0, float(p.get('max_hold_h', self.max_hold_h) or 0))),
+            'trend_pause_er': max(0.0, min(1.0, float(p.get('trend_pause_er', self.trend_pause_er) or 0))),
+            'max_positions': max(1, min(5, int(p.get('max_positions') or self.max_positions))),
         }
         base = {'ran_at': datetime.now().isoformat(timespec='seconds'), 'symbol': self.symbol,
                 'days': days, 'params': dict(risk, range_pct=rp, levels=lv), 'fee_rate': self.fee_rate}
@@ -373,7 +428,7 @@ class HistoryTrainer:
                 daily[day] = round(daily.get(day, 0.0) + net, 3)
             first, last = candles[warm][4], candles[-1][4]
             return dict(base, ok=True, duration_s=round(time.time() - t0, 1),
-                        summary=tot, equity=eq[-400:], reasons=reasons,
+                        summary=tot, equity=eq[-400:], reasons=reasons, pauses=sim.get('pauses'),
                         daily=[[d, v] for d, v in sorted(daily.items())],
                         hold_pct=round((last / first - 1) * 100, 2) if first else 0.0)
         except Exception as exc:  # ag / borsa hatasi
@@ -394,6 +449,8 @@ class HistoryTrainer:
             'stop_pct': float(current.get('stop_pct', _cfg('GRID_STOP_LOSS_PCT', 4.0))),
             'cooldown_min': float(current.get('cooldown_min', self.stop_cooldown_min)),
             'max_hold_h': float(current.get('max_hold_h', self.max_hold_h)),
+            'trend_pause_er': float(current.get('trend_pause_er', self.trend_pause_er)),
+            'max_positions': int(current.get('max_positions') or self.max_positions),
         }
         ranges = sorted(set(self.RANGE_CANDIDATES + [max(self.min_range, cur_key[0])]))
         level_opts = sorted(set(self.LEVEL_CANDIDATES + [cur_key[1]]))
@@ -432,6 +489,7 @@ class HistoryTrainer:
                     'ran_at': datetime.now().isoformat(timespec='seconds')}, []
 
         ctx = self._build_ctx(candles)
+        self._last_data = (candles, ctx)
         now_reg = regimes[-1]['regime']
         k = len(segs)
         start = segs[0][0]
@@ -451,7 +509,8 @@ class HistoryTrainer:
         results = {}
 
         def evaluate(rp, lv, risk):
-            key = (rp, lv, risk['stop_pct'], risk['cooldown_min'], risk['max_hold_h'])
+            risk = {k: risk[k] for k in RISK_KEYS}
+            key = (rp, lv) + tuple(risk[k] for k in RISK_KEYS)
             if key in results:
                 return results[key]
             sim = self.simulate(candles, start, len(candles), rp, lv, ctx, risk=risk)
@@ -460,8 +519,7 @@ class HistoryTrainer:
             score = sum(per[j]['net_pct'] * seg_w[j] for j in range(k)) - 0.5 * tot['max_dd']
             h = k // 2
             results[key] = dict(tot, range_pct=rp, levels=lv, score=round(score, 3), per=per,
-                                stop_pct=risk['stop_pct'], cooldown_min=risk['cooldown_min'],
-                                max_hold_h=risk['max_hold_h'],
+                                **risk,
                                 first_half=round(sum(p['net_pct'] for p in per[:h]), 3),
                                 second_half=round(sum(p['net_pct'] for p in per[h:]), 3))
             return results[key]
@@ -479,8 +537,25 @@ class HistoryTrainer:
         for st_pct in self.STOP_CANDIDATES:
             for cool in self.COOLDOWN_CANDIDATES:
                 for hold in self.HOLD_CANDIDATES:
-                    evaluate(best_grid['range_pct'], best_grid['levels'],
-                             {'stop_pct': st_pct, 'cooldown_min': cool, 'max_hold_h': hold})
+                    for mp in self.MAXPOS_CANDIDATES:
+                        evaluate(best_grid['range_pct'], best_grid['levels'],
+                                 {'stop_pct': st_pct, 'cooldown_min': cool, 'max_hold_h': hold,
+                                  'trend_pause_er': env_risk['trend_pause_er'], 'max_positions': mp})
+        # 3. asama: en iyi risk ayari icin trend durdurma esigi
+        self.progress = 'trend durdurma deneniyor'
+        pool = [r for r in results.values() if r['trades'] >= min_tr] or list(results.values())
+        best_risk = max(pool, key=lambda r: r['score'])
+        for er in self.TREND_PAUSE_CANDIDATES:
+            evaluate(best_risk['range_pct'], best_risk['levels'],
+                     dict({k: best_risk[k] for k in RISK_KEYS}, trend_pause_er=er))
+        # 4. asama: bulunan risk ayariyla grid genisligi / seviye yeniden secilir
+        # (1. asama .env riskiyle yapildi; stop degisince en iyi grid de degisebilir)
+        self.progress = 'grid yeni risk ayariyla tekrar deneniyor'
+        pool = [r for r in results.values() if r['trades'] >= min_tr] or list(results.values())
+        best_r2 = max(pool, key=lambda r: r['score'])
+        for rp in ranges:
+            for lv in level_opts:
+                evaluate(rp, lv, {k: best_r2[k] for k in RISK_KEYS})
 
         pool = [r for r in results.values() if r['trades'] >= min_tr] or list(results.values())
         best = max(pool, key=lambda r: r['score'])
@@ -501,15 +576,18 @@ class HistoryTrainer:
                                  '- sansa bagli olabilir, mevcut ayar korunuyor').format(
                 best['first_half'], best['second_half'])
         else:
-            apply, why = True, 'skor {0:+.2f} -> {1:+.2f}, iki yarida da tutarli (%{2:+.2f} / %{3:+.2f})'.format(
-                baseline['score'], best['score'], best['first_half'], best['second_half'])
+            both_pos = best['first_half'] > 0 and best['second_half'] > 0
+            apply, why = True, 'skor {0:+.2f} -> {1:+.2f}, {2} (%{3:+.2f} / %{4:+.2f})'.format(
+                baseline['score'], best['score'],
+                'iki yarida da karda' if both_pos else 'iki yarida da mevcut ayardan iyi',
+                best['first_half'], best['second_half'])
 
         chosen = best if apply else baseline
         # ML ornekleri: secilen ayarla (botun gercekte oynayacagi)
         self.progress = 'ogrenme ornekleri cikariliyor'
         samples = self.simulate(candles, start, len(candles), chosen['range_pct'], chosen['levels'],
                                 ctx, collect=True,
-                                risk={x: chosen[x] for x in ('stop_pct', 'cooldown_min', 'max_hold_h')})['samples']
+                                risk={x: chosen[x] for x in RISK_KEYS})['samples']
 
         def _seg_row(j, a, b):
             best_j = max(results.values(), key=lambda r: r['per'][j]['net_pct'])
@@ -526,7 +604,8 @@ class HistoryTrainer:
         def _strip(r):
             return {x: r[x] for x in ('range_pct', 'levels', 'score', 'net_pct', 'trades',
                                       'win_rate', 'max_dd', 'stops', 'stop_pct', 'cooldown_min',
-                                      'max_hold_h', 'first_half', 'second_half')}
+                                      'max_hold_h', 'trend_pause_er', 'max_positions', 'first_half',
+                                      'second_half')}
 
         top = sorted(results.values(), key=lambda r: r['score'], reverse=True)[:8]
         sim_usdt = self.order_usdt / 100.0
@@ -559,5 +638,7 @@ class HistoryTrainer:
                  "net %{6} ({7} islem, kazanma %{8}) - {9}".format(
                      days, k, len(results), report['duration_s'], chosen['range_pct'],
                      chosen['levels'], chosen['net_pct'], chosen['trades'], chosen['win_rate'], why,
-                     chosen['stop_pct'], chosen['cooldown_min'], chosen['max_hold_h']))
+                     chosen['stop_pct'], chosen['cooldown_min'], chosen['max_hold_h'])
+                 + " , en fazla {0} pozisyon, trend durdurma {1}".format(
+                     chosen['max_positions'], chosen['trend_pause_er'] or 'kapali'))
         return report, samples

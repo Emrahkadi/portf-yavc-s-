@@ -15,7 +15,7 @@ import gc
 import traceback
 import signal
 import atexit
-from datetime import datetime
+from datetime import datetime, timezone
 
 try:
     import psutil
@@ -214,6 +214,7 @@ from bot.adaptive import AdaptiveEngine
 from bot.learning import OnlineLearner
 from bot.history_trainer import HistoryTrainer
 from bot.scanner import CoinScanner
+from bot import regime as regime_guard
 from bot.grid_engine import GridEngine
 from bot.database import get_db
 from bot.trailing import MultiTakeProfit
@@ -339,6 +340,7 @@ class TradingBot:
         self._chart_trades_cache = (0.0, [])
         self.scan_report = {}
         self.backtest_report = {}
+        self.sim_live = []
         self._bt_thread = None
         self._bt_trainer = None
         try:
@@ -349,6 +351,9 @@ class TradingBot:
                 val = (self.db.get_model_state(key) if self.db else None) or {}
                 if isinstance(val, dict):
                     setattr(self, attr, val)
+            val = (self.db.get_model_state('sim_vs_live') if self.db else None) or []
+            if isinstance(val, list):
+                self.sim_live = val
         except Exception:
             pass
         self.multi_symbol = MultiSymbolManager(symbols=Config.TRADING_SYMBOLS,
@@ -425,6 +430,8 @@ class TradingBot:
 
         # Egitimin sectigi stop mesafesi (yeni acilan pozisyonlara uygulanir)
         self.grid_engine.stop_loss_pct = self._trained('stop_pct', None)
+        self.grid_engine.max_open_positions = int(self._trained(
+            'max_positions', getattr(Config, 'MAX_GRID_POSITIONS', self.grid_engine.max_open_positions)))
         if Config.DYNAMIC_GRID and price > 0:
             # Egitimin sectigi grid genisligi (yoksa .env ayari)
             self.analyzer.range_override_pct = (getattr(self, 'trained_params', None) or {}).get('range_pct')
@@ -1268,6 +1275,7 @@ class TradingBot:
                 # Gecmis grafikten egitim (arka planda, gerektiginde)
                 self._maybe_start_training()
                 self._maybe_start_backtest()
+                self._maybe_daily_summary()
 
                 if self.paused:
                     time.sleep(loop_delay)
@@ -2083,6 +2091,8 @@ class TradingBot:
             scanner=self._safe_panel('scanner', lambda: self.scan_report, default={}),
             backtest=self._safe_panel('backtest', self._backtest_status, default={}),
             side_block=self._safe_panel('side_block', self._side_block_status, default={}),
+            regime=self._safe_panel('regime', self._regime_status, default={}),
+            sim_live=self._safe_panel('sim_live', self._sim_live_status, default={}),
             chart_trades=self._safe_panel('chart_trades', self._chart_trades, default=[]),
             db_events=self._safe_panel(
                 'db_events',
@@ -2311,8 +2321,11 @@ class TradingBot:
             actions['to_open'] = []
         elif actions['to_open']:
             self._refresh_trend_filter()
+            # Guclu trend / ani hareket: grid yeni pozisyon acmaz (stoplar ve hedefler calisir)
+            if self._regime_blocks(price):
+                actions['to_open'] = []
 
-        max_positions = int(getattr(Config, 'MAX_GRID_POSITIONS', 2))
+        max_positions = int(self._trained('max_positions', getattr(Config, 'MAX_GRID_POSITIONS', 2)))
         open_count = sum(1 for lv in self.grid_engine.levels if lv.is_open)
         remaining_slots = max(0, max_positions - open_count)
         self._grid_slots = remaining_slots
@@ -3728,9 +3741,11 @@ class TradingBot:
     def _params_from_choice(ch):
         """Egitim raporundaki secimi canli ayarlara cevirir (risk alanlari opsiyonel)."""
         out = {'range_pct': float(ch['range_pct']), 'levels': int(ch['levels'])}
-        for key in ('stop_pct', 'cooldown_min', 'max_hold_h'):
+        for key in ('stop_pct', 'cooldown_min', 'max_hold_h', 'trend_pause_er'):
             if ch.get(key) is not None:
                 out[key] = float(ch[key])
+        if ch.get('max_positions'):
+            out['max_positions'] = int(ch['max_positions'])
         return out
 
     def _trained(self, key, default):
@@ -3747,7 +3762,9 @@ class TradingBot:
             current = {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS),
                        'stop_pct': float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0)),
                        'cooldown_min': float(getattr(Config, 'STOP_COOLDOWN_MINUTES', 120) or 0),
-                       'max_hold_h': float(getattr(Config, 'MAX_HOLD_HOURS', 24) or 0)}
+                       'max_hold_h': float(getattr(Config, 'MAX_HOLD_HOURS', 24) or 0),
+                       'trend_pause_er': float(getattr(Config, 'TREND_PAUSE_ER', 0) or 0),
+                       'max_positions': int(getattr(Config, 'MAX_GRID_POSITIONS', 2))}
             report, samples = self._trainer.run(current)
             if not report.get('ok'):
                 self._train_error = report.get('error')
@@ -3762,6 +3779,10 @@ class TradingBot:
             else:
                 self.trained_params = None
             report['applied'] = self.trained_params is not None
+            try:
+                report['sim_vs_live'] = self._record_sim_vs_live(self._trainer, self.trained_params or current)
+            except Exception as e:
+                log.warning("[SIM-GERCEK] Karsilastirma yapilamadi: {0}".format(e))
             self.training_report = report
             self._train_error = None
             if self.db:
@@ -3779,6 +3800,174 @@ class TradingBot:
         finally:
             self._trainer = None
         self._run_scanner()
+
+    # ------------------------------------------------------------------
+    # PIYASA DURUMU KORUMASI (trend durdurma / ani hareket) - bot/regime.py
+    # ------------------------------------------------------------------
+    def _regime_closes(self):
+        """Tamamlanmis 15 dk kapanislari (60 sn onbellek)."""
+        ts, closes = getattr(self, '_regime_cache', (0.0, []))
+        if time.time() - ts < 60 and closes:
+            return closes
+        try:
+            n = int(getattr(Config, 'TREND_PAUSE_LOOKBACK', 16)) + 4
+            ohlcv = self.exchange.get_ohlcv(self.trading_symbol, '15m', n) or []
+            closes = [float(c[4]) for c in ohlcv[:-1] if c and c[4]]   # son mum kapanmadi
+        except Exception as e:
+            log.warning("[REJIM] Mum verisi alinamadi: {0}".format(e))
+            closes = closes or []
+        self._regime_cache = (time.time(), closes)
+        return closes
+
+    def _regime_blocks(self, price):
+        """True -> yeni acilis yok (guclu trend ya da ani hareket)."""
+        now = time.time()
+        er_min = float(self._trained('trend_pause_er', getattr(Config, 'TREND_PAUSE_ER', 0)) or 0)
+        shock_pct = float(getattr(Config, 'SHOCK_PCT', 1.5) or 0)
+        if er_min <= 0 and shock_pct <= 0:
+            self._regime_state = {}
+            return False
+        if now < getattr(self, '_shock_until', 0):
+            return True
+        closes = self._regime_closes()
+        if len(closes) < 2:
+            return False
+        g = regime_guard.check(closes, price, lookback=int(getattr(Config, 'TREND_PAUSE_LOOKBACK', 16)),
+                               er_min=er_min, move_min=float(getattr(Config, 'TREND_PAUSE_MOVE_PCT', 1.5)),
+                               shock_pct=shock_pct)
+        g['er_min'] = er_min
+        self._regime_state = g
+        pause_min = float(getattr(Config, 'SHOCK_PAUSE_MINUTES', 30) or 0)
+        if g['shock'] and pause_min > 0:
+            self._shock_until = now + pause_min * 60
+            log.warning("[REJIM] Ani hareket %{0:.2f} - {1:.0f} dk yeni acilis yok".format(g['jump_pct'], pause_min))
+            return True
+        if g['trend']:
+            key = 'up' if g['move_pct'] > 0 else 'down'
+            if getattr(self, '_regime_logged', None) != key:
+                log.info("[REJIM] Guclu {0} trend (%{1:+.2f}, verim {2:.2f}) - grid yeni acilis yapmiyor".format(
+                    'YUKARI' if key == 'up' else 'ASAGI', g['move_pct'], g['er']))
+                self._regime_logged = key
+            return True
+        self._regime_logged = None
+        return False
+
+    def _regime_status(self):
+        g = dict(getattr(self, '_regime_state', None) or {})
+        left = getattr(self, '_shock_until', 0) - time.time()
+        g['shock_left_min'] = round(left / 60, 1) if left > 0 else 0
+        g['paused'] = ('shock' if left > 0 else ('trend' if g.get('trend') else None))
+        g['move_min'] = float(getattr(Config, 'TREND_PAUSE_MOVE_PCT', 1.5))
+        return g
+
+    # ------------------------------------------------------------------
+    # SIMULASYON <-> GERCEK karsilastirmasi ve GUNLUK OZET
+    # ------------------------------------------------------------------
+    def _live_window(self, from_ms, to_ms):
+        """Pencerede kapanan canli islemler: islem basina net % toplami (simulasyonla ayni olcu)."""
+        rows = self.db.closed_bot_trades_between(self.trading_symbol, from_ms, to_ms) if self.db else []
+        pcts = []
+        for r in rows:
+            notional = r['price'] * r['amount']
+            if notional > 0:
+                pcts.append(r['profit'] / notional * 100)
+        return {'live_net': round(sum(pcts), 3), 'live_trades': len(pcts),
+                'live_usdt': round(sum(r['profit'] for r in rows), 4),
+                'live_stops': sum(1 for r in rows if 'STOP' in r['reason'].upper()),
+                'live_win_rate': round(sum(1 for p in pcts if p > 0) / len(pcts) * 100, 1) if pcts else 0.0}
+
+    def _record_sim_vs_live(self, trainer, params):
+        """Son egitim araligini aktif ayarla simule et, canliyla karsilastir, gecmise ekle."""
+        hist = list(getattr(self, 'sim_live', None) or [])
+        hours = float(getattr(Config, 'HISTORY_TRAINING_INTERVAL_HOURS', 6))
+        if hist:
+            gap_h = (time.time() * 1000 - hist[-1]['to_ts']) / 3600000.0
+            hours = max(1.0, min(24.0, gap_h))
+        chk = trainer.recent_check(params, hours=hours)
+        if not chk:
+            return None
+        entry = dict(chk, **self._live_window(chk['from_ts'], chk['to_ts']))
+        entry['hours'] = round(hours, 1)
+        entry['params'] = {k: params.get(k) for k in ('range_pct', 'levels')}
+        if hist and entry['from_ts'] < hist[-1]['to_ts']:
+            entry['from_ts'] = hist[-1]['to_ts']
+        hist.append(entry)
+        self.sim_live = hist[-60:]
+        if self.db:
+            try:
+                self.db.set_model_state('sim_vs_live', self.sim_live)
+            except Exception:
+                pass
+        log.info("[SIM-GERCEK] Son {0:.0f} sa: simulasyon %{1:+.2f} ({2} islem) / gercek %{3:+.2f} ({4} islem)".format(
+            hours, entry['sim_net'], entry['sim_trades'], entry['live_net'], entry['live_trades']))
+        return entry
+
+    def _sim_live_status(self):
+        hist = list(getattr(self, 'sim_live', None) or [])
+        if not hist:
+            return {}
+        tot = {k: round(sum(h.get(k) or 0 for h in hist), 3)
+               for k in ('sim_net', 'live_net', 'sim_trades', 'live_trades', 'live_usdt')}
+        tot['windows'] = len(hist)
+        tot['hours'] = round(sum(h.get('hours') or 0 for h in hist), 1)
+        return {'total': tot, 'recent': hist[-8:]}
+
+    def _maybe_daily_summary(self):
+        hour = int(getattr(Config, 'DAILY_SUMMARY_HOUR_UTC', 20))
+        if hour < 0 or not self.db:
+            return
+        now = datetime.now(timezone.utc)
+        if now.hour < hour:
+            return
+        today = now.strftime('%Y-%m-%d')
+        if getattr(self, '_summary_sent_for', None) == today:
+            return
+        try:
+            if self.db.get_sync_state('daily_summary_date') == today:
+                self._summary_sent_for = today
+                return
+            # once isaretle: devir aninda iki surec ayni ozeti gondermesin
+            self.db.set_sync_state('daily_summary_date', today)
+            self._summary_sent_for = today
+            msg = self._daily_summary_text()
+            get_notifier().send(msg)
+            log.info("[OZET] Gunluk ozet hazirlandi")
+        except Exception as e:
+            log.warning("[OZET] Gunluk ozet gonderilemedi: {0}".format(e))
+
+    def _daily_summary_text(self):
+        to_ms = int(time.time() * 1000)
+        w = self._live_window(to_ms - 24 * 3600 * 1000, to_ms)
+        snap = {}
+        try:
+            snap = state.get() or {}
+        except Exception:
+            snap = {}
+        lines = ["<b>📊 Günlük Özet — {0}</b>".format(self.trading_symbol.split(':')[0])]
+        lines.append("Son 24 saat: <b>{0:+.2f} USDT</b> · {1} işlem · kazanma %{2:.0f} · {3} stop".format(
+            w['live_usdt'], w['live_trades'], w['live_win_rate'], w['live_stops']))
+        if snap.get('balance') is not None:
+            lines.append("Bakiye: {0:.2f} USDT".format(float(snap.get('balance') or 0)))
+        open_lv = self.grid_engine.get_open_levels() if getattr(self, 'grid_engine', None) else []
+        if open_lv:
+            lines.append("Açık: " + ", ".join("{0} @ {1}".format(
+                'Long' if lv.side == 'buy' else 'Short', round_price(lv.position.get('price'))) for lv in open_lv))
+        tp = self.trained_params
+        rep = self.training_report or {}
+        if tp:
+            lines.append("Eğitimin ayarı: grid %{0} × {1}, stop %{2}".format(
+                tp.get('range_pct'), tp.get('levels'), tp.get('stop_pct', '-')))
+        elif rep.get('apply_reason'):
+            lines.append("Eğitim: {0}".format(rep['apply_reason']))
+        sl = self._sim_live_status().get('total')
+        if sl:
+            lines.append("Simülasyon↔gerçek ({0:.0f} sa): %{1:+.2f} / %{2:+.2f}".format(
+                sl['hours'], sl['sim_net'], sl['live_net']))
+        sc = (self.scan_report or {}).get('coins') or []
+        if sc:
+            lines.append("Tarayıcı önerisi: " + ", ".join(
+                "{0} ({1})".format(c['symbol'].split('/')[0], c['score']) for c in sc[:3]))
+        return "\n".join(lines)
 
     # ------------------------------------------------------------------
     # COIN TARAYICI (oneri) ve PANELDEN BACKTEST
@@ -3869,7 +4058,9 @@ class TradingBot:
             'env_params': {'range_pct': float(Config.GRID_PERCENT_RANGE), 'levels': int(Config.GRID_LEVELS),
                            'stop_pct': float(getattr(Config, 'GRID_STOP_LOSS_PCT', 4.0)),
                            'cooldown_min': float(getattr(Config, 'STOP_COOLDOWN_MINUTES', 120) or 0),
-                           'max_hold_h': float(getattr(Config, 'MAX_HOLD_HOURS', 24) or 0)},
+                           'max_hold_h': float(getattr(Config, 'MAX_HOLD_HOURS', 24) or 0),
+                           'trend_pause_er': float(getattr(Config, 'TREND_PAUSE_ER', 0) or 0),
+                           'max_positions': int(getattr(Config, 'MAX_GRID_POSITIONS', 2))},
             'interval_hours': interval_h,
             'next_run_at': nxt,
         })

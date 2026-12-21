@@ -135,7 +135,7 @@ class TestHistoryTrainer(unittest.TestCase):
         tr.min_trades = 10 ** 6              # asla yetmesin -> en uzuna kadar gider
         with patch('bot.history_trainer.log'):
             rep, _ = tr.run({'range_pct': 3.0, 'levels': 5})
-        self.assertEqual(rep['lookback_days'], 14)
+        self.assertEqual(rep['lookback_days'], max(d for d in (2, 3, 5, 7, 10, 14, 21, 30) if d <= tr.max_days))
         self.assertIn('geriye', rep['lookback_reason'])
 
     def test_no_data(self):

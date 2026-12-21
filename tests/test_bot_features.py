@@ -261,6 +261,8 @@ class TestTrainerRiskSearch(unittest.TestCase):
         tr.STOP_CANDIDATES = [1.0, 4.0]
         tr.COOLDOWN_CANDIDATES = [0.0]
         tr.HOLD_CANDIDATES = [24.0]
+        tr.MAXPOS_CANDIDATES = [2]
+        tr.TREND_PAUSE_CANDIDATES = [0.0]
         with patch('bot.history_trainer.log'):
             rep, _ = tr.run({'range_pct': 3.0, 'levels': 5, 'stop_pct': 4.0, 'cooldown_min': 120,
                              'max_hold_h': 24})
@@ -367,6 +369,133 @@ class TestBacktestRequestFile(unittest.TestCase):
         bot._bt_thread.join(2)
         self.assertEqual(seen, [{'days': 3, 'levels': 5}])
         self.assertFalse(os.path.exists(os.path.join(d, '.backtest')))
+
+
+class TestRegimeGuard(unittest.TestCase):
+
+    def test_efficiency(self):
+        from bot import regime
+        self.assertAlmostEqual(regime.efficiency([1, 2, 3, 4]), 1.0)
+        self.assertAlmostEqual(regime.efficiency([1, 2, 1, 2, 1]), 0.0)
+
+    def test_trend_and_shock(self):
+        from bot import regime
+        up = [100 + i * 0.2 for i in range(20)]                 # duz %3.8 yukari
+        g = regime.check(up, up[-1] + 0.2, lookback=16, er_min=0.5, move_min=1.5, shock_pct=0)
+        self.assertTrue(g['trend'])
+        chop = [100 + (1 if i % 2 else -1) for i in range(20)]
+        g = regime.check(chop, 100, lookback=16, er_min=0.5, move_min=1.5, shock_pct=0)
+        self.assertFalse(g['trend'])
+        g = regime.check([100, 100], 102.0, er_min=0, shock_pct=1.5)
+        self.assertTrue(g['shock'])
+        self.assertFalse(regime.check([100, 100], 100.5, er_min=0, shock_pct=1.5)['shock'])
+
+    def test_sim_trend_pause_reduces_opens(self):
+        client = _FakeClient(days=4, seed_trend=-0.15)
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, fee_rate=0.0005, client=client)
+        tr.use_trend_filter = False
+        tr.shock_pct = 0
+        tr.trend_pause_move = 0.3
+        candles = client.rows
+        ctx = tr._build_ctx(candles)
+        off = tr.simulate(candles, 400, len(candles), 3.0, 5, ctx, risk={'trend_pause_er': 0})
+        on = tr.simulate(candles, 400, len(candles), 3.0, 5, ctx, risk={'trend_pause_er': 0.3})
+        self.assertGreater(on['pauses']['trend'], 0)
+        self.assertEqual(off['pauses']['trend'], 0)
+        self.assertLessEqual(len(on['closes']), len(off['closes']))
+
+    def test_sim_max_positions(self):
+        client = _FakeClient(days=4, seed_trend=-0.15)
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, fee_rate=0.0005, client=client)
+        candles = client.rows
+        ctx = tr._build_ctx(candles)
+        one = tr.simulate(candles, 400, len(candles), 3.0, 6, ctx, risk={'max_positions': 1})
+        three = tr.simulate(candles, 400, len(candles), 3.0, 6, ctx, risk={'max_positions': 3})
+        self.assertLessEqual(len(one['closes']), len(three['closes']))
+
+    def test_bot_regime_blocks_on_shock(self):
+        bot = _bot()
+        bot.exchange = MagicMock()
+        rows = [[i, 0, 0, 0, 1500.0, 0] for i in range(21)]
+        bot.exchange.get_ohlcv.return_value = rows
+        with patch('run_bot.log'), patch('run_bot.Config') as C:
+            C.TREND_PAUSE_ER = 0.0
+            C.SHOCK_PCT = 1.5
+            C.SHOCK_PAUSE_MINUTES = 30
+            C.TREND_PAUSE_LOOKBACK = 16
+            C.TREND_PAUSE_MOVE_PCT = 1.5
+            self.assertFalse(bot._regime_blocks(1501.0))
+            self.assertTrue(bot._regime_blocks(1530.0))         # %2 sicrama
+            self.assertTrue(bot._regime_blocks(1501.0))         # 30 dk bekleme devam
+        self.assertEqual(bot._regime_status()['paused'], 'shock')
+
+
+class TestSimVsLiveAndSummary(unittest.TestCase):
+
+    def test_recent_check_and_record(self):
+        tr = HistoryTrainer('ETH/USDT:USDT', futures=True, fee_rate=0.0005, client=_FakeClient())
+        tr.RANGE_CANDIDATES = [3.0]
+        tr.LEVEL_CANDIDATES = [5]
+        tr.STOP_CANDIDATES = [4.0]
+        tr.COOLDOWN_CANDIDATES = [0.0]
+        tr.HOLD_CANDIDATES = [24.0]
+        tr.MAXPOS_CANDIDATES = [2]
+        tr.TREND_PAUSE_CANDIDATES = [0.0]
+        with patch('bot.history_trainer.log'):
+            rep, _ = tr.run({'range_pct': 3.0, 'levels': 5})
+        self.assertTrue(rep['ok'])
+        bot = _bot()
+        bot.sim_live = []
+        bot.db = MagicMock()
+        bot.db.closed_bot_trades_between.return_value = [
+            {'ts': 1, 'side': 'sell', 'price': 1500.0, 'amount': 0.02, 'profit': 0.06, 'reason': 'TP'},
+            {'ts': 2, 'side': 'buy', 'price': 1500.0, 'amount': 0.02, 'profit': -0.15, 'reason': 'GRID_STOP'}]
+        with patch('run_bot.log'):
+            e = bot._record_sim_vs_live(tr, {'range_pct': 3.0, 'levels': 5})
+        self.assertEqual(e['live_trades'], 2)
+        self.assertAlmostEqual(e['live_net'], 0.2 - 0.5, places=3)
+        self.assertEqual(e['live_stops'], 1)
+        self.assertIn('sim_net', e)
+        st = bot._sim_live_status()
+        self.assertEqual(st['total']['windows'], 1)
+        bot.db.set_model_state.assert_called()
+
+    def test_daily_summary_once(self):
+        bot = _bot()
+        store = {}
+        bot.db = MagicMock()
+        bot.db.get_sync_state.side_effect = lambda k, d=None: store.get(k, d)
+        bot.db.set_sync_state.side_effect = lambda k, v: store.__setitem__(k, v)
+        bot.db.closed_bot_trades_between.return_value = []
+        bot.training_report = {}
+        bot.scan_report = {'coins': [{'symbol': 'SOL/USDT:USDT', 'score': 61.2}]}
+        bot.sim_live = []
+        sent = []
+        notifier = MagicMock()
+        notifier.send.side_effect = lambda m: sent.append(m)
+        with patch('run_bot.get_notifier', return_value=notifier), patch('run_bot.log'), \
+                patch('run_bot.Config') as C:
+            C.DAILY_SUMMARY_HOUR_UTC = 0
+            bot._maybe_daily_summary()
+            bot._summary_sent_for = None            # yeni surec gibi
+            bot._maybe_daily_summary()
+        self.assertEqual(len(sent), 1)
+        self.assertIn('SOL', sent[0])
+        self.assertIn('Günlük Özet', sent[0])
+
+    def test_db_closed_between(self):
+        from bot.database import Database
+        d = tempfile.mkdtemp()
+        db = Database(os.path.join(d, 't.sqlite'))
+        db.add_bot_trade({'symbol': 'ETH/USDT:USDT', 'side': 'sell', 'price': 1500, 'amount': 0.02,
+                          'closed': True, 'profit': 0.1, 'reason': 'TP'})
+        db.add_bot_trade({'symbol': 'ETH/USDT:USDT', 'side': 'sell', 'price': 1500, 'amount': 0.02,
+                          'closed': False, 'profit': 0})
+        now = int(time.time() * 1000)
+        rows = db.closed_bot_trades_between('ETH/USDT:USDT', now - 60000, now + 60000)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['reason'], 'TP')
+        self.assertEqual(db.closed_bot_trades_between('ETH/USDT:USDT', now + 60000, now + 120000), [])
 
 
 if __name__ == '__main__':

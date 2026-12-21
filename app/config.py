@@ -66,8 +66,8 @@ class Config:
     HISTORY_TRAINING_ENABLED = os.getenv("HISTORY_TRAINING_ENABLED", "true").lower() == "true"
     HISTORY_TRAINING_APPLY = os.getenv("HISTORY_TRAINING_APPLY", "true").lower() == "true"
     HISTORY_TRAINING_INTERVAL_HOURS = float(os.getenv("HISTORY_TRAINING_INTERVAL_HOURS", "6"))
-    HISTORY_MIN_DAYS = int(os.getenv("HISTORY_MIN_DAYS", "2"))
-    HISTORY_MAX_DAYS = int(os.getenv("HISTORY_MAX_DAYS", "14"))
+    HISTORY_MIN_DAYS = int(os.getenv("HISTORY_MIN_DAYS", "14"))
+    HISTORY_MAX_DAYS = int(os.getenv("HISTORY_MAX_DAYS", "30"))
     HISTORY_SEGMENT_HOURS = float(os.getenv("HISTORY_SEGMENT_HOURS", "12"))
     HISTORY_MIN_TRADES = int(os.getenv("HISTORY_MIN_TRADES", "40"))
 
@@ -86,6 +86,17 @@ class Config:
     # maker giris/hedef aciksa maker ile taker'in ortalamasini kullanir
     # (stop ve sure dolumu kapanislari piyasa emridir).
     MAKER_FEE_RATE = float(os.getenv("MAKER_FEE_RATE", "0.0002"))
+    # Trend durdurma: son TREND_PAUSE_LOOKBACK x 15dk'da fiyat >= MOVE_PCT
+    # hareket ettiyse ve hareket "duz" ise (verimlilik >= ER) yeni acilis yok.
+    # Egitim ER esigini (0 = kapali) kendisi secer.
+    TREND_PAUSE_ER = float(os.getenv("TREND_PAUSE_ER", "0"))
+    TREND_PAUSE_MOVE_PCT = float(os.getenv("TREND_PAUSE_MOVE_PCT", "1.5"))
+    TREND_PAUSE_LOOKBACK = int(os.getenv("TREND_PAUSE_LOOKBACK", "16"))
+    # Ani hareket: tek 15dk mumda >= SHOCK_PCT -> SHOCK_PAUSE_MINUTES yeni acilis yok.
+    SHOCK_PCT = float(os.getenv("SHOCK_PCT", "1.5"))
+    SHOCK_PAUSE_MINUTES = float(os.getenv("SHOCK_PAUSE_MINUTES", "30"))
+    # Gunluk Telegram ozeti (UTC saat; 20 = Turkiye 23:00). -1 = kapali.
+    DAILY_SUMMARY_HOUR_UTC = int(os.getenv("DAILY_SUMMARY_HOUR_UTC", "20"))
     # Coin tarayici (grid icin uygun coin onerileri).
     SCANNER_ENABLED = os.getenv("SCANNER_ENABLED", "true").lower() == "true"
     SCANNER_TOP_N = int(os.getenv("SCANNER_TOP_N", "40"))

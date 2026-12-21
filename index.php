@@ -1260,7 +1260,7 @@ if ($path === '/api/backtest') {
     $lim = [
         'days' => [1, 30], 'range_pct' => [1, 20], 'levels' => [2, 12],
         'stop_pct' => [0.2, 20], 'cooldown_min' => [0, 1440], 'max_hold_h' => [0, 168],
-        'fee_rate' => [0, 0.002],
+        'fee_rate' => [0, 0.002], 'max_positions' => [1, 5], 'trend_pause_er' => [0, 1],
     ];
     $req = [];
     foreach ($lim as $k => $r) {
@@ -1271,7 +1271,7 @@ if ($path === '/api/backtest') {
         if ($v < $r[0] || $v > $r[1]) {
             json_out(['error' => "$k {$r[0]}-{$r[1]} araliginda olmali"], 400);
         }
-        $req[$k] = in_array($k, ['days', 'levels'], true) ? (int) $v : $v;
+        $req[$k] = in_array($k, ['days', 'levels', 'max_positions'], true) ? (int) $v : $v;
     }
     $dir = dirname(CMD_FILE);
     if (!is_dir($dir)) {

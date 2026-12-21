@@ -452,6 +452,10 @@
             <div id="trainingBox" class="muted">Yükleniyor...</div>
         </div>
         <div class="card">
+            <h3>📏 Simülasyon ↔ Gerçek</h3>
+            <div id="simLiveBox" class="muted">Yükleniyor...</div>
+        </div>
+        <div class="card">
             <h3>🧪 Backtest (geçmiş veride dene)</h3>
             <div class="bt-form">
                 <label>Gün<input type="number" id="bt_days" min="1" max="30" value="7"></label>
@@ -461,6 +465,8 @@
                 <label>Soğuma (dk)<input type="number" id="bt_cooldown_min" min="0" max="1440" step="10" placeholder=".env"></label>
                 <label>En uzun tutma (sa)<input type="number" id="bt_max_hold_h" min="0" max="168" placeholder=".env"></label>
                 <label>Ücret oranı<input type="number" id="bt_fee_rate" min="0" max="0.002" step="0.0001" placeholder=".env"></label>
+                <label>En fazla pozisyon<input type="number" id="bt_max_positions" min="1" max="5" placeholder=".env"></label>
+                <label>Trend durdurma (0-1)<input type="number" id="bt_trend_pause_er" min="0" max="1" step="0.05" placeholder="0 = kapalı"></label>
             </div>
             <button class="tool-btn" id="btnBacktest" data-action="runBacktest">▶ Testi Çalıştır</button>
             <div id="backtestResult" style="margin-top:10px" class="muted">Yükleniyor...</div>

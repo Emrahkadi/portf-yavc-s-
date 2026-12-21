@@ -96,6 +96,20 @@
     .loss { color: var(--red); }
     .muted { color: var(--muted); font-size: 12px; }
     canvas { max-height: 320px; }
+    .chart-wrap { position: relative; height: 320px; }
+    .chart-wrap canvas { max-height: none; }
+    .chart-detail {
+        position: relative; display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center;
+        margin-top: 10px; padding: 10px 40px 10px 12px; font-size: 12px;
+        background: rgba(10,14,25,.7); border: 1px solid var(--border); border-radius: 10px;
+        animation: detailIn .18s ease-out;
+    }
+    .chart-detail[hidden] { display: none; }
+    .chart-detail div { display: flex; flex-direction: column; gap: 2px; }
+    .chart-detail .muted { font-size: 10px; text-transform: uppercase; letter-spacing: .4px; }
+    .chart-detail b { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .chart-detail .tool-btn { position: absolute; top: 8px; right: 8px; padding: 2px 8px; }
+    @keyframes detailIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
     .chart-head {
         display: flex; align-items: center; justify-content: space-between;
         flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
@@ -347,17 +361,18 @@
     <div class="grid">
         <div class="card">
             <div class="chart-head">
-                <h3>Fiyat Grafiği &amp; Grid Seviyeleri</h3>
+                <h3 id="chartTitle">Fiyat Grafiği</h3>
                 <div class="chart-tools">
                     <button class="tool-btn active" id="btnGrid" data-action="toggleGridLevels">Grid Seviyeleri</button>
-                    <button class="tool-btn" id="btnBuy" data-action="togglePoints" data-arg="buy">Alış</button>
-                    <button class="tool-btn" id="btnSell" data-action="togglePoints" data-arg="sell">Satış</button>
+                    <button class="tool-btn active" id="btnBuy" data-action="togglePoints" data-arg="buy">▲ Alış</button>
+                    <button class="tool-btn active" id="btnSell" data-action="togglePoints" data-arg="sell">▼ Satış</button>
                     <button class="tool-btn" data-action="resetChart">Sıfırla</button>
                 </div>
             </div>
-            <canvas id="priceChart"></canvas>
-            <div class="chart-hint">
-                💡 Grafikteki turuncu çizgiye tıklayarak o grid seviyesini gizleyebilir / gösterebilirsiniz
+            <div class="chart-wrap"><canvas id="priceChart"></canvas></div>
+            <div id="chartDetail" class="chart-detail" hidden></div>
+            <div class="chart-hint" id="chartHint">
+                ▲ alış · ▼ satış — işaretlere tıklayınca detay açılır
             </div>
         </div>
         <div class="card">

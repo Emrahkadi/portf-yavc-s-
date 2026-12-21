@@ -30,263 +30,484 @@ async function initCsrf() {
     return csrfToken;
 }
 
+// --- Grafik renkleri ---
+const C_PRICE = '#4dff9e';
+const C_BUY = '#3fb950';
+const C_SELL = '#f85149';
+const C_AMBER = '#f7931a';
+const C_BG = '#050519';
+
+// Grafikteki islem isaretleri: dataset 1 = alis (▲), dataset 2 = satis (▼).
+// markerInfo[ds][index] -> { t: islem, close: bool, posBuy: bool }
+let markerInfo = { 1: {}, 2: {} };
+let selectedMarker = null;   // { ds, index }
+let markerCount = 0;
+
+function rgba(hex, a) {
+    const h = hex.replace('#', '');
+    const r = parseInt(h.substring(0, 2), 16);
+    const g = parseInt(h.substring(2, 4), 16);
+    const b = parseInt(h.substring(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+}
+
+function escHtml(v) {
+    return String(v === undefined || v === null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function fmtPrice(p) {
+    const n = Number(p);
+    if (!isFinite(n)) return '-';
+    const dec = n >= 100 ? 2 : (n >= 1 ? 4 : 8);
+    return n.toLocaleString('tr-TR', { minimumFractionDigits: n >= 100 ? 2 : 0, maximumFractionDigits: dec });
+}
+
+function isBuySide(side) {
+    const s = String(side || '').toUpperCase();
+    return s === 'BUY' || s === 'ALIS' || s === 'AL' || s === 'LONG';
+}
+
+// Islem kaydi bir pozisyon KAPANISI mi? (side = pozisyonun yonu)
+function isCloseTrade(t) {
+    if (t.closed === true) return true;
+    if (t.closed === false) return false;
+    return /TRAIL|STOP|SL|TP|PARTIAL|KAPAT|CLOSE|EXIT/i.test(t.reason || '');
+}
+
+// Islemin turkce aciklamasi: "Short açılış", "Long kapanış" ...
+function tradeKind(t) {
+    const pos = isBuySide(t.side) ? 'Long' : 'Short';
+    return pos + (isCloseTrade(t) ? ' kapanış' : ' açılış');
+}
+
+function hmsToSec(s) {
+    const m = /(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(String(s || ''));
+    if (!m) return null;
+    return (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0));
+}
+
+/**
+ * Islem gecmisini grafik penceresine yerlestirir.
+ * Islem kayitlari sadece saat (HH:MM:SS) tasir; liste yeniden eskiye
+ * sirali oldugu icin pencerenin basindan eski ilk islemde durulur
+ * (dunku ayni saatteki islemler yanlislikla cizilmesin).
+ */
+function buildTradeMarkers(labels, prices, trades) {
+    const n = labels.length;
+    const buy = new Array(n).fill(null);
+    const sell = new Array(n).fill(null);
+    const info = { 1: {}, 2: {} };
+    let count = 0;
+    if (!n || !Array.isArray(trades) || !trades.length) return { buy, sell, info, count };
+
+    const secs = labels.map(hmsToSec);
+    const t0 = secs[0];
+    if (t0 === null) return { buy, sell, info, count };
+    const rel = s => (s - t0 + 86400) % 86400;
+    const relLabels = secs.map(s => (s === null ? null : rel(s)));
+    const span = relLabels[n - 1] || 0;
+
+    let lo = Infinity, hi = -Infinity;
+    prices.forEach(p => { if (p < lo) lo = p; if (p > hi) hi = p; });
+
+    for (const t of trades) {
+        const s = hmsToSec(t.time);
+        if (s === null) continue;
+        const r = rel(s);
+        if (r > span + 90) break;              // pencereden eski -> dur
+        const price = Number(t.price);
+        if (!(price > 0) || price < lo * 0.98 || price > hi * 1.02) continue;
+
+        let best = -1, bd = Infinity;
+        for (let i = 0; i < n; i++) {
+            if (relLabels[i] === null) continue;
+            const d = Math.abs(relLabels[i] - r);
+            if (d < bd) { bd = d; best = i; }
+        }
+        if (best < 0) continue;
+
+        const close = isCloseTrade(t);
+        const posBuy = isBuySide(t.side);
+        const execBuy = close ? !posBuy : posBuy;   // borsada gercekte yapilan islem
+        const ds = execBuy ? 1 : 2;
+        const arr = execBuy ? buy : sell;
+        // Ayni noktaya ikinci islem duserse komsu noktaya kaydir
+        let idx = best;
+        if (arr[idx] !== null) {
+            if (idx > 0 && arr[idx - 1] === null) idx -= 1;
+            else if (idx < n - 1 && arr[idx + 1] === null) idx += 1;
+        }
+        arr[idx] = price;
+        info[ds][idx] = { t: t, close: close, posBuy: posBuy };
+        count++;
+    }
+    return { buy, sell, info, count };
+}
+
+function markerRadius(ctx) {
+    const sel = selectedMarker;
+    if (sel && sel.ds === ctx.datasetIndex && sel.index === ctx.dataIndex) return 11;
+    return 7;
+}
+
+function markerFill(ctx) {
+    const m = markerInfo[ctx.datasetIndex] && markerInfo[ctx.datasetIndex][ctx.dataIndex];
+    const col = ctx.datasetIndex === 1 ? C_BUY : C_SELL;
+    return m && m.close ? C_BG : col;          // kapanis = ici bos
+}
+
 const chartData = {
     labels: [],
     datasets: [
         {
-            label: 'BTC Fiyat (USDT)',
+            label: 'Fiyat (USDT)',
             data: [],
-            borderColor: '#4dff9e',
-            backgroundColor: 'rgba(77, 255, 158, 0.08)',
+            borderColor: C_PRICE,
+            backgroundColor(ctx) {
+                const a = ctx.chart.chartArea;
+                if (!a) return rgba(C_PRICE, 0.08);
+                const g = ctx.chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
+                g.addColorStop(0, rgba(C_PRICE, 0.22));
+                g.addColorStop(1, rgba(C_PRICE, 0));
+                return g;
+            },
             borderWidth: 2,
             fill: true,
-            tension: 0.32,
+            tension: 0.3,
             pointRadius: 0,
             pointHoverRadius: 4,
-            pointHoverBackgroundColor: '#4dff9e',
-            pointHoverBorderColor: '#050519',
+            pointHoverBackgroundColor: C_PRICE,
+            pointHoverBorderColor: C_BG,
+            order: 3
+        },
+        {
+            label: 'Alış',
+            data: [],
+            showLine: false,
+            spanGaps: false,
+            pointStyle: 'triangle',
+            rotation: 0,
+            pointRadius: markerRadius,
+            pointHoverRadius: 11,
+            pointHitRadius: 12,
+            pointBackgroundColor: markerFill,
+            pointBorderColor: C_BUY,
+            pointBorderWidth: 2,
+            borderColor: C_BUY,
+            backgroundColor: C_BUY,
             order: 0
         },
         {
-            label: 'Grid Seviyeleri',
+            label: 'Satış',
             data: [],
-            borderColor: 'rgba(247, 147, 26, 0.85)',
-            backgroundColor: 'rgba(247, 147, 26, 0.10)',
-            borderWidth: 1.5,
-            borderDash: [5, 4],
-            pointRadius: 4,
-            pointHoverRadius: 7,
-            pointBackgroundColor: '#f7931a',
-            pointBorderColor: '#050519',
+            showLine: false,
+            spanGaps: false,
+            pointStyle: 'triangle',
+            rotation: 180,
+            pointRadius: markerRadius,
+            pointHoverRadius: 11,
+            pointHitRadius: 12,
+            pointBackgroundColor: markerFill,
+            pointBorderColor: C_SELL,
             pointBorderWidth: 2,
-            fill: false,
-            tension: 0,
-            order: 1
-        },
-        {
-            label: 'Alış Seviyesi',
-            data: [],
-            borderColor: '#3fb950',
-            backgroundColor: 'rgba(63, 185, 80, 0.22)',
-            pointRadius: 0,
-            pointHoverRadius: 6,
-            pointBackgroundColor: '#3fb950',
-            borderWidth: 0,
-            fill: false,
-            tension: 0,
-            order: 2
-        },
-        {
-            label: 'Satış Seviyesi',
-            data: [],
-            borderColor: '#f85149',
-            backgroundColor: 'rgba(248, 81, 73, 0.22)',
-            pointRadius: 0,
-            pointHoverRadius: 6,
-            pointBackgroundColor: '#f85149',
-            borderWidth: 0,
-            fill: false,
-            tension: 0,
-            order: 2
+            borderColor: C_SELL,
+            backgroundColor: C_SELL,
+            order: 0
         }
     ]
+};
+
+// Yuvarlatilmis etiket (pill) ciz
+function drawPill(c, x, y, text, color, align, filled) {
+    c.font = '600 10px Inter, system-ui, sans-serif';
+    const w = c.measureText(text).width + 12;
+    const h = 17;
+    const left = align === 'right' ? x - w : x;
+    const top = y - h / 2;
+    c.beginPath();
+    if (c.roundRect) c.roundRect(left, top, w, h, 5);
+    else c.rect(left, top, w, h);
+    c.fillStyle = filled ? color : 'rgba(10, 14, 25, .88)';
+    c.fill();
+    c.lineWidth = 1;
+    c.setLineDash([]);
+    c.strokeStyle = color;
+    c.stroke();
+    c.fillStyle = filled ? C_BG : color;
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    c.fillText(text, left + 6, y + 0.5);
+}
+
+// Grid seviyeleri, acik pozisyon girisleri, anlik fiyat ve imlec
+const chartOverlay = {
+    id: 'chartOverlay',
+    beforeDatasetsDraw(chart) {
+        const grid = window.__conquerorGrid || [];
+        const area = chart.chartArea;
+        const y = chart.scales.y;
+        if (!area || !y) return;
+        const c = chart.ctx;
+        c.save();
+        if (gridVisible) {
+            grid.forEach((lvl, i) => {
+                if (!lvl || levelsHidden['lvl' + i]) return;
+                const py = y.getPixelForValue(lvl.price);
+                if (py < area.top - 1 || py > area.bottom + 1) return;
+                const buy = isBuySide(lvl.side);
+                const col = buy ? C_BUY : C_SELL;
+                c.beginPath();
+                c.setLineDash(lvl.open ? [] : [6, 5]);
+                c.lineWidth = lvl.open ? 1.4 : 1;
+                c.strokeStyle = rgba(col, lvl.open ? 0.75 : 0.4);
+                c.moveTo(area.left, py);
+                c.lineTo(area.right, py);
+                c.stroke();
+                drawPill(c, area.left + 4, py,
+                    'L' + (i + 1) + ' ' + (buy ? 'AL' : 'SAT') + ' ' + fmtPrice(lvl.price), col, 'left', false);
+            });
+        }
+        // Acik pozisyonlarin giris fiyati
+        grid.forEach(lvl => {
+            if (!lvl || !lvl.open || !lvl.entry_price) return;
+            const py = y.getPixelForValue(lvl.entry_price);
+            if (py < area.top - 1 || py > area.bottom + 1) return;
+            c.beginPath();
+            c.setLineDash([2, 3]);
+            c.lineWidth = 1.2;
+            c.strokeStyle = rgba(C_AMBER, 0.9);
+            c.moveTo(area.left, py);
+            c.lineTo(area.right, py);
+            c.stroke();
+            const pnl = (lvl.pnl_pct !== null && lvl.pnl_pct !== undefined)
+                ? ' · ' + (lvl.pnl_pct >= 0 ? '+' : '') + Number(lvl.pnl_pct).toFixed(2) + '%' : '';
+            drawPill(c, area.right - 30, py,
+                (isBuySide(lvl.side) ? 'LONG' : 'SHORT') + ' @ ' + fmtPrice(lvl.entry_price) + pnl,
+                C_AMBER, 'right', false);
+        });
+        c.restore();
+    },
+    afterDatasetsDraw(chart) {
+        const area = chart.chartArea;
+        if (!area) return;
+        const c = chart.ctx;
+        c.save();
+        // Dikey imlec cizgisi
+        const active = chart.tooltip && chart.tooltip.getActiveElements
+            ? chart.tooltip.getActiveElements() : [];
+        if (active.length) {
+            const x = active[0].element.x;
+            c.beginPath();
+            c.moveTo(x, area.top);
+            c.lineTo(x, area.bottom);
+            c.lineWidth = 1;
+            c.setLineDash([4, 4]);
+            c.strokeStyle = rgba(C_PRICE, 0.45);
+            c.stroke();
+        }
+        // Secili isaretin etrafina halka
+        if (selectedMarker) {
+            const meta = chart.getDatasetMeta(selectedMarker.ds);
+            const el = meta && meta.data[selectedMarker.index];
+            if (el && !meta.hidden && isFinite(el.x) && isFinite(el.y)) {
+                c.beginPath();
+                c.setLineDash([]);
+                c.lineWidth = 2;
+                c.strokeStyle = 'rgba(255,255,255,.85)';
+                c.arc(el.x, el.y, 16, 0, Math.PI * 2);
+                c.stroke();
+            }
+        }
+        // Anlik fiyat etiketi (sag kenar)
+        const ds0 = chart.getDatasetMeta(0);
+        const last = ds0 && ds0.data && ds0.data[ds0.data.length - 1];
+        const data = chart.data.datasets[0].data;
+        if (last && data.length && isFinite(last.y)) {
+            c.beginPath();
+            c.setLineDash([1, 3]);
+            c.lineWidth = 1;
+            c.strokeStyle = rgba(C_PRICE, 0.6);
+            c.moveTo(area.left, last.y);
+            c.lineTo(area.right, last.y);
+            c.stroke();
+            c.beginPath();
+            c.setLineDash([]);
+            c.fillStyle = C_PRICE;
+            c.arc(last.x, last.y, 3.5, 0, Math.PI * 2);
+            c.fill();
+            // Fiyat etiketi sag eksenin ustune (borsa grafiklerindeki gibi)
+            drawPill(c, area.right + 2, last.y, fmtPrice(data[data.length - 1]), C_PRICE, 'left', true);
+        }
+        c.restore();
+    }
 };
 
 function initChart() {
     const ctx = document.getElementById('priceChart');
     if (!ctx || typeof Chart === 'undefined') return;
 
-    // Plugin: crosshair (dikey imleç cizgisi)
-    const crosshair = {
-        id: 'crosshair',
-        afterDatasetsDraw(chart) {
-            const active = chart.tooltip && chart.tooltip.getActiveElements
-                ? chart.tooltip.getActiveElements() : [];
-            if (!active.length) return;
-            const x = active[0].element.x;
-            const { top, bottom } = chart.chartArea;
-            const c = chart.ctx;
-            c.save();
-            c.beginPath();
-            c.moveTo(x, top);
-            c.lineTo(x, bottom);
-            c.lineWidth = 1;
-            c.setLineDash([4, 4]);
-            c.strokeStyle = 'rgba(77, 255, 158, 0.45)';
-            c.stroke();
-            c.restore();
-        }
-    };
-
     priceChart = new Chart(ctx.getContext('2d'), {
         type: 'line',
         data: chartData,
-        plugins: [crosshair],
+        plugins: [chartOverlay],
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 350 },
+            animation: { duration: 300 },
             interaction: { mode: 'index', intersect: false },
+            layout: { padding: { top: 6, right: 4 } },
             plugins: {
-                legend: {
-                    display: true,
-                    position: 'top',
-                    align: 'end',
-                    labels: {
-                        color: '#8b98a9',
-                        usePointStyle: true,
-                        pointStyle: 'line',
-                        boxWidth: 24,
-                        font: { size: 11 }
-                    },
-                    onClick(e, item) {
-                        // "Grid Seviyeleri" legendine tiklaninca gizle/goster
-                        if (item.datasetIndex === 1) {
-                            gridVisible = !gridVisible;
-                            updateChart(window.__lastState || {});
-                            showToast(gridVisible
-                                ? 'Grid seviyeleri gösteriliyor'
-                                : 'Grid seviyeleri gizlendi');
-                        }
-                    }
-                },
+                legend: { display: false },
                 tooltip: {
                     backgroundColor: 'rgba(10, 14, 25, .95)',
                     borderColor: 'rgba(77, 255, 158, .3)',
                     borderWidth: 1,
-                    titleColor: '#4dff9e',
+                    titleColor: C_PRICE,
                     bodyColor: '#e6edf3',
                     padding: 10,
                     cornerRadius: 8,
-                    displayColors: true,
+                    displayColors: false,
+                    filter(item) {
+                        return item.parsed && item.parsed.y !== null && item.parsed.y !== undefined;
+                    },
                     callbacks: {
-                        label(ctx) {
-                            if (ctx.parsed.y === null) return null;
-                            const price = ctx.parsed.y.toLocaleString('tr-TR', {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2
-                            });
-                            if (ctx.datasetIndex === 1) {
-                                return ctx.dataset.label + ': $' + price;
+                        label(item) {
+                            const price = '$' + fmtPrice(item.parsed.y);
+                            if (item.datasetIndex === 0) return 'Fiyat: ' + price;
+                            const m = markerInfo[item.datasetIndex] && markerInfo[item.datasetIndex][item.dataIndex];
+                            if (!m) return null;
+                            const arrow = item.datasetIndex === 1 ? '▲ AL ' : '▼ SAT ';
+                            let txt = arrow + price + ' · ' + tradeKind(m.t);
+                            if (m.close && m.t.profit !== undefined && m.t.profit !== null) {
+                                const p = Number(m.t.profit);
+                                txt += ' · ' + (p >= 0 ? '+' : '') + p.toFixed(2) + ' $';
                             }
-                            return ctx.dataset.label + ': $' + price;
+                            return txt;
                         },
-                        afterBody(items) {
-                            const grid = window.__conquerorGrid;
-                            if (!grid || !grid.length) return '';
-                            const idx = items[0] && items[0].dataIndex;
-                            const lvl = grid[idx];
-                            if (!lvl) return '';
-                            const lines = [];
-                            if (lvl.side) lines.push('Yön: ' + lvl.side);
-                            if (lvl.price) lines.push('Seviye: $' + lvl.price.toLocaleString('tr-TR'));
-                            if (lvl.trades) lines.push('İşlem: ' + lvl.trades);
-                            if (lvl.profit) lines.push('Kâr: $' + lvl.profit.toLocaleString('tr-TR'));
-                            return lines.join(' | ');
+                        footer(items) {
+                            return items.some(i => i.datasetIndex > 0) ? 'Detay için tıklayın' : '';
                         }
-                    }
+                    },
+                    footerColor: '#8b98a9',
+                    footerFont: { size: 10, weight: 'normal' }
                 }
             },
             scales: {
                 x: {
-                    ticks: { color: '#6e7681', maxTicksLimit: 8, font: { size: 10 } },
-                    grid: { color: 'rgba(48, 54, 61, .55)' }
+                    ticks: { color: '#6e7681', maxTicksLimit: 8, maxRotation: 0, font: { size: 10 } },
+                    grid: { color: 'rgba(48, 54, 61, .35)' }
                 },
                 y: {
+                    position: 'right',
                     ticks: {
                         color: '#6e7681',
                         font: { size: 10 },
-                        callback: v => '$' + Number(v).toLocaleString('tr-TR')
+                        callback: v => '$' + fmtPrice(v)
                     },
-                    grid: { color: 'rgba(48, 54, 61, .55)' }
+                    grid: { color: 'rgba(48, 54, 61, .35)' }
                 }
             }
         }
     });
 
-    // Tiklama ile grid seviyesi gizle/goster
     ctx.addEventListener('click', onChartClick);
-    ctx.style.cursor = 'pointer';
+    ctx.addEventListener('mousemove', function (evt) {
+        if (!priceChart) return;
+        const hit = priceChart.getElementsAtEventForMode(evt, 'nearest', { intersect: true }, false)
+            .some(el => el.datasetIndex > 0);
+        ctx.style.cursor = hit || nearestGridLevel(evt) >= 0 ? 'pointer' : 'crosshair';
+    });
+}
+
+// Tiklanan noktaya en yakin grid seviyesi (yoksa -1)
+function nearestGridLevel(evt) {
+    const grid = window.__conquerorGrid || [];
+    if (!grid.length || !gridVisible || !priceChart) return -1;
+    const rect = priceChart.canvas.getBoundingClientRect();
+    const clickY = evt.clientY - rect.top;
+    const y = priceChart.scales.y;
+    let best = -1, bd = Infinity;
+    for (let i = 0; i < grid.length; i++) {
+        if (!grid[i] || grid[i].price === null || grid[i].price === undefined) continue;
+        const d = Math.abs(y.getPixelForValue(grid[i].price) - clickY);
+        if (d < bd) { bd = d; best = i; }
+    }
+    return bd <= 6 ? best : -1;
 }
 
 /**
- * Grafikte bir seviyeye tiklandiginda o seviyeyi gizler/gosterir.
+ * Grafik tiklamasi:
+ *  - Alis/satis isaretine tiklama -> o islemin detay karti acilir
+ *  - Grid cizgisine tiklama        -> seviye gizlenir / gosterilir
+ *  - Bos alana tiklama             -> detay karti kapanir
  */
 function onChartClick(evt) {
-    const grid = window.__conquerorGrid || [];
-    if (!grid.length) return;
-
-    const canvas = priceChart.canvas;
-    const rect = canvas.getBoundingClientRect();
-    const clickY = (evt.touches && evt.touches[0])
-        ? evt.touches[0].clientY - rect.top
-        : evt.clientY - rect.top;
-
-    const area = priceChart.chartArea;
-    if (area && (clickY < area.top - 6 || clickY > area.bottom + 6)) return;
-
-    // Once alis/satis noktalarini kontrol et (son etikette dururlar)
-    const lastLabel = priceChart.data.labels.length
-        ? priceChart.data.labels[priceChart.data.labels.length - 1] : null;
-    if (lastLabel !== null) {
-        const px = priceChart.scales.x.getPixelForValue(lastLabel);
-        const clickX = (evt.touches && evt.touches[0])
-            ? evt.touches[0].clientX - rect.left
-            : evt.clientX - rect.left;
-        if (Math.abs(clickX - px) <= 12) {
-            for (const dsIndex of [2, 3]) {
-                const ds = priceChart.data.datasets[dsIndex];
-                for (let i = 0; i < ds.data.length; i++) {
-                    const pt = ds.data[i];
-                    if (!pt || pt.y === null || pt.y === undefined) continue;
-                    const py = priceChart.scales.y.getPixelForValue(pt.y);
-                    if (Math.abs(py - clickY) <= 8) {
-                        const key = 'pt' + i + '_' + dsIndex;
-                        levelsHidden[key] = !levelsHidden[key];
-                        updateChart(window.__lastState || {});
-                        showToast(levelsHidden[key] ? 'Nokta gizlendi' : 'Nokta gösteriliyor');
-                        return;
-                    }
-                }
-            }
-        }
+    if (!priceChart) return;
+    const hits = priceChart.getElementsAtEventForMode(evt, 'nearest', { intersect: true }, false)
+        .filter(el => el.datasetIndex > 0 && markerInfo[el.datasetIndex][el.index]);
+    if (hits.length) {
+        const h = hits[0];
+        const same = selectedMarker && selectedMarker.ds === h.datasetIndex && selectedMarker.index === h.index;
+        selectedMarker = same ? null : { ds: h.datasetIndex, index: h.index };
+        renderTradeDetail();
+        priceChart.update('none');
+        return;
     }
 
-    // Tiklanan y degerini fiyat degerine cevir, en yakin grid seviyesini bul.
-    // (Chart.js 'nearest' modu varsayilan hitRadius=1px oldugu icin
-    //  nokta merkezine cok yakin tiklamak gerekiyordu; bu yontem
-    //  cizginin uzerinde herhangi bir noktada calisir.)
-    const value = priceChart.scales.y.getValueForPixel(clickY);
-
-    let bestIdx = -1;
-    let bestDiff = Infinity;
-    for (let i = 0; i < grid.length; i++) {
-        const g = grid[i];
-        if (!g || g.price === null || g.price === undefined) continue;
-        const diff = Math.abs(g.price - value);
-        if (diff < bestDiff) {
-            bestDiff = diff;
-            bestIdx = i;
-        }
+    const lvl = nearestGridLevel(evt);
+    if (lvl >= 0) {
+        const key = 'lvl' + lvl;
+        levelsHidden[key] = !levelsHidden[key];
+        priceChart.update('none');
+        showToast('L' + (lvl + 1) + ' seviyesi ' + (levelsHidden[key] ? 'gizlendi' : 'gösteriliyor'));
+        return;
     }
-    if (bestIdx < 0) return;
 
-    // Tolerance: y ekseni araliginin %1.5'inden fazla uzaklikta tiklama
-    // herhangi bir seviyeyi gizlemesin.
-    const yScale = priceChart.scales.y;
-    const tolerance = Math.max((yScale.max - yScale.min) * 0.015, 1);
-    if (bestDiff > tolerance) return;
+    if (selectedMarker) {
+        selectedMarker = null;
+        renderTradeDetail();
+        priceChart.update('none');
+    }
+}
 
-    const key = 'lvl' + bestIdx;
-    levelsHidden[key] = !levelsHidden[key];
-    updateChart(window.__lastState || {});
-    const info = grid[bestIdx];
-    const name = info
-        ? ('L' + (info.index !== undefined ? info.index + 1 : bestIdx + 1))
-        : 'seviye';
-    showToast(levelsHidden[key]
-        ? name + ' seviyesi gizlendi'
-        : name + ' seviyesi gösteriliyor');
+// Secili islemin detay karti (grafigin altinda)
+function renderTradeDetail() {
+    const box = document.getElementById('chartDetail');
+    if (!box) return;
+    const m = selectedMarker && markerInfo[selectedMarker.ds] && markerInfo[selectedMarker.ds][selectedMarker.index];
+    if (!m) {
+        box.hidden = true;
+        box.innerHTML = '';
+        return;
+    }
+    const t = m.t;
+    const execBuy = selectedMarker.ds === 1;
+    const col = execBuy ? 'profit' : 'loss';
+    const rows = [
+        ['Zaman', escHtml(t.time || '-')],
+        ['İşlem', '<span class="' + col + '">' + (execBuy ? '▲ AL' : '▼ SAT') + '</span> · ' + escHtml(tradeKind(t))],
+        ['Fiyat', '$' + escHtml(fmtPrice(t.price))],
+        ['Miktar', escHtml(t.amount !== undefined && t.amount !== null ? Math.abs(Number(t.amount)) : '-')],
+        ['Sebep', escHtml(t.reason || '-')]
+    ];
+    if (m.close) {
+        const p = Number(t.profit || 0);
+        rows.push(['Net Kâr', '<span class="' + (p >= 0 ? 'profit' : 'loss') + '">' +
+            (p >= 0 ? '+' : '') + escHtml(p.toFixed(2)) + ' $</span>']);
+    } else {
+        rows.push(['Durum', t.closed === false ? 'Pozisyon açıldı' : '-']);
+    }
+    box.innerHTML = rows.map(r => '<div><span class="muted">' + r[0] + '</span><b>' + r[1] + '</b></div>').join('') +
+        '<button class="tool-btn" data-action="closeTradeDetail">✕</button>';
+    box.hidden = false;
+}
+
+function closeTradeDetail() {
+    selectedMarker = null;
+    renderTradeDetail();
+    if (priceChart) priceChart.update('none');
 }
 
 /**
@@ -300,79 +521,72 @@ function updateChart(state) {
     }
 
     const history = (state && state.price_history) || [];
-    // Grafik etiketi islem yapilan coini gostersin (ETH islenirken "BTC" yaziyordu)
     const symRaw = (state && (state.symbol || (state.futures && state.futures.symbol))) || '';
     const base = String(symRaw).split(/[/:]/)[0];
-    if (base && priceChart.data.datasets[0]) {
-        priceChart.data.datasets[0].label = base + ' Fiyat (USDT)';
-    }
-    if (history.length) {
-        priceChart.data.labels = history.map(p => p.time);
-        priceChart.data.datasets[0].data = history.map(p => p.price);
-    }
+    const title = document.getElementById('chartTitle');
+    if (title) title.textContent = (base ? base + ' ' : '') + 'Fiyat Grafiği';
 
-    // Grid seviyeleri
+    const labels = history.map(p => p.time);
+    const prices = history.map(p => Number(p.price));
+    priceChart.data.labels = labels;
+    priceChart.data.datasets[0].data = prices;
+
+    // Grid seviyeleri (eklenti cizer)
     const grid = (state && (state.grid_levels || (state.grid && state.grid.levels))) || [];
-    window.__conquerorGrid = grid;
+    window.__conquerorGrid = Array.isArray(grid) && grid.length && typeof grid[0] === 'object'
+        ? grid : ((state.grid_engine && state.grid_engine.levels) || []);
 
-    if (grid.length) {
-        const labels = history.length ? priceChart.data.labels : [];
-        const gridData = [];
-        const buyData = [];
-        const sellData = [];
+    // Islem isaretleri
+    const prevSel = selectedMarker && markerInfo[selectedMarker.ds] && markerInfo[selectedMarker.ds][selectedMarker.index];
+    const mk = buildTradeMarkers(labels, prices, state.trades || []);
+    markerInfo = mk.info;
+    markerCount = mk.count;
+    const ps = window.__conquerorPointState || { buy: true, sell: true };
+    priceChart.data.datasets[1].data = mk.buy;
+    priceChart.data.datasets[2].data = mk.sell;
+    priceChart.data.datasets[1].hidden = !ps.buy;
+    priceChart.data.datasets[2].hidden = !ps.sell;
 
-        for (let i = 0; i < grid.length; i++) {
-            const lvl = grid[i];
-            const key = 'lvl' + i;
-            const hidden = levelsHidden[key];
-
-            if (!hidden) {
-                // Yatay cizgi olarak tum seriyi doldur
-                const y = lvl.price;
-                // ONEMLI: Seviyeler TEK veri serisinde. Aralarina bosluk (y:null)
-                // konmazsa Chart.js bir seviyenin sonunu sonrakinin basina
-                // baglayip grafikte capraz cizgiler ciziyordu.
-                if (gridData.length) {
-                    gridData.push({ x: labels.length ? labels[0] : i, y: null });
+    // Secili islem yeni veride yer degistirmis olabilir -> yeniden bul
+    if (prevSel) {
+        selectedMarker = null;
+        [1, 2].forEach(ds => {
+            Object.keys(markerInfo[ds]).forEach(i => {
+                if (markerInfo[ds][i].t.time === prevSel.t.time && markerInfo[ds][i].t.price === prevSel.t.price) {
+                    selectedMarker = { ds: ds, index: Number(i) };
                 }
-                gridData.push({ x: labels.length ? labels[0] : i, y: y });
-                for (let j = 1; j < labels.length; j++) {
-                    gridData.push({ x: labels[j], y: y });
-                }
-            }
+            });
+        });
+        renderTradeDetail();
+    }
 
-            // Alis/satis noktasi (fiyat serisinin son noktasinda)
-            const pointState = window.__conquerorPointState || { buy: true, sell: true };
-            if (lvl.side && !levelsHidden['pt' + i]) {
-                const lastLabel = labels.length ? labels[labels.length - 1] : i;
-                const point = { x: lastLabel, y: lvl.price };
-                // Bot yonu kucuk harfle gonderir ('buy'/'sell'). Eski kontrol
-                // sadece 'BUY'/'ALIS' ariyordu -> hicbir alis noktasi cizilmiyor,
-                // "Alis" butonu calismiyor gibi gorunuyordu.
-                const sideU = String(lvl.side).toUpperCase();
-                const isBuy = sideU === 'BUY' || sideU === 'ALIS' || sideU === 'AL' || sideU === 'LONG';
-                if (isBuy) {
-                    if (pointState.buy) buyData.push(point);
-                } else if (pointState.sell) {
-                    sellData.push(point);
-                }
-            }
-        }
+    // Y ekseni: fiyat + gorunur grid seviyeleri + giris fiyatlari sigsin
+    const ys = prices.filter(v => isFinite(v) && v > 0);
+    (window.__conquerorGrid || []).forEach((l, i) => {
+        if (!l) return;
+        if (gridVisible && !levelsHidden['lvl' + i] && l.price > 0) ys.push(Number(l.price));
+        if (l.open && l.entry_price > 0) ys.push(Number(l.entry_price));
+    });
+    if (ys.length) {
+        const lo = Math.min.apply(null, ys);
+        const hi = Math.max.apply(null, ys);
+        const pad = Math.max((hi - lo) * 0.08, hi * 0.0005);
+        priceChart.options.scales.y.min = lo - pad;
+        priceChart.options.scales.y.max = hi + pad;
+    }
 
-        priceChart.data.datasets[1].data = gridVisible ? gridData : [];
-        priceChart.data.datasets[2].data = buyData;
-        priceChart.data.datasets[3].data = sellData;
-    } else {
-        priceChart.data.datasets[1].data = [];
-        priceChart.data.datasets[2].data = [];
-        priceChart.data.datasets[3].data = [];
+    const hint = document.getElementById('chartHint');
+    if (hint) {
+        hint.textContent = markerCount
+            ? '▲ alış · ▼ satış · dolu = açılış, boş = kapanış — işaretlere tıklayınca detay açılır, grid çizgisine tıklayınca seviye gizlenir'
+            : 'Bu zaman aralığında işlem yok — grid çizgisine tıklayarak seviyeyi gizleyebilirsiniz';
     }
 
     priceChart.update('none');
 }
 
 /**
- * Grid seviyelerini gizler/gosterur.
+ * Grid seviyelerini gizler/gosterir.
  */
 function toggleGridLevels() {
     gridVisible = !gridVisible;
@@ -385,18 +599,21 @@ function toggleGridLevels() {
 }
 
 /**
- * Alis/satis noktalarini gizler/gosterur.
+ * Alis/satis isaretlerini gizler/gosterir.
  */
 function togglePoints(kind) {
-    const key = 'show' + kind;
     const state = window.__conquerorPointState || (window.__conquerorPointState = {
         buy: true, sell: true
     });
     state[kind] = !state[kind];
     const btn = document.getElementById(kind === 'buy' ? 'btnBuy' : 'btnSell');
     if (btn) btn.classList.toggle('active', state[kind]);
+    if (selectedMarker && ((kind === 'buy' && selectedMarker.ds === 1) || (kind === 'sell' && selectedMarker.ds === 2))) {
+        selectedMarker = null;
+        renderTradeDetail();
+    }
     updateChart(window.__lastState || {});
-    showToast((kind === 'buy' ? 'Alış' : 'Satış') + ' noktaları ' +
+    showToast((kind === 'buy' ? 'Alış' : 'Satış') + ' işaretleri ' +
         (state[kind] ? 'gösteriliyor' : 'gizlendi'));
 }
 
@@ -406,13 +623,13 @@ function togglePoints(kind) {
 function resetChart() {
     levelsHidden = {};
     gridVisible = true;
+    selectedMarker = null;
+    renderTradeDetail();
     window.__conquerorPointState = { buy: true, sell: true };
-    const btn = document.getElementById('btnGrid');
-    if (btn) btn.classList.add('active');
-    const bb = document.getElementById('btnBuy');
-    const bs = document.getElementById('btnSell');
-    if (bb) bb.classList.add('active');
-    if (bs) bs.classList.add('active');
+    ['btnGrid', 'btnBuy', 'btnSell'].forEach(id => {
+        const b = document.getElementById(id);
+        if (b) b.classList.add('active');
+    });
     updateChart(window.__lastState || {});
     showToast('Grafik sıfırlandı');
 }
@@ -931,7 +1148,9 @@ async function update() {
             tb.innerHTML = d.trades.map(function (t) {
                 const p = t.profit || 0;
                 const cls = p >= 0 ? 'profit' : 'loss';
-                const sideCls = t.side === 'buy' ? 'profit' : 'loss';
+                // Borsada gercekte yapilan islem: short kapanisi = ALIS
+                const execBuy = isCloseTrade(t) ? !isBuySide(t.side) : isBuySide(t.side);
+                const sideCls = execBuy ? 'profit' : 'loss';
                 const sign = p >= 0 ? '+' : '';
                 // Sonuc rozeti: acik pozisyon mu, kapali mi?
                 const isOpen = /GRID_L|WATCH_L|OPEN/.test(t.reason || '') && !t.closed;
@@ -945,7 +1164,9 @@ async function update() {
                     ? '<td class="muted">' + Number(t.amount).toFixed(6) + '</td>' : '';
                 return '<tr>' +
                     '<td class="muted">' + (t.time || '') + '</td>' +
-                    '<td class="' + sideCls + '">' + (t.side === 'buy' ? 'AL' : 'SAT') + '</td>' +
+                    '<td class="' + sideCls + '" title="' + escapeAttr(tradeKind(t)) + '">' +
+                        (execBuy ? '▲ AL' : '▼ SAT') +
+                        '<div class="muted" style="font-size:10px">' + escHtml(tradeKind(t)) + '</div></td>' +
                     '<td>$' + fmt(t.price, 2) + '</td>' +
                     amount +
                     '<td>' + result + '</td>' +
@@ -1057,7 +1278,8 @@ const ACTIONS = {
     closePosition: function (arg) { return closePosition(arg); },
     toggleGridLevels: function () { return toggleGridLevels(); },
     togglePoints: function (arg) { return togglePoints(arg); },
-    resetChart: function () { return resetChart(); }
+    resetChart: function () { return resetChart(); },
+    closeTradeDetail: function () { return closeTradeDetail(); }
 };
 
 document.addEventListener('click', function (ev) {

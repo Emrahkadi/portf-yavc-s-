@@ -30,6 +30,18 @@ class GridLevel:
         self.position = None          # acik pozisyon bilgisi
         self.trades = 0
         self.profit = 0.0
+        # Seviye ancak fiyat KARSI tarafinda goruldukten sonra tetiklenir.
+        # Grid mevcut fiyatin etrafinda kurulunca (her yeniden baslatma)
+        # orta seviye "dokunulmus" sayilip aninda islem aciliyordu
+        # (2026-12-21 gecesi: 3 islem devirden saniyeler sonra acildi).
+        self.armed = False
+
+    def arm_if_away(self, current_price):
+        """Fiyat tetik tarafinin karsisindaysa seviyeyi kur."""
+        if self.side == 'buy' and current_price > self.price:
+            self.armed = True
+        elif self.side == 'sell' and current_price < self.price:
+            self.armed = True
 
     @property
     def is_open(self):
@@ -197,7 +209,8 @@ class GridEngine:
                     if current_price >= target:
                         to_close.append(level)
                 else:
-                    if current_price <= level.price:
+                    level.arm_if_away(current_price)
+                    if level.armed and current_price <= level.price:
                         to_open.append(level)
             return {'to_open': to_open, 'to_close': to_close}
 
@@ -213,7 +226,10 @@ class GridEngine:
                     if current_price <= target:
                         to_close.append(level)
             else:
-                # Acilma: fiyat seviyeye dokundu
+                # Acilma: fiyat seviyeye GELDI (once karsi tarafta goruldu)
+                level.arm_if_away(current_price)
+                if not level.armed:
+                    continue
                 if level.side == 'buy':
                     if current_price <= level.price:
                         to_open.append(level)
@@ -381,8 +397,12 @@ class GridEngine:
         # KRITIK: Trailing stop KAR KILITLEMEK icindir. Eskiden aktivasyon
         # %0.3 karda olup stop fiyatin %1 altina konuyordu -> stop GIRISIN
         # %0.7 ALTINDA kaliyor ve "trailing" pozisyonu ZARARLA kapatiyordu.
-        # Artik stop en kotu ihtimalle giris + komisyon (+%0.02) seviyesidir.
-        lock_pct = (self.fee_rate * 2 * 100) + 0.02
+        # Artik stop en kotu ihtimalle giris + komisyon + TRAILING_MIN_PROFIT_PCT.
+        # 2026-12-21: taban "komisyon + %0.02" iken trail 3 islemi brut
+        # +$0.04-0.06 / komisyon $0.05 ile NET ~0 kapatti; trail kar kilitlemiyor,
+        # yalnizca girisi koruyordu. Taban artik anlamli net kar birakir.
+        min_net = max(0.02, float(getattr(Config, 'TRAILING_MIN_PROFIT_PCT', 0.15)))
+        lock_pct = (self.fee_rate * 2 * 100) + min_net
         if level.side == 'buy':
             floor = entry * (1 + lock_pct / 100)
 

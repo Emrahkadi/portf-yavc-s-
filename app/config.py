@@ -118,6 +118,8 @@ class Config:
     TRAILING_ENABLED = os.getenv("TRAILING_ENABLED", "false").lower() == "true"
     TRAILING_STOP_PCT = float(os.getenv("TRAILING_STOP_PERCENT", "1.0"))
     TRAILING_ACTIVATION_PCT = float(os.getenv("TRAILING_ACTIVATION_PERCENT", "0.3"))
+    # Trail stop en kotu ihtimalle komisyon + bu kadar NET kar kilitler (%).
+    TRAILING_MIN_PROFIT_PCT = float(os.getenv("TRAILING_MIN_PROFIT_PERCENT", "0.15"))
     MULTI_TP_ENABLED = os.getenv("MULTI_TP_ENABLED", "false").lower() == "true"
 
     # ---- Kelly criterion (pozisyon boyutlandirma) ----

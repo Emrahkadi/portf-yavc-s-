@@ -1123,14 +1123,21 @@ class TradingBot:
         # Sadece USDT'ye bakan kontrol bu durumu "bakiye cok az" sayip
         # botu olduruyordu (ve borsadaki BTC hic kapanmiyordu).
         equity = balance['total']
-        try:
-            btc_qty = float(self.exchange.get_btc_balance() or 0)
-            ticker = self.exchange.get_ticker(self.trading_symbol)
-            btc_price = float(ticker['last']) if ticker else 0.0
-            if btc_price > 0:
-                equity += btc_qty * btc_price
-        except Exception:
-            pass
+        btc_qty = 0.0
+        # KRITIK (futures): get_btc_balance() acik KONTRAT miktarini (short'ta
+        # NEGATIF) dondurur; varlik degildir. Eskiden fiyatla carpilip eklenince
+        # 20 USDT'lik hesap short acikken "-5 USDT" gorunuyor ve her
+        # baslangicta "Toplam varlik cok az" HATASI yaziliyordu. Futures'ta
+        # varlik marj cuzdanidir (balance['total']).
+        if not self.futures:
+            try:
+                btc_qty = float(self.exchange.get_btc_balance() or 0)
+                ticker = self.exchange.get_ticker(self.trading_symbol)
+                btc_price = float(ticker['last']) if ticker else 0.0
+                if btc_price > 0:
+                    equity += btc_qty * btc_price
+            except Exception:
+                pass
 
         if not self.watch_mode:
             if equity < 20:

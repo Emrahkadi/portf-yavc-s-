@@ -393,5 +393,25 @@ class TestLiquidationCover(unittest.TestCase):
         self.assertEqual(grid_bot._trend_stop_covers(self._risk('long', 1274.89)), 0.0)
 
 
+class TestLeverageFromPosition(unittest.TestCase):
+    """Acik isolated pozisyonda kaldirac dusurulemezse gercek kaldirac pozisyondan okunur."""
+
+    def test_reads_leverage_from_open_position(self):
+        from bot.futures import FuturesExchange
+        fe = FuturesExchange.__new__(FuturesExchange)
+        fe.leverage = 3
+        fe.get_positions = lambda: [{'side': 'long', 'leverage': 6}]
+        self.assertEqual(fe._sync_leverage_from_position(), 6)
+        self.assertEqual(fe.leverage, 6)
+
+    def test_no_position_keeps_value(self):
+        from bot.futures import FuturesExchange
+        fe = FuturesExchange.__new__(FuturesExchange)
+        fe.leverage = 3
+        fe.get_positions = lambda: []
+        self.assertEqual(fe._sync_leverage_from_position(), 0)
+        self.assertEqual(fe.leverage, 3)
+
+
 if __name__ == '__main__':
     unittest.main()

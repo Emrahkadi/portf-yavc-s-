@@ -60,7 +60,10 @@ class FuturesExchange:
                 log.warning("[FUTURES] GERCEK KALDIRACLI HESAP - dikkatli!")
 
             self.exchange.load_markets()
-            self.set_leverage(self.leverage)
+            if not self.set_leverage(self.leverage):
+                # Acik isolated pozisyonda kaldirac dusurulemez (-4161): gercek
+                # degeri pozisyondan oku (panel/log yanlis kaldirac gostermesin)
+                self._sync_leverage_from_position()
             self.set_margin_mode(self.margin_mode)
 
             log.info("[FUTURES] Baglandi: {0} | kaldirac {1}x | {2}".format(
@@ -86,6 +89,18 @@ class FuturesExchange:
         except Exception as e:
             log.error("[FUTURES] Kaldirac ayarlanamadi: {0}".format(e))
             return False
+
+    def _sync_leverage_from_position(self):
+        try:
+            for p in self.get_positions() or []:
+                lv = int(float(p.get('leverage') or 0))
+                if lv > 0:
+                    self.leverage = lv
+                    log.info("[FUTURES] Acik pozisyonun kaldiraci: {0}x".format(lv))
+                    return lv
+        except Exception as e:
+            log.debug("[FUTURES] Pozisyon kaldiraci okunamadi: {0}".format(e))
+        return 0
 
     def set_margin_mode(self, mode):
         """Margin modu ayarla (cross | isolated)"""

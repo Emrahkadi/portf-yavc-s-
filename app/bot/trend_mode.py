@@ -63,7 +63,8 @@ def channel_signal(candles, n):
 class TrendTrader:
 
     def __init__(self, exchange, symbol, db=None, channel=20, atr_mult=2.0, atr_period=14,
-                 timeframe='1h', fee_rate=0.0005, notify=None, record_trade=None):
+                 timeframe='1h', fee_rate=0.0005, notify=None, record_trade=None,
+                 max_dd_pct=35.0, daily_loss_pct=10.0, dd_pause_h=24.0):
         self.ex = exchange
         self.symbol = symbol
         self.db = db
@@ -75,6 +76,17 @@ class TrendTrader:
         self.fee_rate = float(fee_rate)
         self.notify = notify
         self.record_trade = record_trade
+        # Guvenlik (bakiyeden degil ISLEM K/Z'sinden olculur: cuzdan
+        # transferi / para ekleme-cekme yanlis alarm vermez)
+        self.max_dd_pct = float(max_dd_pct or 0)
+        self.daily_loss_pct = float(daily_loss_pct or 0)
+        self.dd_pause_h = float(dd_pause_h or 0)
+        self.pnl_total = 0.0       # trend islemlerinin toplam net K/Z'si ($)
+        self.pnl_peak = 0.0
+        self.day = ''
+        self.day_pnl = 0.0
+        self.dd_block_until = 0.0
+        self.last_block = None
         self.pos = None            # {'side','amount','entry','stop','opened_ts','entry_bar_ts'}
         self.last_bar_ts = 0
         self.last_info = {}
@@ -110,6 +122,11 @@ class TrendTrader:
             self.pos = pos
         try:
             self.last_bar_ts = int(data.get('last_bar_ts') or 0)
+            self.pnl_total = float(data.get('pnl_total') or 0)
+            self.pnl_peak = float(data.get('pnl_peak') or 0)
+            self.day = str(data.get('day') or '')
+            self.day_pnl = float(data.get('day_pnl') or 0)
+            self.dd_block_until = float(data.get('dd_block_until') or 0)
         except (TypeError, ValueError):
             self.last_bar_ts = 0
 
@@ -117,8 +134,11 @@ class TrendTrader:
         if not self.db:
             return
         try:
-            self.db.set_model_state(STATE_KEY, {'symbol': self.symbol, 'pos': self.pos,
-                                                'last_bar_ts': self.last_bar_ts})
+            self.db.set_model_state(STATE_KEY, {
+                'symbol': self.symbol, 'pos': self.pos, 'last_bar_ts': self.last_bar_ts,
+                'pnl_total': round(self.pnl_total, 6), 'pnl_peak': round(self.pnl_peak, 6),
+                'day': self.day, 'day_pnl': round(self.day_pnl, 6),
+                'dd_block_until': self.dd_block_until})
         except Exception as e:
             log.warning("[TREND] Durum kaydedilemedi: {0}".format(e))
 
@@ -231,6 +251,7 @@ class TrendTrader:
         self._record(close_side, exit_px, amount, net, reason, True, pct)
         self._notify("Trend: {0} kapandi ({1})\n{2:.2f} -> {3:.2f}\nNet ${4:+.3f}".format(
             pos['side'].upper(), reason, entry, exit_px, net))
+        self._add_pnl(net)
         self.pos = None
         self._save()
         try:
@@ -239,6 +260,60 @@ class TrendTrader:
         except Exception:
             pass
         return True
+
+    @staticmethod
+    def _today():
+        return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+    def _add_pnl(self, net):
+        today = self._today()
+        if self.day != today:
+            self.day, self.day_pnl = today, 0.0
+        self.day_pnl += float(net)
+        self.pnl_total += float(net)
+        self.pnl_peak = max(self.pnl_peak, self.pnl_total)
+
+    def block_reason(self, equity):
+        """Yeni pozisyon acmayi engelleyen guvenlik kurali (yoksa None)."""
+        now = time.time()
+        try:
+            equity = float(equity or 0)
+        except (TypeError, ValueError):
+            equity = 0.0
+        if self.day != self._today():
+            self.day, self.day_pnl = self._today(), 0.0
+        reason = None
+        if self.dd_block_until:
+            if now < self.dd_block_until:
+                reason = 'Trend: buyuk dusus molasi ({0:.0f} dk kaldi)'.format(
+                    (self.dd_block_until - now) / 60)
+            else:
+                # Mola bitti: zirve bugunku seviyeye cekilir, yeniden baslar
+                self.dd_block_until = 0.0
+                self.pnl_peak = self.pnl_total
+                self._save()
+                log.info("[TREND] Dusus molasi bitti - islemlere devam")
+        if reason is None and self.max_dd_pct > 0 and equity > 0:
+            dd_usd = self.pnl_peak - self.pnl_total
+            base = equity + max(dd_usd, 0.0)
+            dd_pct = dd_usd / base * 100 if base > 0 else 0.0
+            if dd_pct >= self.max_dd_pct:
+                self.dd_block_until = now + self.dd_pause_h * 3600
+                self._save()
+                reason = 'Trend: islem zararindan dusus %{0:.1f} (limit %{1:.0f})'.format(
+                    dd_pct, self.max_dd_pct)
+                log.error("[TREND] Dusus %{0:.1f} >= %{1:.0f} - {2:.0f} saat yeni pozisyon yok".format(
+                    dd_pct, self.max_dd_pct, self.dd_pause_h))
+                self._notify("Trend: dusus %{0:.1f} - {1:.0f} saat yeni pozisyon acilmayacak".format(
+                    dd_pct, self.dd_pause_h))
+        if reason is None and self.daily_loss_pct > 0 and equity > 0 and \
+                self.day_pnl <= -equity * self.daily_loss_pct / 100.0:
+            reason = 'Trend: gunluk zarar limiti (${0:.2f}, bakiyenin %{1:.0f}u)'.format(
+                -self.day_pnl, self.daily_loss_pct)
+        if reason != self.last_block and reason:
+            log.warning("[TREND] Yeni pozisyon engellendi: {0}".format(reason))
+        self.last_block = reason
+        return reason
 
     def _record(self, side, price, amount, profit, reason, closed, pct=0.0):
         trade = {'time': datetime.now().strftime('%H:%M:%S'), 'side': side,
@@ -387,7 +462,8 @@ class TrendTrader:
                'atr': info.get('atr'), 'high': info.get('next_high'), 'low': info.get('next_low'),
                'last_bar': (datetime.fromtimestamp(info['bar_ts'] / 1000, timezone.utc).isoformat()
                             if info.get('bar_ts') else None),
-               'position': None}
+               'position': None, 'pnl_total': round(self.pnl_total, 4),
+               'day_pnl': round(self.day_pnl, 4), 'block_reason': self.last_block}
         if self.pos:
             p = dict(self.pos)
             if price:

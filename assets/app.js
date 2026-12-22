@@ -770,6 +770,20 @@ function renderTrend(d) {
         return '<div class="learn-row"><span>' + k + '</span><span>' + v + '</span></div>';
     };
     let html = row('Kural', escHtml(t.channel + ' mum kırılım · ' + t.atr_mult + ' ATR iz süren stop · ' + t.timeframe));
+    if (t.exposure) {
+        html += row('Pozisyon büyüklüğü', 'bakiye × ' + fmt(t.exposure, 1) +
+            (t.next_notional ? ' ≈ $' + fmt(t.next_notional, 2) : '') +
+            (t.leverage ? ' · Binance ' + t.leverage + 'x' : ''));
+    }
+    if (t.block_reason) {
+        html += row('Yeni pozisyon', '<span class="warn">' + escHtml(t.block_reason) + '</span>');
+    }
+    if (t.pnl_total !== undefined && t.pnl_total !== null) {
+        const pt = Number(t.pnl_total || 0), dp = Number(t.day_pnl || 0);
+        html += row('Trend K/Z (toplam · bugün)', '<span class="' + (pt >= 0 ? 'profit' : 'loss') + '">' +
+            (pt >= 0 ? '+' : '') + '$' + fmt(pt, 2) + '</span> · <span class="' + (dp >= 0 ? 'profit' : 'loss') + '">' +
+            (dp >= 0 ? '+' : '') + '$' + fmt(dp, 2) + '</span>');
+    }
     if (t.waiting_grid) {
         html += row('Durum', '<span class="warn">Grid\'den kalan pozisyon kapanınca başlayacak</span>');
     }

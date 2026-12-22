@@ -1141,26 +1141,56 @@ class TradingBot:
                 fee_rate=self._taker_fee_rate(getattr(self, '_fee_status', None)),
                 notify=lambda m: get_notifier().send(m),
                 record_trade=lambda t: state.add_trade(
-                    {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed')}))
+                    {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed')}),
+                max_dd_pct=getattr(Config, 'TREND_MAX_DRAWDOWN_PCT', 35),
+                daily_loss_pct=getattr(Config, 'TREND_DAILY_LOSS_PCT', 10),
+                dd_pause_h=getattr(Config, 'TREND_DD_PAUSE_HOURS', 24))
             self._trend = tr
             log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
                 tr.channel, tr.k, tr.timeframe))
         return tr
 
     def _trend_notional(self, price, balance=None):
-        """Trend pozisyon buyuklugu (USDT). Bakiyenin TREND_MAX_EXPOSURE katini asmaz."""
-        n = float(getattr(Config, 'TREND_NOTIONAL_USDT', 0) or 0)
-        if n <= 0:
-            lev = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
-            n = float(self.grid_engine.order_amount or 0) * lev
+        """
+        Trend pozisyon buyuklugu (USDT) = bakiye x TREND_EXPOSURE.
+        Para eklenince pozisyon da orantili buyur. TREND_NOTIONAL_USDT > 0
+        ise sabit tutar kullanilir.
+        """
         try:
             eq = float((balance or {}).get('equity') or (balance or {}).get('total') or 0)
         except (TypeError, ValueError):
             eq = 0.0
-        cap = eq * float(getattr(Config, 'TREND_MAX_EXPOSURE', 1.5) or 1.5)
-        if cap > 0:
-            n = min(n, cap)
+        fixed = float(getattr(Config, 'TREND_NOTIONAL_USDT', 0) or 0)
+        n = fixed if fixed > 0 else eq * float(getattr(Config, 'TREND_EXPOSURE', 1.2) or 1.2)
         return max(n, 0.0)
+
+    def _ensure_trend_leverage(self, notional, equity):
+        """
+        Pozisyonun teminati bakiyeye sigsin: gerekli kaldirac = pozisyon /
+        (bakiye x 0.9). Mevcut kaldirac yetmiyorsa (pozisyon yokken) yukseltilir,
+        TREND_MAX_LEVERAGE ile sinirli. Kaldirac DUSURULMEZ.
+        """
+        try:
+            notional, equity = float(notional or 0), float(equity or 0)
+        except (TypeError, ValueError):
+            return None
+        if notional <= 0 or equity <= 0 or self.futures is None:
+            return None
+        need = int(-(-notional // (equity * 0.9)))       # yukari yuvarla
+        need = max(1, min(need, int(getattr(Config, 'TREND_MAX_LEVERAGE', 10) or 10)))
+        cur = int(getattr(self.futures, 'leverage', 0) or 0)
+        if cur >= need:
+            return cur
+        try:
+            ok = self.futures.set_leverage(need, cap=int(getattr(Config, 'TREND_MAX_LEVERAGE', 10) or 10))
+        except Exception as e:
+            log.error("[TREND] Kaldirac {0}x yapilamadi: {1}".format(need, e))
+            return cur
+        if ok is not False:
+            log.warning("[TREND] Binance kaldiraci {0}x -> {1}x (pozisyon ${2:.0f} / bakiye ${3:.2f})".format(
+                cur, need, notional, equity))
+            return need
+        return cur
 
     def _trend_status(self):
         tr = self._get_trend()
@@ -1169,6 +1199,13 @@ class TradingBot:
         st = tr.status(getattr(self, '_last_price', None))
         st['waiting_grid'] = bool(self.grid_engine.get_open_levels())
         st['fees'] = dict(getattr(self, '_fee_status', None) or {})
+        st['exposure'] = float(getattr(Config, 'TREND_EXPOSURE', 1.2) or 1.2)
+        st['leverage'] = int(getattr(self.futures, 'leverage', 0) or 0) if self.futures else None
+        try:
+            st['next_notional'] = round(self._trend_notional(
+                None, {'equity': getattr(self, 'last_equity', 0)}), 2)
+        except Exception:
+            st['next_notional'] = None
         return st
 
     @staticmethod
@@ -2155,11 +2192,21 @@ class TradingBot:
         # 5-T. TREND MODU: grid'den kalan pozisyon yoksa karar trend motorunda
         trend = self._get_trend()
         if trend is not None:
-            if not self.risk.can_trade():
+            # Trend modu kendi guvenlik kurallarini kullanir (grid'in %8 dusus
+            # molasi / gunluk 2$ limiti trend takibinde normal dalgalanmada
+            # kilitliyordu; cuzdan transferi de yanlis "dusus" saniliyordu).
+            eq = float(balance.get('equity', balance.get('total', 0)) or 0)
+            if self.risk.circuit_blocked() or trend.block_reason(eq):
                 allow_open = False
             if not self.grid_engine.get_open_levels():
                 try:
-                    trend.step(price, self._trend_notional(price, balance), allow_open=allow_open)
+                    notional = self._trend_notional(price, balance)
+                    if allow_open and not trend.pos:
+                        lev = self._ensure_trend_leverage(notional, eq)
+                        if lev and eq > 0:
+                            # Teminat bakiyeye sigmazsa emir reddedilir -> pozisyon kucultulur
+                            notional = min(notional, eq * 0.9 * lev)
+                    trend.step(price, notional, allow_open=allow_open)
                 except Exception as e:
                     log.error("[TREND] Dongu hatasi: {0}".format(e))
                     log.error(traceback.format_exc())

@@ -186,7 +186,15 @@ class Config:
     # Pozisyon buyuklugu (notional, USDT). 0 = grid emir buyuklugu x kaldirac.
     # Bakiyenin TREND_MAX_EXPOSURE katini asmaz (~1x efektif risk).
     TREND_NOTIONAL_USDT = float(os.getenv("TREND_NOTIONAL_USDT", "0"))
-    TREND_MAX_EXPOSURE = float(os.getenv("TREND_MAX_EXPOSURE", "1.5"))
+    # Pozisyon = bakiye x TREND_EXPOSURE (para eklenince pozisyon da buyur).
+    # 1.2 = 21$ bakiyede ~25$ pozisyon. Test (ETH 1 yil): 1x +%29 (dusus %18),
+    # 2x +%38 (%34), 3x +%24 (%48), 5x -%35 (%79).
+    TREND_EXPOSURE = float(os.getenv("TREND_EXPOSURE", "1.2"))
+    TREND_MAX_LEVERAGE = int(os.getenv("TREND_MAX_LEVERAGE", "10"))
+    # Guvenlik (islem K/Z'sinden): toplam dusus limiti -> mola; gunluk zarar limiti
+    TREND_MAX_DRAWDOWN_PCT = float(os.getenv("TREND_MAX_DRAWDOWN_PCT", "35"))
+    TREND_DD_PAUSE_HOURS = float(os.getenv("TREND_DD_PAUSE_HOURS", "24"))
+    TREND_DAILY_LOSS_PCT = float(os.getenv("TREND_DAILY_LOSS_PCT", "10"))
     # Komisyon: Binance USDⓈ-M normal hesap taker %0.05. BNB ile odeme
     # acikken ve futures cuzdaninda BNB varken %10 indirimli (%0.045).
     FUTURES_TAKER_FEE = float(os.getenv("FUTURES_TAKER_FEE", "0.0005"))

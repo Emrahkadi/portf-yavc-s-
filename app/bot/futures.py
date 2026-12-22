@@ -75,9 +75,9 @@ class FuturesExchange:
             raise
 
     # ------------------------------------------------------------------
-    def set_leverage(self, leverage):
-        """Kaldirac ayarla (limitler dahilinde)"""
-        leverage = max(1, min(int(leverage), Config.MAX_LEVERAGE))
+    def set_leverage(self, leverage, cap=None):
+        """Kaldirac ayarla (limitler dahilinde). cap: ust sinir (varsayilan MAX_LEVERAGE)."""
+        leverage = max(1, min(int(leverage), int(cap or Config.MAX_LEVERAGE)))
         try:
             self.exchange.set_leverage(leverage, self.symbol)
             self.leverage = leverage

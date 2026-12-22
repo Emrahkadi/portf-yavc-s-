@@ -209,25 +209,6 @@ class TestBotGlue(unittest.TestCase):
             C.TRADING_STRATEGY = 'grid'
             self.assertIsNone(bot._get_trend())
 
-    def test_notional_capped_by_equity(self):
-        from run_bot import TradingBot
-        bot = TradingBot.__new__(TradingBot)
-
-        class GE:
-            order_amount = 8.5
-        bot.grid_engine = GE()
-        with patch('run_bot.Config') as C:
-            C.TREND_NOTIONAL_USDT = 0
-            C.LEVERAGE = 3
-            C.MAX_LEVERAGE = 3
-            C.TREND_MAX_EXPOSURE = 1.5
-            self.assertAlmostEqual(bot._trend_notional(1460, {'equity': 20.9}), 25.5)
-            self.assertAlmostEqual(bot._trend_notional(1460, {'equity': 10}), 15.0)
-
-
-if __name__ == '__main__':
-    unittest.main()
-
 
 class TestBnbFee(unittest.TestCase):
 
@@ -277,3 +258,78 @@ class TestBnbFee(unittest.TestCase):
             self.assertAlmostEqual(TradingBot._taker_fee_rate({'fee_burn': True, 'bnb': 0.004}), 0.00045)
             self.assertAlmostEqual(TradingBot._taker_fee_rate({'fee_burn': True, 'bnb': 0}), 0.0005)
             self.assertAlmostEqual(TradingBot._taker_fee_rate(None), 0.0005)
+
+
+class TestTrendRiskAndSizing(unittest.TestCase):
+
+    def test_notional_follows_balance(self):
+        from run_bot import TradingBot
+        bot = TradingBot.__new__(TradingBot)
+        with patch('run_bot.Config') as C:
+            C.TREND_NOTIONAL_USDT = 0
+            C.TREND_EXPOSURE = 1.2
+            self.assertAlmostEqual(bot._trend_notional(1460, {'equity': 21.14}), 25.368)
+            self.assertAlmostEqual(bot._trend_notional(1460, {'equity': 100}), 120.0)
+            C.TREND_EXPOSURE = 5.0
+            self.assertAlmostEqual(bot._trend_notional(1460, {'equity': 21.14}), 105.7)
+
+    def test_leverage_raised_only_when_needed(self):
+        from unittest.mock import MagicMock
+        from run_bot import TradingBot
+        bot = TradingBot.__new__(TradingBot)
+        bot.futures = MagicMock()
+        bot.futures.leverage = 3
+
+        def setlev(n, cap=None):
+            bot.futures.leverage = min(n, cap or 3)
+            return True
+        bot.futures.set_leverage.side_effect = setlev
+        with patch('run_bot.Config') as C, patch('run_bot.log'):
+            C.TREND_MAX_LEVERAGE = 10
+            self.assertEqual(bot._ensure_trend_leverage(25.4, 21.14), 3)      # 1.2x: 3x yeter
+            bot.futures.set_leverage.assert_not_called()
+            self.assertEqual(bot._ensure_trend_leverage(105.7, 21.14), 6)     # 5x: 6x gerekir
+            bot.futures.set_leverage.assert_called_once_with(6, cap=10)
+
+    def test_daily_loss_blocks_new_positions(self):
+        tr, ex, db = make()
+        with patch('bot.trend_mode.log'):
+            tr._add_pnl(-2.5)
+            self.assertIn('gunluk', tr.block_reason(21.0))
+            tr2, _, _ = make(ex, db)
+            tr2.day_pnl = -0.5
+            tr2.pnl_total = tr2.pnl_peak = 0
+            self.assertIsNone(tr2.block_reason(21.0))
+
+    def test_drawdown_pause_then_resume(self):
+        tr, ex, db = make()
+        tr.max_dd_pct = 35.0
+        tr.daily_loss_pct = 0
+        with patch('bot.trend_mode.log'):
+            tr._add_pnl(+1.0)
+            tr._add_pnl(-9.0)            # zirve +1, simdi -8 -> dusus 9$ / (14+9) = %39
+            self.assertIn('dusus', tr.block_reason(14.0))
+            self.assertGreater(tr.dd_block_until, 0)
+            tr.dd_block_until = 1.0      # mola bitti
+            self.assertIsNone(tr.block_reason(14.0))
+            self.assertEqual(tr.pnl_peak, tr.pnl_total)
+
+    def test_wallet_transfer_is_not_drawdown(self):
+        tr, ex, db = make()
+        tr.max_dd_pct = 35.0
+        with patch('bot.trend_mode.log'):
+            tr._add_pnl(+0.5)
+            # bakiye 21 -> 6 (cuzdandan para cekildi) ama islem zarari yok
+            self.assertIsNone(tr.block_reason(6.0))
+
+    def test_close_updates_pnl_and_persists(self):
+        tr, ex, db = make()
+        TestTrader()._run(tr, ex, [100.0] * 25 + [105.0])
+        with patch('bot.trend_mode.log'):
+            tr._close(104.0, 'TREND_STOP')
+        self.assertLess(tr.pnl_total, 0)
+        self.assertAlmostEqual(db.ms['trend_position']['pnl_total'], round(tr.pnl_total, 6))
+
+
+if __name__ == '__main__':
+    unittest.main()

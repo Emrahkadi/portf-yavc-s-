@@ -180,7 +180,16 @@ class Config:
     # 1 yillik testte grid tum ayarlarda zarar etti, trend kurali karda kaldi.
     TRADING_STRATEGY = os.getenv("TRADING_STRATEGY", "trend").strip().lower()
     TREND_CHANNEL_BARS = int(os.getenv("TREND_CHANNEL_BARS", "20"))
-    TREND_ATR_MULT = float(os.getenv("TREND_ATR_MULT", "2.0"))
+    # Stop mesafesi (ATR kati). 2.5 + 15 dk guncelleme: 1 yillik 15dk testte
+    # 3 coin ort. +%35 (2.0 + saatlik: +%24.5); her k'da 15 dk saatlikten iyi.
+    TREND_ATR_MULT = float(os.getenv("TREND_ATR_MULT", "2.5"))
+    # Iz suren stop saat icinde de bu kadar dakikada bir (kapanan alt-mumla)
+    # yukari cekilir. 60 = sadece saatlik mum kapanisinda.
+    TREND_TRAIL_MINUTES = int(os.getenv("TREND_TRAIL_MINUTES", "15"))
+    # Fiyat girisin bu kadar ATR ilerisine gelince stop basabasa (giris +
+    # komisyon) cekilir. 0 = kapali. Testte kazanci degistirmiyor (2 ATR),
+    # karli islemin zarara donmesini engelliyor; 1-1.5 ATR kazanci dusuruyor.
+    TREND_BREAKEVEN_ATR = float(os.getenv("TREND_BREAKEVEN_ATR", "2.0"))
     TREND_ATR_PERIOD = int(os.getenv("TREND_ATR_PERIOD", "14"))
     TREND_TIMEFRAME = os.getenv("TREND_TIMEFRAME", "1h")
     # Pozisyon buyuklugu (notional, USDT). 0 = grid emir buyuklugu x kaldirac.

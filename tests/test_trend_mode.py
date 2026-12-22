@@ -16,12 +16,15 @@ class FakeEx:
 
     def __init__(self):
         self.candles = []
+        self.candles15 = []
         self.net = 0.0
         self.orders = []
         self.stop = None
         self.price = 100.0
 
     def get_ohlcv(self, symbol, tf, limit):
+        if tf == '15m':
+            return self.candles15[-limit:]
         return self.candles[-limit:]
 
     def get_net_position(self):
@@ -208,6 +211,30 @@ class TestBotGlue(unittest.TestCase):
         with patch('run_bot.Config') as C:
             C.TRADING_STRATEGY = 'grid'
             self.assertIsNone(bot._get_trend())
+
+    def test_get_trend_passes_trail_and_breakeven(self):
+        from run_bot import TradingBot
+        bot = TradingBot.__new__(TradingBot)
+        bot._is_live_futures = lambda: True
+        bot.trading_symbol = 'ETH/USDT:USDT'
+        bot.futures = FakeEx()
+        bot.db = FakeDB()
+        with patch('run_bot.Config') as C, patch('run_bot.log'):
+            C.TRADING_STRATEGY = 'trend'
+            C.TREND_CHANNEL_BARS, C.TREND_ATR_MULT, C.TREND_ATR_PERIOD, C.TREND_TIMEFRAME = 20, 2.5, 14, '1h'
+            C.TREND_MAX_DRAWDOWN_PCT, C.TREND_DAILY_LOSS_PCT, C.TREND_DD_PAUSE_HOURS = 35, 10, 24
+            C.TREND_TRAIL_MINUTES, C.TREND_BREAKEVEN_ATR = 15, 2.0
+            C.FUTURES_TAKER_FEE = 0.0005
+            tr = bot._get_trend()
+        self.assertEqual(tr.k, 2.5)
+        self.assertEqual(tr.trail_ms, 15 * 60000)
+        self.assertEqual(tr.be_atr, 2.0)
+
+    def test_config_defaults(self):
+        from config import Config
+        self.assertEqual(Config.TREND_ATR_MULT, 2.5)
+        self.assertEqual(Config.TREND_TRAIL_MINUTES, 15)
+        self.assertEqual(Config.TREND_BREAKEVEN_ATR, 2.0)
 
 
 class TestBnbFee(unittest.TestCase):
@@ -411,6 +438,129 @@ class TestLeverageFromPosition(unittest.TestCase):
         fe.get_positions = lambda: []
         self.assertEqual(fe._sync_leverage_from_position(), 0)
         self.assertEqual(fe.leverage, 3)
+
+
+class TestIntrabarTrailAndBreakeven(unittest.TestCase):
+    """Stop 15 dk'da bir (2.5 ATR) yukari cekilir; 2 ATR karda stop basabasa gelir."""
+    M15 = 15 * 60 * 1000
+
+    def _trader(self, **kw):
+        ex, db = FakeEx(), FakeDB()
+        tr = TrendTrader(ex, 'ETH/USDT:USDT', db=db, channel=20, atr_mult=2.5, fee_rate=0.0005, **kw)
+        tr._sync_at = 1e18
+        tr._stop_at = 1e18
+        return tr, ex, db
+
+    def _open(self, tr, ex, last=105.0):
+        ex.candles = bars([100.0] * 25 + [last])
+        now = ex.candles[-1][0] + H + 60 * 1000
+        with patch('bot.trend_mode.log'):
+            tr.step(last, 25.0, now_ms=now)
+        tr.pos['opened_ts'] = now          # test saati (mumlar 1970'ten basliyor)
+        return now
+
+    def test_stop_moves_every_15_minutes_only_up(self):
+        tr, ex, db = self._trader(trail_minutes=15)
+        now = self._open(tr, ex)
+        s0, atr = tr.pos['stop'], tr.last_info['atr']
+        hour = now - now % H
+        ex.candles15 = [[hour, 105, 108.5, 104.5, 108.0, 1], [hour + self.M15, 108, 108, 108, 108, 0]]
+        with patch('bot.trend_mode.log'):
+            tr.step(108.0, 25.0, now_ms=hour + self.M15 + 5000)
+        s1 = tr.pos['stop']
+        self.assertAlmostEqual(s1, round(108.0 - 2.5 * atr, 4), places=4)
+        self.assertGreater(s1, s0)
+        self.assertEqual(ex.stop, ('sell', s1))                 # borsadaki stop guncellendi
+        # daha dusuk kapanis (ama stopun ustunde): stop inmez
+        ex.candles15 = [[hour + self.M15, 108, 108, 106, 106.0, 1], [hour + 2 * self.M15, 106, 106, 106, 106, 0]]
+        with patch('bot.trend_mode.log'):
+            tr.step(106.0, 25.0, now_ms=hour + 2 * self.M15 + 5000)
+        self.assertIsNotNone(tr.pos)
+        self.assertEqual(tr.pos['stop'], s1)
+
+    def test_top_of_hour_left_to_hourly_close(self):
+        tr, ex, db = self._trader(trail_minutes=15)
+        now = self._open(tr, ex)
+        hour = now - now % H
+        ex.candles15 = [[hour + 3 * self.M15, 200, 200, 200, 200.0, 1]]
+        s0 = tr.pos['stop']
+        with patch('bot.trend_mode.log'):
+            tr.step(150.0, 25.0, now_ms=hour + H + 5000)
+        self.assertEqual(tr.pos['stop'], s0)
+
+    def test_hourly_only_when_disabled(self):
+        tr, ex, db = self._trader()                              # trail_minutes varsayilan 60
+        now = self._open(tr, ex)
+        hour = now - now % H
+        ex.candles15 = [[hour, 105, 120, 105, 120.0, 1]]
+        s0 = tr.pos['stop']
+        with patch('bot.trend_mode.log'):
+            tr.step(120.0, 25.0, now_ms=hour + self.M15 + 5000)
+        self.assertEqual(tr.pos['stop'], s0)
+
+    def test_breakeven_moves_stop_to_entry_plus_fees(self):
+        tr, ex, db = self._trader(breakeven_atr=2.0)
+        self._open(tr, ex)
+        entry, atr0, s0 = tr.pos['entry'], tr.pos['atr0'], tr.pos['stop']
+        with patch('bot.trend_mode.log'):
+            tr._check_breakeven(entry + 2.0 * atr0 - 0.01)
+        self.assertEqual(tr.pos['stop'], s0)
+        self.assertFalse(tr.pos['be'])
+        with patch('bot.trend_mode.log'):
+            tr._check_breakeven(entry + 2.0 * atr0 + 0.01)
+        self.assertTrue(tr.pos['be'])
+        self.assertAlmostEqual(tr.pos['stop'], round(entry * (1 + 2 * (0.0005 + 0.0002)), 4))
+        self.assertGreater(tr.pos['stop'], entry)
+
+    def test_breakeven_short_never_loosens_stop(self):
+        tr, ex, db = self._trader(breakeven_atr=2.0)
+        self._open(tr, ex, last=95.0)
+        self.assertEqual(tr.pos['side'], 'short')
+        entry, atr0 = tr.pos['entry'], tr.pos['atr0']
+        tr.pos['stop'] = round(entry * 0.99, 4)                  # stop zaten basabastan iyi
+        with patch('bot.trend_mode.log'):
+            tr._check_breakeven(entry - 2.0 * atr0 - 0.01)
+        self.assertTrue(tr.pos['be'])
+        self.assertEqual(tr.pos['stop'], round(entry * 0.99, 4))
+
+    def test_breakeven_off_by_default(self):
+        tr, ex, db = self._trader()
+        self._open(tr, ex)
+        s0 = tr.pos['stop']
+        with patch('bot.trend_mode.log'):
+            tr._check_breakeven(1e9)
+        self.assertEqual(tr.pos['stop'], s0)
+        self.assertFalse(tr.pos['be'])
+
+    def test_old_position_without_atr0_uses_current_atr(self):
+        tr, ex, db = self._trader(breakeven_atr=2.0)
+        self._open(tr, ex)
+        tr.pos.pop('atr0')                                        # eski surumden kalan kayit
+        tr.pos.pop('be')
+        atr = tr.last_info['atr']
+        with patch('bot.trend_mode.log'):
+            tr._check_breakeven(tr.pos['entry'] + 2.0 * atr + 0.01)
+        self.assertTrue(tr.pos['be'])
+        self.assertGreater(tr.pos['stop'], tr.pos['entry'])
+
+    def test_entry_synced_once_from_exchange(self):
+        tr, ex, db = self._trader()
+        self._open(tr, ex)
+        ex.price = 104.6                                          # borsadaki gercek ortalama giris
+        tr._sync_at = 0
+        with patch('bot.trend_mode.log'):
+            tr._reconcile(105.0)
+        self.assertAlmostEqual(tr.pos['entry'], 104.6)
+        self.assertTrue(tr.pos['entry_synced'])
+        self.assertEqual(db.ms['trend_position']['pos']['entry'], 104.6)
+
+    def test_status_reports_new_settings(self):
+        tr, ex, db = self._trader(trail_minutes=15, breakeven_atr=2.0)
+        self._open(tr, ex)
+        st = tr.status(105.0)
+        self.assertEqual(st['trail_minutes'], 15)
+        self.assertEqual(st['breakeven_atr'], 2.0)
+        self.assertAlmostEqual(st['position']['be_trigger'], round(tr.pos['entry'] + 2.0 * tr.pos['atr0'], 2))
 
 
 if __name__ == '__main__':

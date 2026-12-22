@@ -7,6 +7,10 @@ Kural (saatlik mumlar, sadece KAPANMIS mumlar kullanilir):
   - Ters sinyal gelirse pozisyon kapatilir ve ters yone gecilir
   - Stop: giris - k x ATR (long) / giris + k x ATR (short); her kapanan
     mumda kapanis -/+ k x ATR'ye dogru SADECE kar yonunde kaydirilir.
+    trail_minutes < 60 ise saat icinde de (orn. 15 dk'da bir) kapanan
+    alt-mumun kapanisi -/+ k x ATR(1s) ile kaydirilir.
+  - Basabas: fiyat girisin breakeven_atr x ATR ilerisine gelince stop
+    giris + komisyona cekilir (karli islem zarara donmez).
   - Stop borsada STOP_MARKET (closePosition) olarak durur: bot dursa da
     (Hostinger 60 dk limiti) pozisyon korunur.
 
@@ -64,7 +68,8 @@ class TrendTrader:
 
     def __init__(self, exchange, symbol, db=None, channel=20, atr_mult=2.0, atr_period=14,
                  timeframe='1h', fee_rate=0.0005, notify=None, record_trade=None,
-                 max_dd_pct=35.0, daily_loss_pct=10.0, dd_pause_h=24.0):
+                 max_dd_pct=35.0, daily_loss_pct=10.0, dd_pause_h=24.0,
+                 trail_minutes=60, breakeven_atr=0.0):
         self.ex = exchange
         self.symbol = symbol
         self.db = db
@@ -74,6 +79,12 @@ class TrendTrader:
         self.timeframe = timeframe
         self.tf_ms = self._tf_ms(timeframe)
         self.fee_rate = float(fee_rate)
+        # Saat ici iz suren stop (0 = kapali, sadece mum kapanisinda)
+        tm = int(trail_minutes or 0)
+        self.trail_ms = tm * 60000 if 0 < tm * 60000 < self.tf_ms and self.tf_ms % (tm * 60000) == 0 else 0
+        self.be_atr = max(0.0, float(breakeven_atr or 0))
+        self._trail_slot = 0
+        self._trail_tries = (0, 0)
         self.notify = notify
         self.record_trade = record_trade
         # Guvenlik (bakiyeden degil ISLEM K/Z'sinden olculur: cuzdan
@@ -208,7 +219,8 @@ class TrendTrader:
         stop = entry - self.k * atr if side == 'long' else entry + self.k * atr
         self.pos = {'side': side, 'amount': round(filled, 8), 'entry': round(entry, 4),
                     'stop': round(stop, 4), 'opened_ts': int(time.time() * 1000),
-                    'entry_bar_ts': int(bar_ts) + self.tf_ms}
+                    'entry_bar_ts': int(bar_ts) + self.tf_ms, 'atr0': round(float(atr), 4),
+                    'be': False}
         self._save()
         self._stop_at = 0.0
         msg = "[TREND] {0} ACILDI {1} @ {2:.2f} | stop {3:.2f} (ATR {4:.2f})".format(
@@ -370,7 +382,8 @@ class TrendTrader:
             stop = entry - self.k * atr if side == 'long' else entry + self.k * atr
             self.pos = {'side': side, 'amount': abs(net), 'entry': round(entry, 4),
                         'stop': round(stop, 4), 'opened_ts': int(time.time() * 1000),
-                        'entry_bar_ts': 0}
+                        'entry_bar_ts': 0, 'atr0': round(float(atr), 4), 'be': False,
+                        'entry_synced': True}
             self._save()
             self._stop_at = 0.0
             log.warning("[TREND] Borsadaki {0} {1} pozisyonu sahiplenildi, stop {2:.2f}".format(
@@ -385,6 +398,105 @@ class TrendTrader:
                 self.pos['amount'] = abs(net)
             if not side_ok:
                 self._save()
+            if not self.pos.get('entry_synced'):
+                self._sync_entry()
+
+    def _sync_entry(self):
+        """Borsadaki ortalama giris fiyatini bir kez al (emir yaniti cogu zaman
+        ortalama fiyat icermiyor): K/Z ve basabas stop gercek girise gore olsun."""
+        tries = int(self.pos.get('entry_sync_tries') or 0)
+        if tries >= 5 or not hasattr(self.ex, 'get_positions'):
+            return
+        self.pos['entry_sync_tries'] = tries + 1
+        try:
+            rows = self.ex.get_positions(strict=True) or []
+        except Exception:
+            return
+        for p in rows:
+            if p.get('side') != self.pos['side']:
+                continue
+            e = float(p.get('entry_price') or 0)
+            if e > 0:
+                old = float(self.pos['entry'])
+                if abs(e - old) > old * 1e-6:
+                    log.info("[TREND] Giris fiyati borsaya gore duzeltildi {0:.2f} -> {1:.2f}".format(old, e))
+                self.pos['entry'] = round(e, 4)
+                self.pos['entry_synced'] = True
+                self._save()
+            return
+
+    def _trail_intrabar(self, now_ms):
+        """Saat icinde (trail_minutes'ta bir) iz suren stop: son kapanan alt-mumun
+        kapanisi -/+ k x ATR (son kapanan saatlik mumun ATR'si). Sadece kar yonunde."""
+        if not self.pos or not self.trail_ms:
+            return
+        slot = now_ms - now_ms % self.trail_ms
+        if slot <= self._trail_slot:
+            return
+        if slot % self.tf_ms == 0:
+            self._trail_slot = slot       # saat basi: saatlik mum kapanisi zaten kaydiriyor
+            return
+        bar_ts = slot - self.trail_ms
+        opened = int(self.pos.get('opened_ts') or 0)
+        atr = float(self.last_info.get('atr') or 0)
+        if atr <= 0 or bar_ts < opened - opened % self.trail_ms:
+            self._trail_slot = slot
+            return
+        # Ayni dilim icin en fazla 5 deneme (borsa mumu hemen yansitmayabilir)
+        tslot, tries = self._trail_tries
+        tries = tries + 1 if tslot == slot else 1
+        self._trail_tries = (slot, tries)
+        if tries >= 5:
+            self._trail_slot = slot
+        try:
+            rows = self.ex.get_ohlcv(self.symbol, '{0}m'.format(self.trail_ms // 60000), 3) or []
+        except Exception as e:
+            log.debug("[TREND] Alt-mum alinamadi: {0}".format(e))
+            return
+        bar = next((r for r in rows if int(r[0]) == bar_ts), None)
+        if bar is None:
+            return
+        self._trail_slot = slot
+        close = float(bar[4])
+        stop = float(self.pos['stop'])
+        if self.pos['side'] == 'long':
+            ns = max(stop, close - self.k * atr)
+        else:
+            ns = min(stop, close + self.k * atr)
+        if abs(ns - stop) > 1e-9:
+            log.info("[TREND] Stop kaydirildi ({0} dk) {1:.2f} -> {2:.2f}".format(
+                self.trail_ms // 60000, stop, ns))
+            self.pos['stop'] = round(ns, 4)
+            self._stop_at = 0.0
+            self._save()
+
+    def _check_breakeven(self, price):
+        """Fiyat girisin be_atr x ATR ilerisine geldiyse stopu giris + komisyona cek."""
+        p = self.pos
+        if not p or self.be_atr <= 0 or p.get('be'):
+            return
+        atr0 = float(p.get('atr0') or self.last_info.get('atr') or 0)
+        if atr0 <= 0:
+            return
+        entry = float(p['entry'])
+        long_ = p['side'] == 'long'
+        trigger = entry + self.be_atr * atr0 if long_ else entry - self.be_atr * atr0
+        if (long_ and price < trigger) or (not long_ and price > trigger):
+            return
+        off = 2 * (self.fee_rate + 0.0002)      # giris + cikis komisyonu + kayma payi
+        be = entry * (1 + off) if long_ else entry * (1 - off)
+        stop = float(p['stop'])
+        ns = max(stop, be) if long_ else min(stop, be)
+        p['be'] = True
+        if abs(ns - stop) > 1e-9:
+            msg = "[TREND] Basabas: fiyat {0:.2f} (giris + {1:g} ATR) - stop {2:.2f} -> {3:.2f}".format(
+                price, self.be_atr, stop, ns)
+            log.info(msg)
+            self.last_event = msg
+            p['stop'] = round(ns, 4)
+            self._stop_at = 0.0
+            self._notify("Trend: stop girise cekildi ({0:.2f}) - bu islem artik zararla kapanmaz".format(ns))
+        self._save()
 
     def _maintain_stop(self, price):
         if not self.pos:
@@ -450,6 +562,8 @@ class TrendTrader:
                     self._open(want, price, notional, bar_ts, atr)
             self._save()
 
+        self._trail_intrabar(now_ms)
+        self._check_breakeven(price)
         self._maintain_stop(price)
 
     def close_now(self, price, reason='MANUAL'):
@@ -459,6 +573,7 @@ class TrendTrader:
         info = dict(self.last_info)
         out = {'enabled': True, 'channel': self.channel, 'atr_mult': self.k,
                'timeframe': self.timeframe, 'last_event': self.last_event,
+               'trail_minutes': (self.trail_ms or self.tf_ms) // 60000, 'breakeven_atr': self.be_atr,
                'atr': info.get('atr'), 'high': info.get('next_high'), 'low': info.get('next_low'),
                'last_bar': (datetime.fromtimestamp(info['bar_ts'] / 1000, timezone.utc).isoformat()
                             if info.get('bar_ts') else None),
@@ -466,8 +581,11 @@ class TrendTrader:
                'day_pnl': round(self.day_pnl, 4), 'block_reason': self.last_block}
         if self.pos:
             p = dict(self.pos)
+            sign = 1 if p['side'] == 'long' else -1
             if price:
-                sign = 1 if p['side'] == 'long' else -1
                 p['pnl_pct'] = round(sign * (float(price) / float(p['entry']) - 1) * 100, 2)
+            atr0 = float(p.get('atr0') or info.get('atr') or 0)
+            if self.be_atr > 0 and not p.get('be') and atr0 > 0:
+                p['be_trigger'] = round(float(p['entry']) + sign * self.be_atr * atr0, 2)
             out['position'] = p
         return out

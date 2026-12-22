@@ -1144,7 +1144,9 @@ class TradingBot:
                     {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed')}),
                 max_dd_pct=getattr(Config, 'TREND_MAX_DRAWDOWN_PCT', 35),
                 daily_loss_pct=getattr(Config, 'TREND_DAILY_LOSS_PCT', 10),
-                dd_pause_h=getattr(Config, 'TREND_DD_PAUSE_HOURS', 24))
+                dd_pause_h=getattr(Config, 'TREND_DD_PAUSE_HOURS', 24),
+                trail_minutes=getattr(Config, 'TREND_TRAIL_MINUTES', 60),
+                breakeven_atr=getattr(Config, 'TREND_BREAKEVEN_ATR', 0))
             self._trend = tr
             log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
                 tr.channel, tr.k, tr.timeframe))

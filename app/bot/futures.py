@@ -574,7 +574,8 @@ class FuturesExchange:
     # Binance 2025-12'den beri STOP_MARKET gibi kosullu emirleri eski
     # /fapi/v1/order ucunda REDDEDIYOR (-4120 "Please use the Algo Order
     # API"). Koruyucu stop artik /fapi/v1/algoOrder ile konur.
-    _ALGO_PATHS = {'AlgoOrder': 'algoOrder', 'OpenAlgoOrders': 'openAlgoOrders'}
+    _ALGO_PATHS = {'AlgoOrder': 'algoOrder', 'OpenAlgoOrders': 'openAlgoOrders',
+                   'FeeBurn': 'feeBurn'}
 
     def _market_id(self):
         try:
@@ -818,6 +819,45 @@ class FuturesExchange:
         except Exception as e:
             log.error("[TREND] Stop KONULAMADI: {0}".format(e))
             return {'status': 'error', 'error': str(e)}
+
+    def ensure_bnb_fee_burn(self, enable=True):
+        """
+        Vadeli islem komisyonunu BNB ile odeme ayari (%10 indirim).
+
+        Ayar kapaliysa (enable=True iken) acilir; futures cuzdanindaki BNB
+        bakiyesi okunur. Indirim SADECE USDⓈ-M futures cuzdaninda BNB varken
+        uygulanir; BNB bitince Binance komisyonu otomatik USDT'den keser
+        (islem aksamaz).
+        Returns: {fee_burn, bnb, bnb_usdt, changed, error}
+        """
+        out = {'fee_burn': None, 'bnb': 0.0, 'bnb_usdt': None, 'changed': False, 'error': None}
+        if self.watch_mode:
+            out['error'] = 'izleme modu'
+            return out
+        try:
+            st = self._algo_request('get', 'FeeBurn', {})
+            cur = st.get('feeBurn') if isinstance(st, dict) else None
+            if isinstance(cur, str):
+                cur = cur.strip().lower() == 'true'
+            if enable and cur is not True:
+                self._algo_request('post', 'FeeBurn', {'feeBurn': 'true'})
+                out['changed'] = True
+                cur = True
+            out['fee_burn'] = bool(cur)
+        except Exception as e:
+            out['error'] = str(e)[:200]
+        try:
+            bal = self.exchange.fetch_balance()
+            out['bnb'] = float((bal.get('total') or {}).get('BNB') or 0)
+        except Exception:
+            pass
+        if out['bnb'] > 0:
+            try:
+                t = self.exchange.fetch_ticker('BNB/USDT:USDT')
+                out['bnb_usdt'] = round(out['bnb'] * float(t.get('last') or 0), 2)
+            except Exception:
+                pass
+        return out
 
     def cancel_stops(self):
         """Bu semboldeki tum kosullu stop emirlerini iptal et."""

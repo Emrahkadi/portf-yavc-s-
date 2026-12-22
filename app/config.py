@@ -187,6 +187,10 @@ class Config:
     # Bakiyenin TREND_MAX_EXPOSURE katini asmaz (~1x efektif risk).
     TREND_NOTIONAL_USDT = float(os.getenv("TREND_NOTIONAL_USDT", "0"))
     TREND_MAX_EXPOSURE = float(os.getenv("TREND_MAX_EXPOSURE", "1.5"))
+    # Komisyon: Binance USDⓈ-M normal hesap taker %0.05. BNB ile odeme
+    # acikken ve futures cuzdaninda BNB varken %10 indirimli (%0.045).
+    FUTURES_TAKER_FEE = float(os.getenv("FUTURES_TAKER_FEE", "0.0005"))
+    BNB_FEE_BURN = os.getenv("BNB_FEE_BURN", "true").lower() == "true"
     # Emir duvari yeni acilisi engellesin mi (simetrik). Varsayilan kapali:
     # tek tarafli engel botu short'a kaydiriyordu.
     ORDERBOOK_BLOCK_ENTRIES = os.getenv("ORDERBOOK_BLOCK_ENTRIES", "false").lower() == "true"

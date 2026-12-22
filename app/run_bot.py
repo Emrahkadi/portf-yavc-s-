@@ -1138,7 +1138,7 @@ class TradingBot:
                 self.futures, self.trading_symbol, db=self.db,
                 channel=Config.TREND_CHANNEL_BARS, atr_mult=Config.TREND_ATR_MULT,
                 atr_period=Config.TREND_ATR_PERIOD, timeframe=Config.TREND_TIMEFRAME,
-                fee_rate=float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.0005)),
+                fee_rate=self._taker_fee_rate(getattr(self, '_fee_status', None)),
                 notify=lambda m: get_notifier().send(m),
                 record_trade=lambda t: state.add_trade(
                     {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed')}))
@@ -1168,7 +1168,52 @@ class TradingBot:
             return {'enabled': False, 'strategy': str(getattr(Config, 'TRADING_STRATEGY', 'grid'))}
         st = tr.status(getattr(self, '_last_price', None))
         st['waiting_grid'] = bool(self.grid_engine.get_open_levels())
+        st['fees'] = dict(getattr(self, '_fee_status', None) or {})
         return st
+
+    @staticmethod
+    def _taker_fee_rate(fee_status=None):
+        """Gercek taker komisyonu: BNB ile odeme acik ve BNB varsa %10 indirimli."""
+        base = float(getattr(Config, 'FUTURES_TAKER_FEE', 0.0005) or 0.0005)
+        st = fee_status or {}
+        if st.get('fee_burn') and float(st.get('bnb') or 0) > 0:
+            return round(base * 0.9, 8)
+        return base
+
+    def _maybe_check_fees(self):
+        """BNB ile komisyon ayarini ac / BNB bakiyesini oku (surec basina + 6 saatte bir)."""
+        if not self._is_live_futures():
+            return
+        now = time.time()
+        if now - getattr(self, '_fee_checked_at', 0) < 6 * 3600:
+            return
+        self._fee_checked_at = now
+        fn = getattr(self.futures, 'ensure_bnb_fee_burn', None)
+        if not callable(fn):
+            return
+        try:
+            st = fn(enable=bool(getattr(Config, 'BNB_FEE_BURN', True)))
+        except Exception as e:
+            st = {'error': str(e)[:200]}
+        st['checked_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        st['taker_rate'] = self._taker_fee_rate(st)
+        self._fee_status = st
+        on = 'acik' if st.get('fee_burn') else 'kapali'
+        if st.get('error'):
+            log.warning("[FEE] BNB komisyon ayari okunamadi/acilamadi: {0}".format(st['error']))
+        elif st.get('changed'):
+            log.info("[FEE] BNB ile komisyon odeme ACILDI")
+        if not st.get('error'):
+            if float(st.get('bnb') or 0) > 0:
+                log.info("[FEE] BNB ile komisyon {0} | futures cuzdaninda {1:.5f} BNB{2} | taker %{3:.3f}".format(
+                    on, st['bnb'], ' (~${0})'.format(st['bnb_usdt']) if st.get('bnb_usdt') else '',
+                    st['taker_rate'] * 100))
+            else:
+                log.warning("[FEE] BNB ile komisyon {0} ama futures cuzdaninda BNB YOK - "
+                            "indirim uygulanmiyor (taker %{1:.3f})".format(on, st['taker_rate'] * 100))
+        tr = getattr(self, '_trend', None)
+        if tr is not None:
+            tr.fee_rate = st['taker_rate']
 
     def _is_live_futures(self):
         """Emirler GERCEK futures hesabina mi gidiyor? (paper/demo degil)"""
@@ -1829,6 +1874,7 @@ class TradingBot:
 
         price = ticker['last']
         self._last_price = price
+        self._maybe_check_fees()
         balance = self.exchange.get_balance()
 
         # 1b. Borsa islem gecmisini senkronize et (her 10 dongude bir).

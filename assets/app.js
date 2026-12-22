@@ -790,6 +790,21 @@ function renderTrend(d) {
         html += row('Short tetik (saatlik kapanış <)', '$' + fmt(t.low, 2));
     }
     if (t.atr) html += row('ATR (1s)', '$' + fmt(t.atr, 2));
+    const f = t.fees || {};
+    if (f.checked_at) {
+        let ft;
+        if (f.error) {
+            ft = '<span class="warn">BNB ayarı okunamadı</span>';
+        } else if (f.fee_burn && Number(f.bnb) > 0) {
+            ft = '<span class="profit">BNB ile · %' + fmt(f.taker_rate * 100, 3) + '</span> · ' +
+                fmt(f.bnb, 4) + ' BNB' + (f.bnb_usdt ? ' (~$' + fmt(f.bnb_usdt, 2) + ')' : '');
+        } else if (f.fee_burn) {
+            ft = '<span class="warn">BNB ile açık ama vadeli cüzdanda BNB yok</span>';
+        } else {
+            ft = '<span class="muted">USDT ile · %' + fmt(f.taker_rate * 100, 3) + '</span>';
+        }
+        html += row('Komisyon', ft);
+    }
     if (t.last_event) {
         html += '<div class="muted" style="font-size:11px;margin-top:6px">' +
             escHtml(String(t.last_event).replace('[TREND] ', '')) + '</div>';

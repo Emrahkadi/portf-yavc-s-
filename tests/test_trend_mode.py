@@ -227,3 +227,53 @@ class TestBotGlue(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestBnbFee(unittest.TestCase):
+
+    def _fx(self, get_resp=None, get_exc=None, bnb=0.004):
+        from unittest.mock import MagicMock
+        from bot.futures import FuturesExchange
+        fx = FuturesExchange.__new__(FuturesExchange)
+        fx.watch_mode = False
+        fx.symbol = 'ETH/USDT:USDT'
+        ex = MagicMock()
+        if get_exc:
+            ex.fapiPrivateGetFeeBurn.side_effect = get_exc
+        else:
+            ex.fapiPrivateGetFeeBurn.return_value = get_resp
+        ex.fapiPrivatePostFeeBurn.return_value = {'code': 200, 'msg': 'success'}
+        ex.fetch_balance.return_value = {'total': {'USDT': 20.9, 'BNB': bnb}}
+        ex.fetch_ticker.return_value = {'last': 650.0}
+        fx.exchange = ex
+        return fx, ex
+
+    def test_enables_when_off(self):
+        fx, ex = self._fx({'feeBurn': False})
+        st = fx.ensure_bnb_fee_burn()
+        ex.fapiPrivatePostFeeBurn.assert_called_once_with({'feeBurn': 'true'})
+        self.assertTrue(st['fee_burn'])
+        self.assertTrue(st['changed'])
+        self.assertAlmostEqual(st['bnb'], 0.004)
+        self.assertAlmostEqual(st['bnb_usdt'], 2.6)
+
+    def test_no_change_when_already_on(self):
+        fx, ex = self._fx({'feeBurn': True})
+        st = fx.ensure_bnb_fee_burn()
+        ex.fapiPrivatePostFeeBurn.assert_not_called()
+        self.assertTrue(st['fee_burn'])
+        self.assertFalse(st['changed'])
+
+    def test_error_does_not_raise(self):
+        fx, ex = self._fx(get_exc=RuntimeError('binance -2015 izin yok'))
+        st = fx.ensure_bnb_fee_burn()
+        self.assertIn('-2015', st['error'])
+        ex.fapiPrivatePostFeeBurn.assert_not_called()
+
+    def test_taker_rate_discount_only_with_bnb(self):
+        from run_bot import TradingBot
+        with patch('run_bot.Config') as C:
+            C.FUTURES_TAKER_FEE = 0.0005
+            self.assertAlmostEqual(TradingBot._taker_fee_rate({'fee_burn': True, 'bnb': 0.004}), 0.00045)
+            self.assertAlmostEqual(TradingBot._taker_fee_rate({'fee_burn': True, 'bnb': 0}), 0.0005)
+            self.assertAlmostEqual(TradingBot._taker_fee_rate(None), 0.0005)

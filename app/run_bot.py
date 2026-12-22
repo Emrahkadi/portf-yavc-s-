@@ -1161,8 +1161,37 @@ class TradingBot:
         except (TypeError, ValueError):
             eq = 0.0
         fixed = float(getattr(Config, 'TREND_NOTIONAL_USDT', 0) or 0)
-        n = fixed if fixed > 0 else eq * float(getattr(Config, 'TREND_EXPOSURE', 1.2) or 1.2)
+        n = fixed if fixed > 0 else eq * self._trend_exposure()
         return max(n, 0.0)
+
+    def _trend_exposure(self):
+        """
+        Pozisyon = bakiye x N. N panelden secilir (data/trend_settings.json,
+        her dongude okunur, yeniden baslatma gerekmez); yoksa TREND_EXPOSURE.
+        """
+        default = float(getattr(Config, 'TREND_EXPOSURE', 1.2) or 1.2)
+        path = os.path.join(os.path.dirname(os.environ.get(
+            'BOT_STATE_FILE', os.path.join('data', 'bot_state.json'))), 'trend_settings.json')
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return default
+        cache = getattr(self, '_trend_cfg_cache', None)
+        if cache and cache[0] == mtime:
+            return cache[1]
+        val = default
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                v = float((json.load(f) or {}).get('exposure'))
+            if 0.5 <= v <= 5.0:
+                val = v
+        except Exception as e:
+            log.warning("[TREND] trend_settings.json okunamadi: {0}".format(e))
+        old = cache[1] if cache else None
+        self._trend_cfg_cache = (mtime, val)
+        if old is None or abs(old - val) > 1e-9:
+            log.warning("[TREND] Pozisyon buyuklugu (panel): bakiye x {0}".format(val))
+        return val
 
     def _ensure_trend_leverage(self, notional, equity):
         """
@@ -1199,7 +1228,7 @@ class TradingBot:
         st = tr.status(getattr(self, '_last_price', None))
         st['waiting_grid'] = bool(self.grid_engine.get_open_levels())
         st['fees'] = dict(getattr(self, '_fee_status', None) or {})
-        st['exposure'] = float(getattr(Config, 'TREND_EXPOSURE', 1.2) or 1.2)
+        st['exposure'] = self._trend_exposure()
         st['leverage'] = int(getattr(self.futures, 'leverage', 0) or 0) if self.futures else None
         try:
             st['next_notional'] = round(self._trend_notional(

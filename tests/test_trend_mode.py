@@ -331,5 +331,29 @@ class TestTrendRiskAndSizing(unittest.TestCase):
         self.assertAlmostEqual(db.ms['trend_position']['pnl_total'], round(tr.pnl_total, 6))
 
 
+class TestPanelExposure(unittest.TestCase):
+
+    def test_reads_panel_setting(self):
+        import json
+        import tempfile
+        from run_bot import TradingBot
+        bot = TradingBot.__new__(TradingBot)
+        d = tempfile.mkdtemp()
+        env = {'BOT_STATE_FILE': os.path.join(d, 'bot_state.json')}
+        with patch.dict(os.environ, env), patch('run_bot.Config') as C, patch('run_bot.log'):
+            C.TREND_EXPOSURE = 1.2
+            self.assertEqual(bot._trend_exposure(), 1.2)            # dosya yok
+            with open(os.path.join(d, 'trend_settings.json'), 'w') as f:
+                json.dump({'exposure': 5}, f)
+            self.assertEqual(bot._trend_exposure(), 5.0)
+            C.TREND_NOTIONAL_USDT = 0
+            self.assertAlmostEqual(bot._trend_notional(1460, {'equity': 21.14}), 105.7)
+            p = os.path.join(d, 'trend_settings.json')
+            with open(p, 'w') as f:
+                json.dump({'exposure': 9}, f)                       # gecersiz
+            os.utime(p, (1, 1))
+            self.assertEqual(bot._trend_exposure(), 1.2)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1688,6 +1688,8 @@ if ($path === '/api/futures/config') {
 
     $enabled = isset($body['enabled']) ? (bool)$body['enabled'] : null;
     $leverage = isset($body['leverage']) ? (int)$body['leverage'] : null;
+    // Trend modu: pozisyon = bakiye x exposure (paneldeki "Kaldirac" secimi)
+    $exposure = isset($body['exposure']) ? round((float)$body['exposure'], 2) : null;
     $margin_mode = isset($body['margin_mode']) ? (string)$body['margin_mode'] : null;
     $symbol = isset($body['symbol'])
         ? normalize_futures_symbol((string)$body['symbol']) : null;
@@ -1698,6 +1700,9 @@ if ($path === '/api/futures/config') {
     // Dogrulama
     if ($leverage !== null && ($leverage < 1 || $leverage > 5)) {
         json_out(['error' => 'kaldirac 1-5 araliginda olmali'], 400);
+    }
+    if ($exposure !== null && ($exposure < 0.5 || $exposure > 5)) {
+        json_out(['error' => 'pozisyon buyuklugu bakiye x 0.5-5 araliginda olmali'], 400);
     }
     if ($margin_mode !== null && !in_array($margin_mode, ['cross', 'isolated'], true)) {
         json_out(['error' => 'margin_mode cross veya isolated olmali'], 400);
@@ -1855,12 +1860,22 @@ if ($path === '/api/futures/config') {
     if (!is_dir($dir)) {
         @mkdir($dir, 0775, true);
     }
+    // Trend modu pozisyon buyuklugu: bot her dongude bu dosyayi okur
+    // (.env'deki MAX_LEVERAGE ust sinirindan bagimsiz; Binance kaldiraci
+    // bot tarafindan gerektigi kadar ayarlanir).
+    if ($exposure !== null) {
+        @file_put_contents($dir . '/trend_settings.json', json_encode([
+            'exposure' => $exposure,
+            'updated_at' => gmdate('c'),
+        ]), LOCK_EX);
+    }
     @file_put_contents($dir . '/.restart', (string) time(), LOCK_EX);
 
     json_out([
         'ok' => true,
         'enabled' => $enabled,
         'leverage' => $leverage,
+        'exposure' => $exposure,
         'margin_mode' => $margin_mode,
         'symbol' => $symbol,
         'appended' => $appended,

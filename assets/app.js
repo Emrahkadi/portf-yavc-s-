@@ -13,6 +13,8 @@ let fetchFailures = 0;
 let refreshTimer = null;
 let visibilityPaused = false;
 let futuresDirty = false;   // futures formunda kullanici degisikligi var mi
+let lastTrendState = null;  // son trend modu durumu (kaldirac onayi icin)
+let lastFuturesBalance = null;
 let riskDirty = false;      // risk formunda kullanici degisikligi var mi
 let futListLev = null;      // coin listesi hangi kaldirac ile yuklendi? (null = hic yuklenmedi)
 let futListSeq = 0;         // istek sira numarasi (yaris durumu korumasi)
@@ -1468,9 +1470,13 @@ async function update() {
                 const biasTxt = bias > 0.15 ? 'Long bias'
                     : (bias < -0.15 ? 'Short bias' : 'Notr');
                 const biasCls = bias > 0.15 ? 'loss' : (bias < -0.15 ? 'profit' : '');
+                lastFuturesBalance = bal;
+                const trd = d.trend || {};
+                const levTxt = (trd.enabled && trd.exposure)
+                    ? 'bakiye × ' + Number(trd.exposure) + ' <span class="muted">(Binance ' + fmt(fu.leverage, 0) + 'x)</span>'
+                    : fmt(fu.leverage, 0) + 'x';
                 fBox.innerHTML =
-                    '<div class="learn-row"><span>Kaldıraç</span><span>' + fmt(fu.leverage, 0) +
-                    'x</span></div>' +
+                    '<div class="learn-row"><span>Kaldıraç</span><span>' + levTxt + '</span></div>' +
                     '<div class="learn-row"><span>Margin</span><span>' + (fu.margin_mode || '-') + '</span></div>' +
                     '<div class="learn-row"><span>Equity</span><span>$' + fmt(bal.equity, 2) + '</span></div>' +
                     '<div class="learn-row"><span>Açık Pozisyon</span><span>' +
@@ -1500,7 +1506,7 @@ async function update() {
         }
 
         // Futures kontrollerini senkronla (kullanici degistirmedigi surece)
-        syncFuturesControls(fu);
+        syncFuturesControls(fu, d.trend);
 
         // Risk ayarlarini senkronla (kullanici degistirmedigi surece)
         syncRiskControls(d.risk_config);
@@ -1844,8 +1850,9 @@ function handleVisibility() {
  * Futures kontrollerini state ile senkronlar.
  * Kullanici degistirmedigi surece (dirty=false) formu guncellemez.
  */
-function syncFuturesControls(fu) {
+function syncFuturesControls(fu, trend) {
     if (!fu) return;
+    lastTrendState = trend || null;
     if (futuresDirty) return;
 
     const chk = document.getElementById('futEnabled');
@@ -1868,7 +1875,19 @@ function syncFuturesControls(fu) {
         // tutar. Gercek kaldirac ile listenin kaldiraci farkliysa
         // liste yeniden yuklenir. (onceki "changed" kontrolu ise
         // DOM degeri zaten esit oldugu icin tetiklenmiyordu.)
-        lev.value = newLev;
+        // Trend modunda "Kaldirac" = pozisyon buyuklugu (bakiye x N);
+        // Binance kaldiraci bot tarafindan gerektigi kadar ayarlanir.
+        let shown = newLev;
+        if (trend && trend.enabled && trend.exposure) {
+            shown = String(Number(trend.exposure));
+            if (!Array.prototype.some.call(lev.options, function (o) { return o.value === shown; })) {
+                const o = document.createElement('option');
+                o.value = shown;
+                o.textContent = shown + 'x';
+                lev.appendChild(o);
+            }
+        }
+        lev.value = shown;
         if (futListLev === null || String(futListLev) !== newLev) {
             loadFuturesSymbols();
         }
@@ -1996,24 +2015,35 @@ async function applyFuturesConfig(btn) {
     if (!chk) return;
 
     const enabled = chk.checked;
-    const leverage = parseInt(lev ? lev.value : '1', 10) || 1;
+    const exposure = parseFloat(lev ? lev.value : '1') || 1;
+    const leverage = Math.max(1, Math.min(5, Math.round(exposure)));
     const margin = mar ? mar.value : 'isolated';
     const symbol = sym ? sym.value : '';
 
-    if (leverage < 1 || leverage > 5) {
-        showToast('Kaldıraç 1-5 aralığında olmalı', 'error');
+    if (exposure < 0.5 || exposure > 5) {
+        showToast('Kaldıraç 0.5-5 aralığında olmalı', 'error');
         return;
     }
 
+    const tr = lastTrendState || {};
+    const equity = Number((lastFuturesBalance && lastFuturesBalance.equity) || 0);
+    let riskTxt = '';
+    if (tr.enabled) {
+        riskTxt = '• Pozisyon: bakiye × ' + exposure +
+            (equity > 0 ? ' ≈ $' + fmt(equity * exposure, 0) : '') + '\n' +
+            '• Binance kaldıracı bot tarafından gerektiği kadar ayarlanır\n\n' +
+            'Test (ETH, son 1 yıl, 21 $ başlangıç):\n' +
+            '  1.2x → yıl sonu 28 $ (en dip 19 $)\n' +
+            '  2x   → yıl sonu 29 $ (en dip 18 $)\n' +
+            '  5x   → yıl sonu 14 $ (en dip 8 $)\n\n';
+    }
     if (enabled && !confirm(
-        'Futures modu ACILACAK\n\n' +
+        'Futures ayarları uygulanacak\n\n' +
         '• Coin: ' + (symbol || 'BTC') + '\n' +
-        '• Kaldıraç: ' + leverage + 'x\n' +
-        '• Margin: ' + margin + '\n' +
-        '• Bot yeniden başlatılacak\n\n' +
+        '• Kaldıraç: ' + exposure + 'x\n' +
+        '• Margin: ' + margin + '\n' + riskTxt +
         'Kaldıraçlı işlemler yüksek risklidir.\n' +
         'Devam edilsin mi?')) {
-        chk.checked = !enabled;
         return;
     }
     if (btn) setButtonState(btn, true);
@@ -2023,6 +2053,7 @@ async function applyFuturesConfig(btn) {
         const data = await postCSRF('/api/futures/config', {
             enabled: enabled,
             leverage: leverage,
+            exposure: exposure,
             margin_mode: margin,
             symbol: symbol
         });

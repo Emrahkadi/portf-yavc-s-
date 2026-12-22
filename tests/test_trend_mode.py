@@ -355,5 +355,43 @@ class TestPanelExposure(unittest.TestCase):
             self.assertEqual(bot._trend_exposure(), 1.2)
 
 
+class TestLiquidationCover(unittest.TestCase):
+    """Trend stopu likidasyondan once tetikleniyorsa grid'in likidasyon korumasi devreye girmez."""
+
+    def _bot(self, pos):
+        from run_bot import TradingBot
+        bot = TradingBot.__new__(TradingBot)
+        tr = type('T', (), {})()
+        tr.pos = pos
+        bot._get_trend = lambda: tr
+        return bot
+
+    @staticmethod
+    def _risk(side, liq):
+        return {'safe': False, 'action': 'close_position',
+                'liquidation': {'side': side, 'liquidation_price': liq, 'distance_pct': 16.2}}
+
+    def test_long_stop_above_liquidation_covers(self):
+        bot = self._bot({'side': 'long', 'stop': 1482.57})
+        self.assertAlmostEqual(bot._trend_stop_covers(self._risk('long', 1274.89)), 1482.57)
+
+    def test_short_stop_below_liquidation_covers(self):
+        bot = self._bot({'side': 'short', 'stop': 1540.0})
+        self.assertAlmostEqual(bot._trend_stop_covers(self._risk('short', 1770.0)), 1540.0)
+
+    def test_stop_beyond_liquidation_does_not_cover(self):
+        bot = self._bot({'side': 'long', 'stop': 1280.0})           # likidasyona %2'den yakin
+        self.assertEqual(bot._trend_stop_covers(self._risk('long', 1274.89)), 0.0)
+
+    def test_no_trend_position_or_side_mismatch(self):
+        self.assertEqual(self._bot(None)._trend_stop_covers(self._risk('long', 1274.89)), 0.0)
+        bot = self._bot({'side': 'short', 'stop': 1540.0})
+        self.assertEqual(bot._trend_stop_covers(self._risk('long', 1274.89)), 0.0)
+        from run_bot import TradingBot
+        grid_bot = TradingBot.__new__(TradingBot)
+        grid_bot._get_trend = lambda: None
+        self.assertEqual(grid_bot._trend_stop_covers(self._risk('long', 1274.89)), 0.0)
+
+
 if __name__ == '__main__':
     unittest.main()

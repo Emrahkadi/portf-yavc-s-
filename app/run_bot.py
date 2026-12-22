@@ -1150,6 +1150,29 @@ class TradingBot:
                 tr.channel, tr.k, tr.timeframe))
         return tr
 
+    def _trend_stop_covers(self, liq_risk):
+        """Trend pozisyonunun borsadaki stopu likidasyondan ONCE tetiklenecekse
+        stop fiyatini, degilse 0 dondurur. (Long: stop likidasyonun en az %2
+        ustunde; short: en az %2 altinda. Borsadaki pozisyon yonu ayni olmali.)"""
+        try:
+            trend = self._get_trend()
+            pos = getattr(trend, 'pos', None) if trend is not None else None
+            if not pos:
+                return 0.0
+            liq = (liq_risk or {}).get('liquidation') or {}
+            lp = float(liq.get('liquidation_price') or 0)
+            stop = float(pos.get('stop') or 0)
+            side = str(pos.get('side') or '')
+            if lp <= 0 or stop <= 0 or str(liq.get('side') or side) != side:
+                return 0.0
+            if side == 'long' and stop > lp * 1.02:
+                return stop
+            if side == 'short' and stop < lp * 0.98:
+                return stop
+        except Exception as e:
+            log.debug("[TREND] Likidasyon/stop kontrolu: {0}".format(e))
+        return 0.0
+
     def _trend_notional(self, price, balance=None):
         """
         Trend pozisyon buyuklugu (USDT) = bakiye x TREND_EXPOSURE.
@@ -2085,7 +2108,22 @@ class TradingBot:
                 # kontrolleri de ATLANIYORDU. Artik:
                 #   mesafe < LIQUIDATION_BUFFER_PCT -> yeni acilis yok
                 #   mesafe < LIQUIDATION_CLOSE_PCT  -> pozisyonlar KAPATILIR
-                liq_risk = self.futures.check_liquidation_risk(price)
+                liq_risk = self.futures.check_liquidation_risk(price, quiet=True)
+                covered = self._trend_stop_covers(liq_risk) if not liq_risk.get('safe', True) else 0.0
+                if covered:
+                    # Trend pozisyonunun borsadaki stopu likidasyondan ONCE
+                    # tetiklenir: grid icin yazilmis koruma burada gereksiz
+                    # (yeni acilisi/ters cevirmeyi engelliyor, sinir yuksekse
+                    # pozisyonu stoptan once zorla kapatabiliyordu).
+                    liq_risk = dict(liq_risk, safe=True, action='none')
+                    key = (round(covered, 2), (liq_risk.get('liquidation') or {}).get('liquidation_price'))
+                    if getattr(self, '_liq_cover_logged', None) != key:
+                        self._liq_cover_logged = key
+                        log.info("[TREND] Likidasyon ${0} ama borsadaki stop ${1:.2f} once tetiklenir - "
+                                 "likidasyon korumasi devrede degil".format(key[1], covered))
+                elif not liq_risk.get('safe', True):
+                    log.error("[FUTURES] ⛔ {0} | {1}".format(
+                        liq_risk.get('reason'), liq_risk.get('liquidation')))
                 if not liq_risk.get('safe', True):
                     allow_open = False
                     self._open_block_reason = (
@@ -2106,6 +2144,14 @@ class TradingBot:
                         return
 
                 futures_status = self.futures.get_status()
+                if covered:
+                    li = futures_status.get('liquidation')
+                    if isinstance(li, dict):
+                        futures_status['liquidation'] = dict(li, is_dangerous=False, covered_by_stop=round(covered, 2))
+                    lr = futures_status.get('liquidation_risk')
+                    if isinstance(lr, dict):
+                        futures_status['liquidation_risk'] = dict(lr, safe=True, action='none',
+                                                                  covered_by_stop=round(covered, 2))
                 # Funding bias: pozitif = long'lar odiyor (short bias)
                 fund = futures_status.get('funding') or {}
                 fund_pct = float(fund.get('current_pct') or 0)

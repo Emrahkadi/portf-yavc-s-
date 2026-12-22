@@ -1576,6 +1576,10 @@ async function update() {
                 if (liq.is_dangerous) {
                     fBox.innerHTML += '<div style="margin-top:6px;font-size:11px;color:#f85149">' +
                         '⚠ Liquidation fiyatına yakın! Pozisyon kapatılabilir.</div>';
+                } else if (liq.covered_by_stop && liq.liquidation_price) {
+                    fBox.innerHTML += '<div style="margin-top:6px;font-size:11px;color:#8b949e">' +
+                        'Likidasyon $' + fmtPrice(liq.liquidation_price) + ' · borsadaki stop $' +
+                        fmtPrice(liq.covered_by_stop) + ' ondan önce tetiklenir</div>';
                 }
             }
         }

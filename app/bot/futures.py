@@ -1045,7 +1045,7 @@ class FuturesExchange:
             'buffer_pct': buffer
         }
 
-    def check_liquidation_risk(self, price=None):
+    def check_liquidation_risk(self, price=None, quiet=False):
         """
         Liquidation riski kontrolu.
         Tehlikeliyse pozisyonu kapatmayi oner.
@@ -1070,8 +1070,9 @@ class FuturesExchange:
                                     liq_info['distance_pct'],
                                     liq_info['buffer_pct']))
             result['action'] = 'close_position'
-            log.error("[FUTURES] ⛔ {0} | {1}".format(
-                result['reason'], liq_info))
+            if not quiet:
+                log.error("[FUTURES] ⛔ {0} | {1}".format(
+                    result['reason'], liq_info))
         else:
             result['reason'] = 'Liquidation mesafesi guvenli ({0}%)'.format(
                 liq_info['distance_pct'])
@@ -1386,7 +1387,8 @@ class FuturesExchange:
         bal = self.get_balance()
         positions = self.get_positions()
         liq = self.liquidation_distance()
-        risk = self.check_liquidation_risk()
+        # Dongudeki likidasyon korumasi zaten logluyor -> burada sessiz
+        risk = self.check_liquidation_risk(quiet=True)
 
         return {
             'enabled': True,

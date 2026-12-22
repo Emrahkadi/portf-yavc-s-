@@ -2605,14 +2605,18 @@ class TradingBot:
                     self.prom.inc('bot_risk_blocks_total')
                     continue
 
-            # ORDER BOOK - emir duvari sinyali (destek/destek)
-            if Config.ORDERBOOK_ENABLED and self.last_orderbook:
-                ob_signal = self.last_orderbook.get('signal', 'NEUTRAL')
-                # Guclu ters yon sinyali varsa yeni acilisi engelle
-                if ob_signal == 'SELL' and level.side == 'buy':
-                    if self.last_orderbook.get('strength', 0) > 0.5:
-                        log.info("[OB] Guclu SATIS duvari - ALIS engellendi (L{0})".format(level.index))
-                        continue
+            # ORDER BOOK - emir duvari sinyali.
+            # Eskiden sadece SATIS duvari LONG'u engelliyordu, ALIS duvari
+            # SHORT'u hic engellemiyordu -> bot yapisal olarak short'a
+            # kayiyordu (canlida 2 gunde 43 long engeli, 0 short engeli).
+            # Emir duvarlari kolayca konup cekilebildigi (spoofing) ve
+            # gecmis veride test edilemedigi icin engel artik varsayilan
+            # KAPALI; acilirsa iki yone de simetrik uygulanir.
+            wall = self._orderbook_blocks(level.side)
+            if wall:
+                log.info("[OB] Guclu {0} duvari - {1} engellendi (L{2})".format(
+                    wall, 'ALIS' if level.side == 'buy' else 'SATIS', level.index))
+                continue
 
             # TREND FILTRESI - trende karsi yeni pozisyon acma
             if self.trend_filter is not None and not self.trend_filter.allows(level.side, price):
@@ -2640,6 +2644,25 @@ class TradingBot:
                 continue
 
             self._execute_grid_open(level, price)
+
+    def _orderbook_blocks(self, side):
+        """Emir duvari bu yondeki yeni acilisi engelliyorsa duvarin adi
+        ('SATIS'/'ALIS'), yoksa None. Varsayilan kapali, acikken simetrik."""
+        if not (getattr(Config, 'ORDERBOOK_ENABLED', False)
+                and getattr(Config, 'ORDERBOOK_BLOCK_ENTRIES', False)):
+            return None
+        ob = getattr(self, 'last_orderbook', None) or {}
+        try:
+            strong = float(ob.get('strength', 0) or 0) > float(
+                getattr(Config, 'ORDERBOOK_BLOCK_STRENGTH', 0.5))
+        except (TypeError, ValueError):
+            return None
+        sig = ob.get('signal', 'NEUTRAL')
+        if strong and sig == 'SELL' and side == 'buy':
+            return 'SATIS'
+        if strong and sig == 'BUY' and side == 'sell':
+            return 'ALIS'
+        return None
 
     def _execute_grid_open(self, level, price):
         """Grid seviyesinde pozisyon ac"""

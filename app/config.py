@@ -176,6 +176,10 @@ class Config:
     ORDERBOOK_ENABLED = os.getenv("ORDERBOOK_ENABLED", "true").lower() == "true"
     ORDERBOOK_DEPTH = int(os.getenv("ORDERBOOK_DEPTH", "20"))
     ORDERBOOK_IMBALANCE_THRESHOLD = float(os.getenv("ORDERBOOK_IMBALANCE_THRESHOLD", "0.2"))
+    # Emir duvari yeni acilisi engellesin mi (simetrik). Varsayilan kapali:
+    # tek tarafli engel botu short'a kaydiriyordu.
+    ORDERBOOK_BLOCK_ENTRIES = os.getenv("ORDERBOOK_BLOCK_ENTRIES", "false").lower() == "true"
+    ORDERBOOK_BLOCK_STRENGTH = float(os.getenv("ORDERBOOK_BLOCK_STRENGTH", "0.5"))
 
     # ---- Websocket ----
     WEBSOCKET_ENABLED = os.getenv("WEBSOCKET_ENABLED", "false").lower() == "true"

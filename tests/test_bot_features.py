@@ -166,6 +166,34 @@ def _bot():
     return bot
 
 
+class TestOrderbookBlock(unittest.TestCase):
+
+    def _cfg(self, C, block):
+        C.ORDERBOOK_ENABLED = True
+        C.ORDERBOOK_BLOCK_ENTRIES = block
+        C.ORDERBOOK_BLOCK_STRENGTH = 0.5
+
+    def test_off_by_default_never_blocks(self):
+        bot = _bot()
+        bot.last_orderbook = {'signal': 'SELL', 'strength': 0.9}
+        with patch('run_bot.Config') as C:
+            self._cfg(C, False)
+            self.assertIsNone(bot._orderbook_blocks('buy'))
+
+    def test_symmetric_when_enabled(self):
+        bot = _bot()
+        with patch('run_bot.Config') as C:
+            self._cfg(C, True)
+            bot.last_orderbook = {'signal': 'SELL', 'strength': 0.9}
+            self.assertEqual(bot._orderbook_blocks('buy'), 'SATIS')
+            self.assertIsNone(bot._orderbook_blocks('sell'))
+            bot.last_orderbook = {'signal': 'BUY', 'strength': 0.9}
+            self.assertEqual(bot._orderbook_blocks('sell'), 'ALIS')
+            self.assertIsNone(bot._orderbook_blocks('buy'))
+            bot.last_orderbook = {'signal': 'BUY', 'strength': 0.3}
+            self.assertIsNone(bot._orderbook_blocks('sell'))
+
+
 class TestSideCooldownAndTrainedParams(unittest.TestCase):
 
     def test_stop_loss_blocks_side(self):

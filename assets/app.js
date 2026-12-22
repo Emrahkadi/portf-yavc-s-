@@ -385,13 +385,19 @@ function refreshMarkers(state) {
     candleSeries.setMarkers(markers);
     const hint = document.getElementById('chartHint');
     if (hint) {
-        hint.textContent = markers.length
+        hint.textContent = (markers.length
             ? markers.length + ' işlem gösteriliyor · ▲ alış, ▼ satış — oka tıklayınca detay açılır · sola kaydırınca eski veriler yüklenir'
-            : 'Bu aralıkta işlem yok · sola kaydırınca eski veriler yüklenir · tekerlekle yakınlaştır';
+            : 'Bu aralıkta işlem yok · sola kaydırınca eski veriler yüklenir · tekerlekle yakınlaştır') +
+            (trendOn(state) ? ' · kesikli yeşil/kırmızı çizgi: saatlik mum bunun üstünde/altında kapanırsa LONG/SHORT açılır' : '');
     }
 }
 
-// --- Grid / giris / hedef / stop cizgileri ---
+// Trend modu acik mi? Bu modda grid seviyeleri/sinyali islem ACMAZ.
+function trendOn(state) {
+    return !!(state && state.trend && state.trend.enabled);
+}
+
+// --- Grid / trend tetik / giris / hedef / stop cizgileri ---
 function refreshPriceLines(state) {
     if (!candleSeries) return;
     chartPriceLines.forEach(function (pl) {
@@ -401,11 +407,34 @@ function refreshPriceLines(state) {
     const LS = LightweightCharts.LineStyle;
     const grid = (state && (state.grid_levels || (state.grid_engine && state.grid_engine.levels))) || [];
     const add = function (o) { chartPriceLines.push(candleSeries.createPriceLine(o)); };
+    const trend = trendOn(state) ? state.trend : null;
+    if (trend) {
+        // Trend modu: botun gercekten islem acacagi seviyeler
+        const p = trend.position;
+        if (p && p.entry > 0) {
+            const long = p.side === 'long';
+            const pnl = (p.pnl_pct !== null && p.pnl_pct !== undefined)
+                ? ' ' + (p.pnl_pct >= 0 ? '+' : '') + Number(p.pnl_pct).toFixed(2) + '%' : '';
+            add({ price: Number(p.entry), color: C_AMBER, lineWidth: 2, lineStyle: LS.Solid,
+                axisLabelVisible: true, title: (long ? 'LONG' : 'SHORT') + ' giriş' + pnl });
+            if (p.stop > 0) {
+                add({ price: Number(p.stop), color: C_SELL, lineWidth: 1, lineStyle: LS.SparseDotted,
+                    axisLabelVisible: true, title: 'Stop (borsada)' });
+            }
+        } else if (gridVisible && !trend.waiting_grid && trend.high > 0 && trend.low > 0) {
+            add({ price: Number(trend.high), color: rgba(C_BUY, 0.8), lineWidth: 1, lineStyle: LS.Dashed,
+                axisLabelVisible: true, title: 'LONG ▲ tetik' });
+            add({ price: Number(trend.low), color: rgba(C_SELL, 0.8), lineWidth: 1, lineStyle: LS.Dashed,
+                axisLabelVisible: true, title: 'SHORT ▼ tetik' });
+        }
+    }
     grid.forEach(function (lvl, i) {
         if (!lvl || typeof lvl !== 'object' || !(lvl.price > 0)) return;
         const buy = isBuySide(lvl.side);
         const neutral = !buy && String(lvl.side || '').toUpperCase() !== 'SELL';
-        if (gridVisible) {
+        // Trend modunda grid seviyeleri cizilmez (orada islem acilmiyor);
+        // gridden kalan acik pozisyon varsa onun giris/stop cizgisi kalir.
+        if (gridVisible && !trend) {
             add({
                 price: Number(lvl.price),
                 color: neutral ? rgba(C_MUTED, 0.6) : rgba(buy ? C_BUY : C_SELL, 0.55),
@@ -566,7 +595,8 @@ function toggleGridLevels() {
     const btn = document.getElementById('btnGrid');
     if (btn) btn.classList.toggle('active', gridVisible);
     refreshPriceLines(window.__lastState || {});
-    showToast(gridVisible ? 'Grid seviyeleri gösteriliyor' : 'Grid seviyeleri gizlendi');
+    const what = trendOn(window.__lastState) ? 'Trend tetik seviyeleri' : 'Grid seviyeleri';
+    showToast(what + (gridVisible ? ' gösteriliyor' : ' gizlendi'));
 }
 
 /**
@@ -1127,16 +1157,41 @@ async function update() {
 
         // Sinyal
         const sig = document.getElementById('signal');
-        const sigVal = d.signal ? d.signal.signal : '-';
-        sig.textContent = sigVal;
-        let sigClass = 'value muted';
-        if (sigVal === 'BUY') sigClass = 'value signal-buy';
-        else if (sigVal === 'SELL') sigClass = 'value signal-sell';
-        sig.className = sigClass;
-        document.getElementById('signalReason').textContent =
-            (d.signal ? d.signal.reason : '-') +
-            ' | RSI: ' + (d.signal ? d.signal.rsi : '-') +
-            ' | Trend: ' + (d.signal ? d.signal.trend : '-');
+        const trendSt = trendOn(d) ? d.trend : null;
+        if (trendSt) {
+            // Trend modunda grid sinyali (AL/SAT) islem acmaz: trend durumunu goster
+            let sv = 'BEKLE', sc = 'value muted', why = 'Kırılım bekleniyor';
+            const tp = trendSt.position;
+            if (tp) {
+                const long = tp.side === 'long';
+                sv = long ? 'LONG' : 'SHORT';
+                sc = 'value ' + (long ? 'signal-buy' : 'signal-sell');
+                why = 'Trend pozisyonu açık · stop $' + fmtPrice(tp.stop) + ' (borsada, kâr yönünde iz sürer)';
+            } else if (trendSt.waiting_grid) {
+                why = 'Grid\'den kalan pozisyon kapanınca trend modu başlayacak';
+            } else if (trendSt.block_reason) {
+                sv = 'DURDU';
+                sc = 'value loss';
+                why = String(trendSt.block_reason);
+            } else if (trendSt.high && trendSt.low) {
+                why = 'Kırılım bekleniyor · saatlik mum $' + fmtPrice(trendSt.high) + ' üstünde kapanırsa LONG, $' +
+                    fmtPrice(trendSt.low) + ' altında kapanırsa SHORT';
+            }
+            sig.textContent = sv;
+            sig.className = sc;
+            document.getElementById('signalReason').textContent = why;
+        } else {
+            const sigVal = d.signal ? d.signal.signal : '-';
+            sig.textContent = sigVal;
+            let sigClass = 'value muted';
+            if (sigVal === 'BUY') sigClass = 'value signal-buy';
+            else if (sigVal === 'SELL') sigClass = 'value signal-sell';
+            sig.className = sigClass;
+            document.getElementById('signalReason').textContent =
+                (d.signal ? d.signal.reason : '-') +
+                ' | RSI: ' + (d.signal ? d.signal.rsi : '-') +
+                ' | Trend: ' + (d.signal ? d.signal.trend : '-');
+        }
 
         // Pozisyon
         if (d.position) {
@@ -1152,7 +1207,17 @@ async function update() {
             const pos = document.getElementById('position');
             const glv = ((d.grid_engine && d.grid_engine.levels) || d.grid_levels || [])
                 .filter(l => l && l.open);
-            if (glv.length) {
+            const tpos = trendSt && trendSt.position;
+            if (tpos) {
+                const long = tpos.side === 'long';
+                const tpnl = Number(tpos.pnl_pct || 0);
+                const base = String(d.symbol || '').split('/')[0];
+                pos.textContent = long ? 'LONG' : 'SHORT';
+                pos.className = 'value ' + (long ? 'profit' : 'loss');
+                document.getElementById('positionDetail').textContent = 'Trend · ' + fmt(tpos.amount, 4) +
+                    (base ? ' ' + base : '') + ' @ $' + fmtPrice(tpos.entry) + ' (' + (tpnl >= 0 ? '+' : '') +
+                    tpnl.toFixed(2) + '%) · stop $' + fmtPrice(tpos.stop);
+            } else if (glv.length) {
                 const longs = glv.filter(l => isBuySide(l.side)).length;
                 const shorts = glv.length - longs;
                 const parts = [];
@@ -1230,15 +1295,23 @@ async function update() {
 
         // Grid kutusu
         const g = d.grid || {};
-        document.getElementById('gridBox').innerHTML = [
-            '<div style="font-size:12px;line-height:1.9">',
-            '  Alt: <b>$' + fmt(g.lower, 2) + '</b><br>',
-            '  Ust: <b>$' + fmt(g.upper, 2) + '</b><br>',
-            '  Seviye: <b>' + ((g.levels || []).length) + '</b><br>',
-            '  Trend: <b>' + (d.signal ? d.signal.trend : '-') + '</b><br>',
-            '  Volatilite: <b>' + (d.signal ? d.signal.volatility : '-') + '%</b>',
-            '</div>'
-        ].join('');
+        if (trendSt) {
+            document.getElementById('gridBox').innerHTML =
+                '<div style="font-size:12px;line-height:1.9">' +
+                '<span class="warn">Grid kapalı</span> — trend modu çalışıyor.<br>' +
+                'Giriş seviyeleri ve stop: <b>📈 Trend Modu</b> kartı ve grafikteki kesikli çizgiler.' +
+                '</div>';
+        } else {
+            document.getElementById('gridBox').innerHTML = [
+                '<div style="font-size:12px;line-height:1.9">',
+                '  Alt: <b>$' + fmt(g.lower, 2) + '</b><br>',
+                '  Ust: <b>$' + fmt(g.upper, 2) + '</b><br>',
+                '  Seviye: <b>' + ((g.levels || []).length) + '</b><br>',
+                '  Trend: <b>' + (d.signal ? d.signal.trend : '-') + '</b><br>',
+                '  Volatilite: <b>' + (d.signal ? d.signal.volatility : '-') + '%</b>',
+                '</div>'
+            ].join('');
+        }
 
         // Gecmisten ogrenme paneli
         try { renderTraining(d); } catch (e) { console.error(e); }
@@ -1253,7 +1326,8 @@ async function update() {
             const ad = d.adaptive || {};
             const ml = d.learning || {};
             const params = ad.parameters || {};
-            const conf = d.signal ? d.signal.confidence : null;
+            // Trend modunda grid sinyal guveni islem kararina girmiyor
+            const conf = (!trendSt && d.signal) ? d.signal.confidence : null;
 
             let confHtml = '<div class="muted" style="font-size:12px;margin-bottom:6px">Sinyal Güveni</div>';
             if (conf !== undefined && conf !== null) {
@@ -1261,7 +1335,8 @@ async function update() {
                 confHtml += '<div class="conf-bar ' + cls + '"><div style="width:' + conf + '%"></div></div>';
                 confHtml += '<div class="muted" style="font-size:11px;margin-bottom:10px">' + fmt(conf, 1) + '%</div>';
             } else {
-                confHtml += '<div class="muted" style="font-size:11px;margin-bottom:10px">Öğreniliyor...</div>';
+                confHtml += '<div class="muted" style="font-size:11px;margin-bottom:10px">' +
+                    (trendSt ? 'Trend modunda kullanılmıyor (karar: kırılım + ATR stop)' : 'Öğreniliyor...') + '</div>';
             }
 
             const lbRows = (ad.leaderboard || []).map(function (s) {

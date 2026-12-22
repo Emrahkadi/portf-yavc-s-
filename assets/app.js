@@ -82,7 +82,7 @@ function isCloseTrade(t) {
 // Bugun degilse gun/ay da gosterilir.
 function tradeTime(t) {
     const ts = Number(t.ts);
-    if (!ts) return t.time || '';
+    if (!ts) return srvClock(t.time);
     const d = new Date(ts);
     const p = function (n) { return (n < 10 ? '0' : '') + n; };
     const hm = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
@@ -602,9 +602,35 @@ function resetChart() {
 // =====================================================================
 const REGIME_TR = { YUKSELEN: 'Yükselen', DUSEN: 'Düşen', YATAY: 'Yatay' };
 
+// Sunucu (Hostinger) saati UTC ve saat dilimi eki olmadan yaziyor:
+// "2026-12-22T13:29:52" -> tarayici bunu YEREL sanip 3 saat geri
+// gosteriyordu. Eki olmayan zaman damgalari UTC kabul edilir.
+function srvDate(iso) {
+    if (!iso) return null;
+    let s = String(iso).trim().replace(' ', 'T');
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/.test(s)) s += 'Z';
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+}
+
+// Sadece "HH:MM:SS" olan sunucu (UTC) saatini yerel saate cevir.
+function srvClock(v) {
+    const s = String(v || '');
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+    if (!m) {
+        const d = srvDate(s);
+        return d ? d.toLocaleTimeString('tr-TR') : s;
+    }
+    const now = new Date();
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(),
+        +m[1], +m[2], +(m[3] || 0)));
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + (m[3] !== undefined ? ':' + p(d.getSeconds()) : '');
+}
+
 function fmtDT(iso) {
     if (!iso) return '-';
-    const d = new Date(iso);
+    const d = srvDate(iso) || new Date(iso);
     if (isNaN(d.getTime())) return escHtml(iso);
     return d.toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
@@ -1000,7 +1026,8 @@ async function update() {
         // Fiyat
         document.getElementById('price').textContent =
             d.price ? '$' + fmt(d.price, 2) : '-';
-        const updated = (d.updated_at || '').split('T');
+        const updDate = srvDate(d.updated_at);
+        const updated = updDate ? ['', updDate.toLocaleTimeString('tr-TR')] : (d.updated_at || '').split('T');
         document.getElementById('priceTime').textContent =
             updated.length > 1 ? 'Guncellendi: ' + updated[1].slice(0, 8) : '-';
 
@@ -1309,7 +1336,7 @@ async function update() {
                         : (cat === 'close' ? 'muted'
                         : (cat === 'block' ? 'warn' : 'muted'));
                     dbHtml += '<div class="learn-row" style="font-size:12px">' +
-                        '<span class="' + cls + '">' + (e.time || '') + '</span>' +
+                        '<span class="' + cls + '">' + srvClock(e.time) + '</span>' +
                         '<span style="max-width:60%;text-align:right">' +
                         (e.message || '') + '</span></div>';
                 }
@@ -1494,7 +1521,7 @@ async function update() {
                     : l.level === 'WARNING' ? 'log-WARNING'
                     : 'log-info';
                 return '<div class="log-item ' + lvl + '">' +
-                    '<span class="log-time">' + (l.time || '') + '</span>' +
+                    '<span class="log-time">' + srvClock(l.time) + '</span>' +
                     '<span>' + (l.message || '') + '</span>' +
                     '</div>';
             }).join('');

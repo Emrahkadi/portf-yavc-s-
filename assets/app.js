@@ -2072,7 +2072,13 @@ async function loadFuturesSymbols() {
         }
     } catch (e) {
         if (sel && sel.options.length <= 1) {
-            sel.innerHTML = '<option value="">Yuklenemedi</option>';
+            // Liste alinamadi: en azindan aktif coini goster ki Uygula coini bosaltmasin
+            const st = window.__lastState || {};
+            const cur = String((st.futures && st.futures.symbol) || st.symbol || '');
+            sel.innerHTML = cur
+                ? '<option value="' + escHtml(cur) + '">' + escHtml(cur.split('/')[0]) +
+                  '  *aktif* (liste yüklenemedi)</option>'
+                : '<option value="">Yuklenemedi</option>';
         }
         console.error('Sembol listesi alinamadi:', e);
     }

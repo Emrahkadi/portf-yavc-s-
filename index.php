@@ -1378,8 +1378,11 @@ if ($path === '/api/futures/symbols') {
     // ayni anda okununca bozuk icerik parse hatasi -> HTTP 500.
     // Bunun yerine kaldirac sadece BU istege gecirilir.
     $lev_q = isset($_GET['leverage']) ? (int)$_GET['leverage'] : null;
-    if ($lev_q !== null && ($lev_q < 1 || $lev_q > 5)) {
-        json_out(['error' => 'kaldirac 1-5 araliginda olmali'], 400);
+    // Sadece gosterim icin (min margin = notional / kaldirac). Trend modu
+    // Binance kaldiracini 5x'in ustune cikarabilir (orn. bakiye x5 -> 6x);
+    // reddetmek coin listesini "Yuklenemedi" birakiyordu -> sinirla.
+    if ($lev_q !== null) {
+        $lev_q = max(1, min(125, $lev_q));
     }
 
     $catalog = futures_symbol_catalog($lev_q);

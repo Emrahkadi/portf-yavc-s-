@@ -1403,6 +1403,8 @@ async function update() {
         const consecPct = Math.min(100, ((risk.consecutive_losses || 0) / consecLimit) * 100);
 
         document.getElementById('riskBox').innerHTML = [
+            // Trend modunda grid limitleri kullanilmiyor: soluk goster
+            trendSt ? '<div style="opacity:.45">' : '<div>',
             '<div style="margin-bottom:10px">',
             '  <div style="display:flex;justify-content:space-between;font-size:12px">',
             '    <span>Gunluk Kayip</span>',
@@ -1428,17 +1430,16 @@ async function update() {
             '    <div style="width:' + consecPct + '%"></div>',
             '  </div>',
             '</div>',
+            '</div>',
             '<div class="muted" style="margin-top:8px">Durum: ' +
             (trendSt
                 ? (trendSt.block_reason
                     ? '<span class="loss">Trend durdu: ' + escHtml(String(trendSt.block_reason)) + '</span>'
                     : '<span class="profit">İşlem yapabilir (trend modu)</span>') +
-                  '<div style="font-size:11px;margin-top:4px">Trend modu kendi limitlerini kullanır: günlük işlem ' +
-                  'zararı %' + fmt(Number((trendSt.limits || {}).daily_loss_pct) || 10, 0) + ', toplam düşüş %' +
-                  fmt(Number((trendSt.limits || {}).max_dd_pct) || 35, 0) + '. Üstteki grid limitleri ' +
-                  'trend işlemlerini durdurmaz' +
-                  (risk.can_trade ? '' : ' (grid şu an: ' + escHtml(String(risk.block_reason || 'duraklatıldı')) + ')') +
-                  '.</div>'
+                  '<div style="font-size:11px;margin-top:4px">Üstteki soluk çubuklar eski grid moduna ait, trend ' +
+                  'modunda kullanılmıyor. Trend kendi limitlerini kullanır: günlük işlem zararı %' +
+                  fmt(Number((trendSt.limits || {}).daily_loss_pct) || 10, 0) + ', toplam düşüş %' +
+                  fmt(Number((trendSt.limits || {}).max_dd_pct) || 35, 0) + '.</div>'
                 : (risk.can_trade
                     ? '<span class="profit">Islem yapabilir</span>'
                     : '<span class="loss">Duraklatildi</span>')) +

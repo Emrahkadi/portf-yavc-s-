@@ -190,6 +190,13 @@ class Config:
     # komisyon) cekilir. 0 = kapali. Testte kazanci degistirmiyor (2 ATR),
     # karli islemin zarara donmesini engelliyor; 1-1.5 ATR kazanci dusuruyor.
     TREND_BREAKEVEN_ATR = float(os.getenv("TREND_BREAKEVEN_ATR", "2.0"))
+    # Kar kilidi: kar (15dk kapanisa gore) LOCK_AFTER x ATR'yi gecince stop en az
+    # giris + LOCK_PCT x kar olur (%50 = giris ile fiyatin ortasi). 1 yillik test:
+    # ETH/BTC/SOL ort +%53.5 (kilitsiz +%35.4, iki yarida ve 3 coinde de iyi);
+    # ayar secilirken bakilmayan 6 coinde -%3.8 (kilitsiz -%8.8, 5/6 coinde iyi).
+    # Kilidi hemen (her karda) koymak: -%48 / -%58. 0 = kapali.
+    TREND_LOCK_PCT = float(os.getenv("TREND_LOCK_PCT", "0.5"))
+    TREND_LOCK_AFTER_ATR = float(os.getenv("TREND_LOCK_AFTER_ATR", "2.25"))
     TREND_ATR_PERIOD = int(os.getenv("TREND_ATR_PERIOD", "14"))
     TREND_TIMEFRAME = os.getenv("TREND_TIMEFRAME", "1h")
     # Pozisyon buyuklugu (notional, USDT). 0 = grid emir buyuklugu x kaldirac.

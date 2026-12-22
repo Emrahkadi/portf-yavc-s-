@@ -224,17 +224,22 @@ class TestBotGlue(unittest.TestCase):
             C.TREND_CHANNEL_BARS, C.TREND_ATR_MULT, C.TREND_ATR_PERIOD, C.TREND_TIMEFRAME = 20, 2.5, 14, '1h'
             C.TREND_MAX_DRAWDOWN_PCT, C.TREND_DAILY_LOSS_PCT, C.TREND_DD_PAUSE_HOURS = 35, 10, 24
             C.TREND_TRAIL_MINUTES, C.TREND_BREAKEVEN_ATR = 15, 2.0
+            C.TREND_LOCK_PCT, C.TREND_LOCK_AFTER_ATR = 0.5, 2.25
             C.FUTURES_TAKER_FEE = 0.0005
             tr = bot._get_trend()
         self.assertEqual(tr.k, 2.5)
         self.assertEqual(tr.trail_ms, 15 * 60000)
         self.assertEqual(tr.be_atr, 2.0)
+        self.assertEqual(tr.lock_pct, 0.5)
+        self.assertEqual(tr.lock_after, 2.25)
 
     def test_config_defaults(self):
         from config import Config
         self.assertEqual(Config.TREND_ATR_MULT, 2.5)
         self.assertEqual(Config.TREND_TRAIL_MINUTES, 15)
         self.assertEqual(Config.TREND_BREAKEVEN_ATR, 2.0)
+        self.assertEqual(Config.TREND_LOCK_PCT, 0.5)
+        self.assertEqual(Config.TREND_LOCK_AFTER_ATR, 2.25)
 
 
 class TestBnbFee(unittest.TestCase):
@@ -561,6 +566,114 @@ class TestIntrabarTrailAndBreakeven(unittest.TestCase):
         self.assertEqual(st['trail_minutes'], 15)
         self.assertEqual(st['breakeven_atr'], 2.0)
         self.assertAlmostEqual(st['position']['be_trigger'], round(tr.pos['entry'] + 2.0 * tr.pos['atr0'], 2))
+
+
+class TestProfitLock(unittest.TestCase):
+    """Kar 2 ATR'yi gecince stop en az giris + %50 x kar (giris ile fiyatin ortasi)."""
+    M15 = 15 * 60 * 1000
+
+    def _trader(self, **kw):
+        ex, db = FakeEx(), FakeDB()
+        kw.setdefault('trail_minutes', 15)
+        tr = TrendTrader(ex, 'ETH/USDT:USDT', db=db, channel=20, atr_mult=2.5, fee_rate=0.0005, **kw)
+        tr._sync_at = 1e18
+        tr._stop_at = 1e18
+        return tr, ex, db
+
+    def _open(self, tr, ex, last=105.0):
+        ex.candles = bars([100.0] * 25 + [last])
+        now = ex.candles[-1][0] + H + 60 * 1000
+        with patch('bot.trend_mode.log'):
+            tr.step(last, 25.0, now_ms=now)
+        tr.pos['opened_ts'] = now
+        return now
+
+    def _step15(self, tr, ex, slot, close, price=None):
+        ex.candles15 = [[slot - self.M15, close, close, close, close, 1], [slot, close, close, close, close, 0]]
+        with patch('bot.trend_mode.log'):
+            tr.step(price if price is not None else close, 25.0, now_ms=slot + 5000)
+
+    def test_lock_moves_stop_to_midpoint_after_2_atr(self):
+        tr, ex, db = self._trader(lock_pct=0.5, lock_after_atr=2.0)
+        now = self._open(tr, ex)
+        entry, a0 = tr.pos['entry'], tr.pos['atr0']
+        hour = now - now % H
+        close = entry + 3.0 * a0                                 # kar 3 ATR
+        self._step15(tr, ex, hour + self.M15, close)
+        self.assertAlmostEqual(tr.pos['stop'], round(entry + 0.5 * (close - entry), 4), places=4)
+        self.assertTrue(tr.pos['lock_on'])
+        self.assertEqual(ex.stop, ('sell', tr.pos['stop']))       # borsadaki stop da tasindi
+
+    def test_no_lock_below_threshold(self):
+        tr, ex, db = self._trader(lock_pct=0.5, lock_after_atr=2.0)
+        now = self._open(tr, ex)
+        entry, a0, atr = tr.pos['entry'], tr.pos['atr0'], tr.last_info['atr']
+        hour = now - now % H
+        close = entry + 1.9 * a0                                 # kar 2 ATR'nin altinda
+        self._step15(tr, ex, hour + self.M15, close)
+        self.assertAlmostEqual(tr.pos['stop'], round(max(entry - 2.5 * a0, close - 2.5 * atr), 4), places=4)
+        self.assertFalse(tr.pos.get('lock_on', False))
+
+    def test_lock_applies_at_top_of_hour_and_right_after_restart(self):
+        tr, ex, db = self._trader(lock_pct=0.5, lock_after_atr=2.0)
+        now = self._open(tr, ex)
+        entry, a0 = tr.pos['entry'], tr.pos['atr0']
+        hour = now - now % H
+        close = entry + 2.5 * a0
+        # yeni surec: saat basindan 1 dk sonra, son kapanan 15dk mumu (saatin son ceyregi)
+        slot = hour + H
+        ex.candles15 = [[slot - self.M15, close, close, close, close, 1], [slot, close, close, close, close, 0]]
+        with patch('bot.trend_mode.log'):
+            tr.step(close, 25.0, now_ms=slot + 60 * 1000)
+        self.assertAlmostEqual(tr.pos['stop'], round(entry + 0.5 * (close - entry), 4), places=4)
+
+    def test_lock_never_loosens_and_works_for_short(self):
+        tr, ex, db = self._trader(lock_pct=0.5, lock_after_atr=2.0)
+        now = self._open(tr, ex, last=95.0)
+        self.assertEqual(tr.pos['side'], 'short')
+        entry, a0 = tr.pos['entry'], tr.pos['atr0']
+        hour = now - now % H
+        close = entry - 4.0 * a0
+        self._step15(tr, ex, hour + self.M15, close)
+        s1 = tr.pos['stop']
+        self.assertAlmostEqual(s1, round(entry - 0.5 * (entry - close), 4), places=4)
+        self.assertLess(s1, entry)
+        # fiyat geri geldi (kar azaldi ama hala 2 ATR ustunde): stop geri gitmez
+        close2 = entry - 2.2 * a0
+        self._step15(tr, ex, hour + 2 * self.M15, close2)
+        self.assertEqual(tr.pos['stop'], s1)
+
+    def test_lock_off_by_default(self):
+        tr, ex, db = self._trader()
+        now = self._open(tr, ex)
+        entry, a0, atr = tr.pos['entry'], tr.pos['atr0'], tr.last_info['atr']
+        hour = now - now % H
+        close = entry + 3.0 * a0
+        self._step15(tr, ex, hour + self.M15, close)
+        self.assertAlmostEqual(tr.pos['stop'], round(close - 2.5 * atr, 4), places=4)
+        self.assertNotIn('lock_on', tr.pos)
+
+    def test_lock_on_hourly_close_when_intrabar_off(self):
+        tr, ex, db = self._trader(trail_minutes=60, lock_pct=0.5, lock_after_atr=2.0)
+        self._open(tr, ex)
+        entry, a0 = tr.pos['entry'], tr.pos['atr0']
+        close = entry + 3.0 * a0
+        ex.candles = ex.candles + bars([close], start=ex.candles[-1][0] + H)
+        tr._candles_at = 0                                       # 60 sn mum onbellegini atla
+        with patch('bot.trend_mode.log'):
+            tr.step(close, 25.0, now_ms=ex.candles[-1][0] + H + 5000)
+        self.assertGreaterEqual(tr.pos['stop'], round(entry + 0.5 * (close - entry), 4) - 1e-6)
+        self.assertTrue(tr.pos['lock_on'])
+
+    def test_status_reports_lock(self):
+        tr, ex, db = self._trader(lock_pct=0.5, lock_after_atr=2.0)
+        self._open(tr, ex)
+        st = tr.status(105.0)
+        self.assertEqual(st['lock_pct'], 0.5)
+        self.assertEqual(st['lock_after_atr'], 2.0)
+        self.assertEqual(st['limits'], {'daily_loss_pct': 10.0, 'max_dd_pct': 35.0})
+        p = st['position']
+        self.assertAlmostEqual(p['lock_trigger'], round(p['entry'] + 2.0 * p['atr0'], 2))
 
 
 if __name__ == '__main__':

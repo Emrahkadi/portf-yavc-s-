@@ -11,6 +11,8 @@ Kural (saatlik mumlar, sadece KAPANMIS mumlar kullanilir):
     alt-mumun kapanisi -/+ k x ATR(1s) ile kaydirilir.
   - Basabas: fiyat girisin breakeven_atr x ATR ilerisine gelince stop
     giris + komisyona cekilir (karli islem zarara donmez).
+  - Kar kilidi: kar (kapanisa gore) lock_after_atr x ATR'yi gecince stop
+    en az giris + lock_pct x kar olur (orn. %50: giris ile fiyatin ortasi).
   - Stop borsada STOP_MARKET (closePosition) olarak durur: bot dursa da
     (Hostinger 60 dk limiti) pozisyon korunur.
 
@@ -69,7 +71,7 @@ class TrendTrader:
     def __init__(self, exchange, symbol, db=None, channel=20, atr_mult=2.0, atr_period=14,
                  timeframe='1h', fee_rate=0.0005, notify=None, record_trade=None,
                  max_dd_pct=35.0, daily_loss_pct=10.0, dd_pause_h=24.0,
-                 trail_minutes=60, breakeven_atr=0.0):
+                 trail_minutes=60, breakeven_atr=0.0, lock_pct=0.0, lock_after_atr=2.0):
         self.ex = exchange
         self.symbol = symbol
         self.db = db
@@ -83,6 +85,9 @@ class TrendTrader:
         tm = int(trail_minutes or 0)
         self.trail_ms = tm * 60000 if 0 < tm * 60000 < self.tf_ms and self.tf_ms % (tm * 60000) == 0 else 0
         self.be_atr = max(0.0, float(breakeven_atr or 0))
+        # Kar kilidi (0 = kapali): kar >= lock_after x ATR olunca stop >= giris + lock_pct x kar
+        self.lock_pct = min(0.9, max(0.0, float(lock_pct or 0)))
+        self.lock_after = max(0.0, float(lock_after_atr or 0))
         self._trail_slot = 0
         self._trail_tries = (0, 0)
         self.notify = notify
@@ -433,7 +438,8 @@ class TrendTrader:
         slot = now_ms - now_ms % self.trail_ms
         if slot <= self._trail_slot:
             return
-        if slot % self.tf_ms == 0:
+        top = slot % self.tf_ms == 0
+        if top and self.lock_pct <= 0:
             self._trail_slot = slot       # saat basi: saatlik mum kapanisi zaten kaydiriyor
             return
         bar_ts = slot - self.trail_ms
@@ -459,16 +465,47 @@ class TrendTrader:
         self._trail_slot = slot
         close = float(bar[4])
         stop = float(self.pos['stop'])
-        if self.pos['side'] == 'long':
-            ns = max(stop, close - self.k * atr)
-        else:
-            ns = min(stop, close + self.k * atr)
+        long_ = self.pos['side'] == 'long'
+        ns = stop
+        if not top:                       # saat basinda ATR izi saatlik kapanista yapildi
+            t = close - self.k * atr if long_ else close + self.k * atr
+            ns = max(ns, t) if long_ else min(ns, t)
+        lk = self._lock_level(close)
+        if lk is not None:
+            ns = max(ns, lk) if long_ else min(ns, lk)
         if abs(ns - stop) > 1e-9:
-            log.info("[TREND] Stop kaydirildi ({0} dk) {1:.2f} -> {2:.2f}".format(
-                self.trail_ms // 60000, stop, ns))
+            log.info("[TREND] Stop kaydirildi ({0} dk{1}) {2:.2f} -> {3:.2f}".format(
+                self.trail_ms // 60000, ', kar kilidi' if lk is not None and abs(ns - lk) < 1e-9 else '', stop, ns))
             self.pos['stop'] = round(ns, 4)
             self._stop_at = 0.0
+            if lk is not None:
+                self._lock_note(ns)
             self._save()
+
+    def _lock_level(self, close):
+        """Kar kilidi seviyesi: kar >= lock_after x ATR(giris) ise giris + lock_pct x kar.
+        Devrede degilse None."""
+        p = self.pos
+        if not p or self.lock_pct <= 0:
+            return None
+        atr0 = float(p.get('atr0') or self.last_info.get('atr') or 0)
+        entry = float(p['entry'])
+        sign = 1 if p['side'] == 'long' else -1
+        g = sign * (float(close) - entry)
+        if atr0 <= 0 or g <= 0 or g < self.lock_after * atr0:
+            return None
+        return entry + sign * self.lock_pct * g
+
+    def _lock_note(self, ns):
+        """Kar kilidi ilk kez devreye girince bildir (sonraki kaydirmalar sadece log)."""
+        if self.pos.get('lock_on'):
+            return
+        self.pos['lock_on'] = True
+        msg = "[TREND] Kar kilidi devrede: stop {0:.2f} (karin %{1:.0f}'i korunuyor)".format(ns, self.lock_pct * 100)
+        log.info(msg)
+        self.last_event = msg
+        self._notify("Trend: kar kilidi devrede - stop {0:.2f}, karin %{1:.0f}'i korunuyor".format(
+            ns, self.lock_pct * 100))
 
     def _check_breakeven(self, price):
         """Fiyat girisin be_atr x ATR ilerisine geldiyse stopu giris + komisyona cek."""
@@ -547,11 +584,16 @@ class TrendTrader:
                     ns = max(float(self.pos['stop']), close - self.k * atr)
                 else:
                     ns = min(float(self.pos['stop']), close + self.k * atr)
+                lk = self._lock_level(close)
+                if lk is not None:
+                    ns = max(ns, lk) if self.pos['side'] == 'long' else min(ns, lk)
                 if abs(ns - float(self.pos['stop'])) > 1e-9:
-                    log.info("[TREND] Stop kaydirildi {0:.2f} -> {1:.2f}".format(
-                        float(self.pos['stop']), ns))
+                    log.info("[TREND] Stop kaydirildi {0:.2f} -> {1:.2f}{2}".format(
+                        float(self.pos['stop']), ns, ' (kar kilidi)' if lk is not None and abs(ns - lk) < 1e-9 else ''))
                     self.pos['stop'] = round(ns, 4)
                     self._stop_at = 0.0
+                    if lk is not None:
+                        self._lock_note(ns)
             # 2) Sinyal
             want = 'long' if sig > 0 else ('short' if sig < 0 else None)
             if want and fresh:
@@ -574,6 +616,8 @@ class TrendTrader:
         out = {'enabled': True, 'channel': self.channel, 'atr_mult': self.k,
                'timeframe': self.timeframe, 'last_event': self.last_event,
                'trail_minutes': (self.trail_ms or self.tf_ms) // 60000, 'breakeven_atr': self.be_atr,
+               'lock_pct': self.lock_pct, 'lock_after_atr': self.lock_after,
+               'limits': {'daily_loss_pct': self.daily_loss_pct, 'max_dd_pct': self.max_dd_pct},
                'atr': info.get('atr'), 'high': info.get('next_high'), 'low': info.get('next_low'),
                'last_bar': (datetime.fromtimestamp(info['bar_ts'] / 1000, timezone.utc).isoformat()
                             if info.get('bar_ts') else None),
@@ -587,5 +631,7 @@ class TrendTrader:
             atr0 = float(p.get('atr0') or info.get('atr') or 0)
             if self.be_atr > 0 and not p.get('be') and atr0 > 0:
                 p['be_trigger'] = round(float(p['entry']) + sign * self.be_atr * atr0, 2)
+            if self.lock_pct > 0 and atr0 > 0:
+                p['lock_trigger'] = round(float(p['entry']) + sign * self.lock_after * atr0, 2)
             out['position'] = p
         return out

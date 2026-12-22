@@ -176,6 +176,17 @@ class Config:
     ORDERBOOK_ENABLED = os.getenv("ORDERBOOK_ENABLED", "true").lower() == "true"
     ORDERBOOK_DEPTH = int(os.getenv("ORDERBOOK_DEPTH", "20"))
     ORDERBOOK_IMBALANCE_THRESHOLD = float(os.getenv("ORDERBOOK_IMBALANCE_THRESHOLD", "0.2"))
+    # --- STRATEJI: 'trend' (kanal kirilimi + ATR iz suren stop) veya 'grid' ---
+    # 1 yillik testte grid tum ayarlarda zarar etti, trend kurali karda kaldi.
+    TRADING_STRATEGY = os.getenv("TRADING_STRATEGY", "trend").strip().lower()
+    TREND_CHANNEL_BARS = int(os.getenv("TREND_CHANNEL_BARS", "20"))
+    TREND_ATR_MULT = float(os.getenv("TREND_ATR_MULT", "2.0"))
+    TREND_ATR_PERIOD = int(os.getenv("TREND_ATR_PERIOD", "14"))
+    TREND_TIMEFRAME = os.getenv("TREND_TIMEFRAME", "1h")
+    # Pozisyon buyuklugu (notional, USDT). 0 = grid emir buyuklugu x kaldirac.
+    # Bakiyenin TREND_MAX_EXPOSURE katini asmaz (~1x efektif risk).
+    TREND_NOTIONAL_USDT = float(os.getenv("TREND_NOTIONAL_USDT", "0"))
+    TREND_MAX_EXPOSURE = float(os.getenv("TREND_MAX_EXPOSURE", "1.5"))
     # Emir duvari yeni acilisi engellesin mi (simetrik). Varsayilan kapali:
     # tek tarafli engel botu short'a kaydiriyordu.
     ORDERBOOK_BLOCK_ENTRIES = os.getenv("ORDERBOOK_BLOCK_ENTRIES", "false").lower() == "true"

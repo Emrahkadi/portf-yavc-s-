@@ -80,6 +80,7 @@ class TestReconcileShortPosition(unittest.TestCase):
         bot.grid_engine.open_position = lambda lv, price: setattr(
             lv, 'position', {'amount': 0, 'price': price, 'time': ''})
         bot.grid_engine.order_amount = 8.5
+        bot._get_trend = lambda: None      # grid mutabakati (trend pozisyonu yok)
         # FIFO defteri (short lot isareti testi icin gerekli)
         from bot.fifo import FifoTracker
         bot.fifo = FifoTracker()

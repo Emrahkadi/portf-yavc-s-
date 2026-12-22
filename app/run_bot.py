@@ -216,6 +216,7 @@ from bot.history_trainer import HistoryTrainer
 from bot.scanner import CoinScanner
 from bot import regime as regime_guard
 from bot.grid_engine import GridEngine
+from bot.trend_mode import TrendTrader
 from bot.database import get_db
 from bot.trailing import MultiTakeProfit
 from bot.kelly import KellySizer
@@ -601,6 +602,17 @@ class TradingBot:
                 except Exception as e:
                     log.error("[CLOSE] Seviye {0} kapatma hatasi: {1}".format(lv.index, e))
 
+            trend = self._get_trend()
+            if trend is not None and trend.pos and (
+                    not target_symbol or target_symbol == self.trading_symbol):
+                try:
+                    ticker = self.exchange.get_ticker(self.trading_symbol)
+                    tp = float(ticker['last']) if ticker else float(trend.pos['entry'])
+                    if trend.close_now(tp, reason='TREND_MANUAL'):
+                        closed += 1
+                except Exception as e:
+                    log.error("[CLOSE] Trend pozisyonu kapatma hatasi: {0}".format(e))
+
             if closed > 0:
                 log.warning("[CLOSE] {0} pozisyon kapatildi (sebep: {1})".format(closed, reason))
                 self._log_event('manual_close', '{0} pozisyon kapatildi'.format(closed))
@@ -632,6 +644,10 @@ class TradingBot:
         kapanmiyordu. Artik "borsada pozisyon var mi" kontrolu borsadaki
         GERCEK pozisyon listesinden yapilir (isaretten bagimsiz).
         """
+        trend = self._get_trend()
+        if trend is not None and trend.has_position():
+            log.info("[GRID] Mutabakat atlandi: borsadaki pozisyon TREND moduna ait")
+            return
         # Borsada GERCEK pozisyon sayisi (long veya short, isaretten bagimsiz).
         # Bu, "borsada hicbir sey yok" kontrolunun dogru yoludur.
         # KRITIK: Futures'ta pozisyonlar strict okunur. Eskiden API hatasi
@@ -1092,6 +1108,9 @@ class TradingBot:
                 if ticker:
                     price = float(ticker.get('last') or 0)
                 n = self._close_all_levels(price, reason='EMERGENCY')
+                trend = self._get_trend()
+                if trend is not None and trend.pos and trend.close_now(price, reason='EMERGENCY'):
+                    n += 1
                 if self._is_live_futures():
                     self.futures.flatten_position(price or None)
                     self.futures.ensure_protective_stop(Config.PROTECTIVE_STOP_PCT)
@@ -1106,6 +1125,50 @@ class TradingBot:
         # Telegram bildirimi
         notifier = get_notifier()
         notifier.send("ACIL DURDURMA!\nTum emirler iptal edildi." + closed_msg)
+
+    def _get_trend(self):
+        """Trend modu aktifse motoru (gerekirse olusturup) dondurur."""
+        if str(getattr(Config, 'TRADING_STRATEGY', 'grid')).lower() != 'trend':
+            return None
+        if not self._is_live_futures():
+            return None
+        tr = getattr(self, '_trend', None)
+        if tr is None or tr.symbol != self.trading_symbol:
+            tr = TrendTrader(
+                self.futures, self.trading_symbol, db=self.db,
+                channel=Config.TREND_CHANNEL_BARS, atr_mult=Config.TREND_ATR_MULT,
+                atr_period=Config.TREND_ATR_PERIOD, timeframe=Config.TREND_TIMEFRAME,
+                fee_rate=float(getattr(Config, 'EXCHANGE_FEE_RATE', 0.0005)),
+                notify=lambda m: get_notifier().send(m),
+                record_trade=lambda t: state.add_trade(
+                    {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed')}))
+            self._trend = tr
+            log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
+                tr.channel, tr.k, tr.timeframe))
+        return tr
+
+    def _trend_notional(self, price, balance=None):
+        """Trend pozisyon buyuklugu (USDT). Bakiyenin TREND_MAX_EXPOSURE katini asmaz."""
+        n = float(getattr(Config, 'TREND_NOTIONAL_USDT', 0) or 0)
+        if n <= 0:
+            lev = max(1, min(int(Config.LEVERAGE), Config.MAX_LEVERAGE))
+            n = float(self.grid_engine.order_amount or 0) * lev
+        try:
+            eq = float((balance or {}).get('equity') or (balance or {}).get('total') or 0)
+        except (TypeError, ValueError):
+            eq = 0.0
+        cap = eq * float(getattr(Config, 'TREND_MAX_EXPOSURE', 1.5) or 1.5)
+        if cap > 0:
+            n = min(n, cap)
+        return max(n, 0.0)
+
+    def _trend_status(self):
+        tr = self._get_trend()
+        if tr is None:
+            return {'enabled': False, 'strategy': str(getattr(Config, 'TRADING_STRATEGY', 'grid'))}
+        st = tr.status(getattr(self, '_last_price', None))
+        st['waiting_grid'] = bool(self.grid_engine.get_open_levels())
+        return st
 
     def _is_live_futures(self):
         """Emirler GERCEK futures hesabina mi gidiyor? (paper/demo degil)"""
@@ -1765,6 +1828,7 @@ class TradingBot:
             return
 
         price = ticker['last']
+        self._last_price = price
         balance = self.exchange.get_balance()
 
         # 1b. Borsa islem gecmisini senkronize et (her 10 dongude bir).
@@ -2003,6 +2067,15 @@ class TradingBot:
                                 if pos.get('price') is not None else 0),
                 'pnl_pct': round(pos.get('pnl_pct', 0) or 0, 2)
             })
+        trend = self._get_trend()
+        if trend is not None and trend.pos:
+            tp = trend.status(price).get('position') or {}
+            positions_data.append({
+                'side': 'buy' if tp.get('side') == 'long' else 'sell',
+                'entry_price': round(float(tp.get('entry') or 0), 2),
+                'pnl_pct': tp.get('pnl_pct', 0),
+                'stop': tp.get('stop'), 'amount': tp.get('amount'), 'mode': 'trend',
+            })
 
         risk_status = self.risk.get_status()
         # ONEMLI: Dashboard guncellemesi ASLA islem kararini engellememeli.
@@ -2032,6 +2105,24 @@ class TradingBot:
             state.update(signal={**signal, 'signal': 'PAUSED',
                                  'reason': self._open_block_reason})
         self._open_block_reason = None
+
+        # 5-T. TREND MODU: grid'den kalan pozisyon yoksa karar trend motorunda
+        trend = self._get_trend()
+        if trend is not None:
+            if not self.risk.can_trade():
+                allow_open = False
+            if not self.grid_engine.get_open_levels():
+                try:
+                    trend.step(price, self._trend_notional(price, balance), allow_open=allow_open)
+                except Exception as e:
+                    log.error("[TREND] Dongu hatasi: {0}".format(e))
+                    log.error(traceback.format_exc())
+                return
+            # Grid'den kalan pozisyon: sadece kapanisini yonet, yeni grid acma
+            if not getattr(self, '_trend_wait_logged', False):
+                log.info("[TREND] Grid'den kalan pozisyon kapanana kadar trend modu bekliyor")
+                self._trend_wait_logged = True
+            allow_open = False
 
         # 5b. Borsa tarafi koruyucu stop
         self._maintain_protective_stop(price)
@@ -2094,6 +2185,7 @@ class TradingBot:
             side_block=self._safe_panel('side_block', self._side_block_status, default={}),
             regime=self._safe_panel('regime', self._regime_status, default={}),
             sim_live=self._safe_panel('sim_live', self._sim_live_status, default={}),
+            trend=self._safe_panel('trend', self._trend_status, default={}),
             chart_trades=self._safe_panel('chart_trades', self._chart_trades, default=[]),
             db_events=self._safe_panel(
                 'db_events',

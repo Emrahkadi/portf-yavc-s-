@@ -763,6 +763,69 @@ class FuturesExchange:
                     algo_err, e))
                 return {'status': 'error', 'error': str(e)}
 
+    def ensure_stop_at(self, close_side, trigger):
+        """
+        Borsada belirli fiyatta tek bir STOP_MARKET (closePosition) emri
+        olmasini sagla (trend modunun iz suren stopu). Farkli fiyattaki /
+        yondeki stoplar iptal edilir. Pozisyon yoksa tum stoplar silinir.
+        Returns: {status: 'ok'|'placed'|'flat'|'breached'|'error'|'skipped'}
+        """
+        if self.watch_mode:
+            return {'status': 'skipped'}
+        try:
+            trigger = float(trigger or 0)
+        except (TypeError, ValueError):
+            trigger = 0.0
+        if trigger <= 0 or close_side not in ('buy', 'sell'):
+            return {'status': 'error'}
+        try:
+            positions = self.get_positions(strict=True)
+        except Exception:
+            return {'status': 'error'}
+        stops = self._open_protective_stops()
+        if stops is None:
+            return {'status': 'error'}
+        if not positions:
+            for st in stops:
+                self._cancel_stop(st)
+            return {'status': 'flat', 'cancelled': len(stops)}
+        pos = positions[0]
+        mark = float(pos.get('mark_price') or 0) or float(pos.get('entry_price') or 0)
+        if mark > 0 and ((close_side == 'sell' and mark <= trigger) or
+                         (close_side == 'buy' and mark >= trigger)):
+            return {'status': 'breached', 'target': trigger, 'mark': mark}
+        keep = None
+        for st in stops:
+            if (keep is None and st['side'] == close_side and st['trigger'] > 0 and
+                    abs(st['trigger'] - trigger) / trigger < 0.0005):
+                keep = st
+            else:
+                self._cancel_stop(st)
+        if keep:
+            return {'status': 'ok', 'target': keep['trigger']}
+        try:
+            stop_px = float(self.exchange.price_to_precision(self.symbol, trigger))
+        except Exception:
+            stop_px = float('{0:.8g}'.format(trigger))
+        try:
+            self._algo_request('post', 'AlgoOrder', {
+                'algoType': 'CONDITIONAL', 'symbol': self._market_id(),
+                'side': close_side.upper(), 'type': 'STOP_MARKET',
+                'triggerPrice': str(stop_px), 'closePosition': 'true',
+                'workingType': 'MARK_PRICE'})
+            log.info("[TREND] Borsada stop: {0} @ {1}".format(close_side.upper(), stop_px))
+            return {'status': 'placed', 'target': stop_px}
+        except Exception as e:
+            log.error("[TREND] Stop KONULAMADI: {0}".format(e))
+            return {'status': 'error', 'error': str(e)}
+
+    def cancel_stops(self):
+        """Bu semboldeki tum kosullu stop emirlerini iptal et."""
+        stops = self._open_protective_stops() or []
+        for st in stops:
+            self._cancel_stop(st)
+        return len(stops)
+
     # ------------------------------------------------------------------
     def get_ticker(self, symbol=None):
         """Fiyat"""

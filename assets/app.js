@@ -757,6 +757,46 @@ function riskText(c) {
     return t;
 }
 
+function renderTrend(d) {
+    const box = document.getElementById('trendBox');
+    if (!box) return;
+    const t = d.trend || {};
+    if (!t.enabled) {
+        box.innerHTML = '<div class="muted" style="font-size:12px">Trend modu kapalı (strateji: ' +
+            escHtml(t.strategy || 'grid') + ').</div>';
+        return;
+    }
+    const row = function (k, v) {
+        return '<div class="learn-row"><span>' + k + '</span><span>' + v + '</span></div>';
+    };
+    let html = row('Kural', escHtml(t.channel + ' mum kırılım · ' + t.atr_mult + ' ATR iz süren stop · ' + t.timeframe));
+    if (t.waiting_grid) {
+        html += row('Durum', '<span class="warn">Grid\'den kalan pozisyon kapanınca başlayacak</span>');
+    }
+    const p = t.position;
+    if (p) {
+        const long = p.side === 'long';
+        const pnl = Number(p.pnl_pct || 0);
+        html += row('Pozisyon', '<span class="' + (long ? 'profit' : 'loss') + '" style="font-weight:600">' +
+            (long ? '▲ LONG' : '▼ SHORT') + '</span> ' + fmt(p.amount, 4));
+        html += row('Giriş', '$' + fmt(p.entry, 2));
+        html += row('Stop (borsada)', '$' + fmt(p.stop, 2));
+        html += row('Anlık', '<span class="' + (pnl >= 0 ? 'profit' : 'loss') + '">' + signPct(pnl) + '</span>');
+    } else if (!t.waiting_grid) {
+        html += row('Pozisyon', '<span class="muted">Yok — kırılım bekleniyor</span>');
+    }
+    if (t.high && t.low) {
+        html += row('Long tetik (saatlik kapanış >)', '$' + fmt(t.high, 2));
+        html += row('Short tetik (saatlik kapanış <)', '$' + fmt(t.low, 2));
+    }
+    if (t.atr) html += row('ATR (1s)', '$' + fmt(t.atr, 2));
+    if (t.last_event) {
+        html += '<div class="muted" style="font-size:11px;margin-top:6px">' +
+            escHtml(String(t.last_event).replace('[TREND] ', '')) + '</div>';
+    }
+    box.innerHTML = html;
+}
+
 function renderSimLive(d) {
     const box = document.getElementById('simLiveBox');
     if (!box) return;
@@ -1173,6 +1213,7 @@ async function update() {
         try { renderTraining(d); } catch (e) { console.error(e); }
         try { renderScanner(d); } catch (e) { console.error(e); }
         try { renderSimLive(d); } catch (e) { console.error(e); }
+        try { renderTrend(d); } catch (e) { console.error(e); }
         try { renderBacktest(d); } catch (e) { console.error(e); }
 
         // Ogrenme durumu

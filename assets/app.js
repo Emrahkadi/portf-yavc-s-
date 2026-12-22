@@ -808,7 +808,9 @@ function renderTrend(d) {
     const dec = function (x) { return String(x).replace('.', ','); };
     let html = row('Kural', escHtml(t.channel + ' mum kırılım · ' + dec(t.atr_mult) + ' ATR iz süren stop' +
         (tmin < 60 ? ' (' + tmin + ' dk)' : '') +
-        (Number(t.breakeven_atr) > 0 ? ' · ' + dec(t.breakeven_atr) + ' ATR kârda başabaş' : '') + ' · ' + t.timeframe));
+        (Number(t.breakeven_atr) > 0 ? ' · ' + dec(t.breakeven_atr) + ' ATR kârda başabaş' : '') +
+        (Number(t.lock_pct) > 0 ? ' · ' + dec(t.lock_after_atr) + ' ATR kârda %' + Math.round(t.lock_pct * 100) +
+            ' kâr kilidi' : '') + ' · ' + t.timeframe));
     if (t.exposure) {
         html += row('Pozisyon büyüklüğü', 'bakiye × ' + fmt(t.exposure, 1) +
             (t.next_notional ? ' ≈ $' + fmt(t.next_notional, 2) : '') +
@@ -862,6 +864,16 @@ function renderTrend(d) {
                 html += row('Zarar riski biter', (ex.step < 60 ? ex.step + ' dk' : 'saatlik') + ' kapanış ' +
                     (long ? '>' : '<') + ' $' +
                     fmtPrice(ex.beClose) + ' <span class="muted">olursa stop girişe gelir</span>');
+            }
+            if (ex.lockPct > 0) {
+                const lp = '%' + Math.round(ex.lockPct * 100);
+                if (ex.lockOn) {
+                    html += row('Kâr kilidi', '<span class="profit">devrede — stop, kârın ' + lp + ' kadarını korur</span>');
+                } else if (ex.lockTrigger) {
+                    html += row('Kâr kilidi', (ex.step < 60 ? ex.step + ' dk' : 'saatlik') + ' kapanış ' +
+                        (long ? '>' : '<') + ' $' + fmtPrice(ex.lockTrigger) +
+                        ' olunca <span class="muted">stop, kârın ' + lp + ' kadarını korur</span>');
+                }
             }
             if (ex.reverse) {
                 html += row('Ters sinyal', 'saatlik kapanış ' + (long ? '<' : '>') + ' $' + fmtPrice(ex.reverse) +
@@ -1018,6 +1030,19 @@ function trendExitPlan(t, price, fu) {
     if (beAtr > 0 && !p.be) {
         const a0 = Number(p.atr0) || atr;
         plan.beTrigger = Number(p.be_trigger) || (a0 > 0 ? entry + dir * beAtr * a0 : null);
+    }
+    // Kar kilidi: kar lock_after x ATR'yi gecince stop en az giris + lock_pct x kar
+    plan.lockPct = Number(t.lock_pct) || 0;
+    plan.lockOn = !!p.lock_on;
+    plan.lockTrigger = null;
+    if (plan.lockPct > 0) {
+        const a0l = Number(p.atr0) || atr;
+        const after = Number(t.lock_after_atr) || 0;
+        plan.lockTrigger = Number(p.lock_trigger) || (a0l > 0 ? entry + dir * after * a0l : null);
+        if (px > 0 && plan.lockTrigger && dir * (px - plan.lockTrigger) >= 0) {
+            const lk = entry + dir * plan.lockPct * (px - entry);
+            plan.nextStop = long ? Math.max(plan.nextStop, lk) : Math.min(plan.nextStop, lk);
+        }
     }
     return plan;
 }
@@ -1286,6 +1311,7 @@ async function update() {
                       (exs.step < 60 ? exs.step + ' dakikada' : 'saat başı') + ' ' + (long ? 'yükselir' : 'düşer') +
                       (exs.beTrigger && !exs.locked ? ' · $' + fmtPrice(exs.beTrigger) + ' olursa stop girişe çekilir' : '') +
                       (exs.beDone ? ' · stop girişin ' + (long ? 'üstünde' : 'altında') + ', zararla kapanmaz' : '') +
+                      (exs.lockOn ? ' · kârın %' + Math.round(exs.lockPct * 100) + ' kadarı kilitli' : '') +
                       ' · kâr hedefi yok'
                     : 'Trend pozisyonu açık · stop $' + fmtPrice(tp.stop) + ' (borsada)';
             } else if (trendSt.waiting_grid) {
@@ -1403,9 +1429,19 @@ async function update() {
             '  </div>',
             '</div>',
             '<div class="muted" style="margin-top:8px">Durum: ' +
-            (risk.can_trade
-                ? '<span class="profit">Islem yapabilir</span>'
-                : '<span class="loss">Duraklatildi</span>') +
+            (trendSt
+                ? (trendSt.block_reason
+                    ? '<span class="loss">Trend durdu: ' + escHtml(String(trendSt.block_reason)) + '</span>'
+                    : '<span class="profit">İşlem yapabilir (trend modu)</span>') +
+                  '<div style="font-size:11px;margin-top:4px">Trend modu kendi limitlerini kullanır: günlük işlem ' +
+                  'zararı %' + fmt(Number((trendSt.limits || {}).daily_loss_pct) || 10, 0) + ', toplam düşüş %' +
+                  fmt(Number((trendSt.limits || {}).max_dd_pct) || 35, 0) + '. Üstteki grid limitleri ' +
+                  'trend işlemlerini durdurmaz' +
+                  (risk.can_trade ? '' : ' (grid şu an: ' + escHtml(String(risk.block_reason || 'duraklatıldı')) + ')') +
+                  '.</div>'
+                : (risk.can_trade
+                    ? '<span class="profit">Islem yapabilir</span>'
+                    : '<span class="loss">Duraklatildi</span>')) +
             '</div>' +
             (d.permission_error
                 ? '<div class="loss" style="margin-top:8px">&#9888; Binance yetki hatasi (-2015): ' +

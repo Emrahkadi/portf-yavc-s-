@@ -413,13 +413,16 @@ function refreshPriceLines(state) {
         const p = trend.position;
         if (p && p.entry > 0) {
             const long = p.side === 'long';
-            const pnl = (p.pnl_pct !== null && p.pnl_pct !== undefined)
-                ? ' ' + (p.pnl_pct >= 0 ? '+' : '') + Number(p.pnl_pct).toFixed(2) + '%' : '';
-            add({ price: Number(p.entry), color: C_AMBER, lineWidth: 2, lineStyle: LS.Solid,
+            const ex = trendExitPlan(trend, state.price, state.futures);
+            const pv = ex && ex.nowPct !== null ? ex.nowPct : p.pnl_pct;
+            const pnl = (pv !== null && pv !== undefined)
+                ? ' ' + (pv >= 0 ? '+' : '') + Number(pv).toFixed(2) + '%' : '';
+            add({ price: Number(ex ? ex.entry : p.entry), color: C_AMBER, lineWidth: 2, lineStyle: LS.Solid,
                 axisLabelVisible: true, title: (long ? 'LONG' : 'SHORT') + ' giriş' + pnl });
             if (p.stop > 0) {
-                add({ price: Number(p.stop), color: C_SELL, lineWidth: 1, lineStyle: LS.SparseDotted,
-                    axisLabelVisible: true, title: 'Stop (borsada)' });
+                add({ price: Number(p.stop), color: C_SELL, lineWidth: 2, lineStyle: LS.Dashed,
+                    axisLabelVisible: true,
+                    title: 'KAPANIŞ (stop)' + (ex ? ' ' + usdTxt(ex.stopPnl) : '') });
             }
         } else if (gridVisible && !trend.waiting_grid && trend.high > 0 && trend.low > 0) {
             add({ price: Number(trend.high), color: rgba(C_BUY, 0.8), lineWidth: 1, lineStyle: LS.Dashed,
@@ -820,18 +823,46 @@ function renderTrend(d) {
         html += row('Durum', '<span class="warn">Grid\'den kalan pozisyon kapanınca başlayacak</span>');
     }
     const p = t.position;
+    const ex = p ? trendExitPlan(t, d.price, d.futures) : null;
     if (p) {
         const long = p.side === 'long';
-        const pnl = Number(p.pnl_pct || 0);
         html += row('Pozisyon', '<span class="' + (long ? 'profit' : 'loss') + '" style="font-weight:600">' +
-            (long ? '▲ LONG' : '▼ SHORT') + '</span> ' + fmt(p.amount, 4));
-        html += row('Giriş', '$' + fmt(p.entry, 2));
-        html += row('Stop (borsada)', '$' + fmt(p.stop, 2));
-        html += row('Anlık', '<span class="' + (pnl >= 0 ? 'profit' : 'loss') + '">' + signPct(pnl) + '</span>');
+            (long ? '▲ LONG' : '▼ SHORT') + '</span> ' + fmt(ex ? ex.amount : p.amount, 4));
+        html += row('Giriş', '$' + fmtPrice(ex ? ex.entry : p.entry));
+        if (ex && ex.nowPct !== null) {
+            html += row('Anlık', signPct(ex.nowPct) + (ex.nowPnl !== null ? ' · ' + signUsd(ex.nowPnl) : ''));
+        } else {
+            html += row('Anlık', signPct(Number(p.pnl_pct || 0)));
+        }
+        if (ex) {
+            html += '<div class="muted" style="font-size:11px;margin:10px 0 2px;letter-spacing:.04em">' +
+                'NE ZAMAN KAPANIR</div>';
+            html += row('Fiyat buna ' + (long ? 'inerse' : 'çıkarsa'), '<b>$' + fmtPrice(ex.stop) + '</b>' +
+                (ex.distPct !== null ? ' <span class="muted">· şu an %' + fmt(ex.distPct, 1) + ' ' +
+                    (long ? 'aşağıda' : 'yukarıda') + '</span>' : '') +
+                ' <span class="muted">(borsadaki stop)</span>');
+            html += row('O zaman sonuç', signUsd(ex.stopPnl) +
+                (ex.locked ? ' <span class="profit">· kâr kilitli</span>' : ''));
+            html += row('Stop her saat başı ' + (long ? 'yükselir' : 'düşer'), ex.nextStop !== ex.stop
+                ? 'saat ' + ex.nextHour + ' kapanışında → ~$' + fmtPrice(ex.nextStop) +
+                  ' <span class="muted">(fiyat burada kalırsa)</span>'
+                : 'saat ' + ex.nextHour + ' kapanışında değişmez <span class="muted">(fiyat burada kalırsa)</span>');
+            if (!ex.locked && ex.beClose) {
+                html += row('Zarar riski biter', 'saatlik kapanış ' + (long ? '>' : '<') + ' $' +
+                    fmtPrice(ex.beClose) + ' <span class="muted">olursa stop girişe gelir</span>');
+            }
+            if (ex.reverse) {
+                html += row('Ters sinyal', 'saatlik kapanış ' + (long ? '<' : '>') + ' $' + fmtPrice(ex.reverse) +
+                    ' → kapatır, ' + (long ? 'short' : 'long') + ' açar');
+            }
+            html += row('Kâr hedefi', '<span class="muted">yok — trend sürdükçe açık kalır</span>');
+        } else {
+            html += row('Stop (borsada)', '$' + fmtPrice(p.stop));
+        }
     } else if (!t.waiting_grid) {
         html += row('Pozisyon', '<span class="muted">Yok — kırılım bekleniyor</span>');
     }
-    if (t.high && t.low) {
+    if (!p && t.high && t.low) {
         html += row('Long tetik (saatlik kapanış >)', '$' + fmt(t.high, 2));
         html += row('Short tetik (saatlik kapanış <)', '$' + fmt(t.low, 2));
     }
@@ -907,6 +938,64 @@ function renderSimLive(d) {
 function signPct(v) {
     if (v === null || v === undefined) return '-';
     return '<span class="' + (v >= 0 ? 'profit' : 'loss') + '">' + (v >= 0 ? '+' : '') + fmt(v, 2) + '%</span>';
+}
+
+function usdTxt(v) {
+    const n = Number(v) || 0;
+    return (n >= 0 ? '+' : '−') + '$' + fmt(Math.abs(n), 2);
+}
+
+function signUsd(v) {
+    return '<span class="' + ((Number(v) || 0) >= 0 ? 'profit' : 'loss') + '">' + usdTxt(v) + '</span>';
+}
+
+/**
+ * Trend pozisyonunun cikis plani: hangi fiyatta kapanir, kapanirsa sonuc kac $,
+ * stop bir sonraki saat basinda nereye gelir, zarar riski hangi kapanista biter.
+ * Giris/miktar icin borsadaki pozisyon (varsa) kullanilir.
+ */
+function trendExitPlan(t, price, fu) {
+    const p = t && t.position;
+    if (!p || !(p.entry > 0) || !(p.stop > 0)) return null;
+    const long = p.side === 'long';
+    const dir = long ? 1 : -1;
+    let entry = Number(p.entry), amt = Number(p.amount) || 0, unreal = null;
+    const xp = ((fu && fu.positions) || []).filter(function (x) { return x && x.side === p.side; })[0];
+    if (xp && Number(xp.entry_price) > 0) {
+        entry = Number(xp.entry_price);
+        if (Number(xp.contracts) > 0) amt = Number(xp.contracts);
+        if (xp.unrealized !== undefined && xp.unrealized !== null) unreal = Number(xp.unrealized);
+    }
+    const fee = Number((t.fees && t.fees.taker_rate) || 0.0005);
+    const k = Number(t.atr_mult) || 2;
+    const atr = Number(t.atr) || 0;
+    const px = Number(price) || 0;
+    const stop = Number(p.stop);
+    // Komisyon dahil basabas: stop bu fiyattaysa net sonuc ~0
+    const be = long ? entry * (1 + fee) / (1 - fee) : entry * (1 - fee) / (1 + fee);
+    const plan = {
+        long: long, entry: entry, amount: amt, stop: stop,
+        stopPnl: dir * (stop - entry) * amt - (entry + stop) * amt * fee,
+        nowPnl: unreal !== null ? unreal : (px > 0 ? dir * (px - entry) * amt : null),
+        nowPct: px > 0 ? dir * (px / entry - 1) * 100 : null,
+        distPct: px > 0 ? Math.abs(px - stop) / px * 100 : null,
+        locked: dir * (stop - be) >= 0,
+        nextStop: stop,
+        beClose: atr > 0 ? be + dir * k * atr : null,
+        reverse: null
+    };
+    // Saat basinda stop = kapanis -/+ k*ATR, sadece kar yonunde hareket eder
+    if (px > 0 && atr > 0) {
+        const ns = px - dir * k * atr;
+        plan.nextStop = long ? Math.max(stop, ns) : Math.min(stop, ns);
+    }
+    // Ters sinyal (20 saatlik dibin altinda / tepenin ustunde kapanis) stoptan once gelecekse
+    const rev = Number(long ? t.low : t.high) || 0;
+    if (rev > 0 && (long ? rev > stop : rev < stop)) plan.reverse = rev;
+    const nx = new Date();
+    nx.setMinutes(60, 0, 0);
+    plan.nextHour = String(nx.getHours()).padStart(2, '0') + ':00';
+    return plan;
 }
 
 function renderScanner(d) {
@@ -1166,7 +1255,12 @@ async function update() {
                 const long = tp.side === 'long';
                 sv = long ? 'LONG' : 'SHORT';
                 sc = 'value ' + (long ? 'signal-buy' : 'signal-sell');
-                why = 'Trend pozisyonu açık · stop $' + fmtPrice(tp.stop) + ' (borsada, kâr yönünde iz sürer)';
+                const exs = trendExitPlan(trendSt, d.price, d.futures);
+                why = exs
+                    ? 'Kapanış: fiyat $' + fmtPrice(exs.stop) + (long ? ' seviyesine inerse' : ' seviyesine çıkarsa') +
+                      ' (sonuç ' + usdTxt(exs.stopPnl) + ') · stop her saat başı ' +
+                      (long ? 'yükselir' : 'düşer') + ' · kâr hedefi yok, trend sürdükçe açık kalır'
+                    : 'Trend pozisyonu açık · stop $' + fmtPrice(tp.stop) + ' (borsada)';
             } else if (trendSt.waiting_grid) {
                 why = 'Grid\'den kalan pozisyon kapanınca trend modu başlayacak';
             } else if (trendSt.block_reason) {
@@ -1216,7 +1310,7 @@ async function update() {
                 pos.className = 'value ' + (long ? 'profit' : 'loss');
                 document.getElementById('positionDetail').textContent = 'Trend · ' + fmt(tpos.amount, 4) +
                     (base ? ' ' + base : '') + ' @ $' + fmtPrice(tpos.entry) + ' (' + (tpnl >= 0 ? '+' : '') +
-                    tpnl.toFixed(2) + '%) · stop $' + fmtPrice(tpos.stop);
+                    tpnl.toFixed(2) + '%) · kapanış: fiyat ' + (long ? '≤' : '≥') + ' $' + fmtPrice(tpos.stop);
             } else if (glv.length) {
                 const longs = glv.filter(l => isBuySide(l.side)).length;
                 const shorts = glv.length - longs;

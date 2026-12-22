@@ -104,6 +104,60 @@ class PositionManager:
         self._save_state()
 
     # ------------------------------------------------------------------
+    def sync_level(self, level_index, entry_price, amount, side):
+        """
+        Kaydi canli pozisyonla eslestir.
+
+        ONEMLI: Kayitlar seviye NUMARASIYLA tutuluyor. Restart'ta pozisyon
+        DB'den farkli bir numaraya geri yuklenebiliyor (or. L3 -> L2) ve o
+        numarada BASKA (eski) bir pozisyonun kaydi duruyorsa kismi kar alma
+        yanlis giris fiyatiyla hesaplaniyordu: 22.12 sabahi 1462.59 short'u
+        eski bir girise gore "%1 karda" sanilip zararina kismen kapatildi.
+        Simdi kayit giris fiyati + yon ile dogrulanir; uymazsa dogru kayit
+        bulunup tasinir, yoksa yeni kayit acilir.
+        """
+        try:
+            entry_price = float(entry_price or 0)
+        except (TypeError, ValueError):
+            return None
+        if entry_price <= 0:
+            return None
+
+        def same(rec):
+            try:
+                e = float((rec or {}).get('entry_price') or 0)
+            except (TypeError, ValueError):
+                return False
+            return (rec.get('side') == side and e > 0
+                    and abs(e - entry_price) / entry_price < 0.0005)
+
+        rec = self.positions.get(level_index)
+        if rec and same(rec):
+            return rec
+        for key, val in list(self.positions.items()):
+            if key != level_index and same(val):
+                # Takas: bu numaradaki (yanlis) kayit eski numaraya gecer
+                if rec is not None:
+                    self.positions[key] = rec
+                else:
+                    self.positions.pop(key, None)
+                self.positions[level_index] = val
+                self._save_state()
+                return val
+        self.on_position_open(level_index, entry_price, amount, side=side)
+        return self.positions[level_index]
+
+    def prune(self, valid_indices):
+        """Acik olmayan seviyelerin artik kayitlarini sil."""
+        valid = set(valid_indices)
+        gone = [k for k in self.positions if k not in valid]
+        for k in gone:
+            self.positions.pop(k, None)
+        if gone:
+            self._save_state()
+        return len(gone)
+
+    # ------------------------------------------------------------------
     def check_partial_take_profit(self, level_index, current_price):
         """
         Fiyata gore kademeli kâr alma tetikleyicilerini bul.

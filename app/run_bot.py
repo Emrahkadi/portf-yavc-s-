@@ -1724,6 +1724,7 @@ class TradingBot:
         for r in rows:
             item = {
                 'time': r.get('time'),
+                'ts': r.get('ts'),
                 'side': r.get('side'),
                 'price': r.get('price'),
                 'amount': r.get('amount'),
@@ -2282,7 +2283,15 @@ class TradingBot:
 
         # 1b) PARTIAL CLOSE - kademeli kâr alma (gercek kismi emir)
         if Config.PARTIAL_CLOSE_ENABLED:
-            for level in self.grid_engine.get_open_levels():
+            open_lv = [lv for lv in self.grid_engine.get_open_levels() if lv.position]
+            for lv in open_lv:
+                self.position_mgr.sync_level(
+                    lv.index, lv.position.get('price'),
+                    abs(float(lv.position.get('amount') or 0)), lv.side)
+            self.position_mgr.prune([lv.index for lv in open_lv])
+            for level in open_lv:
+                if not level.is_open:
+                    continue
                 triggers = self.position_mgr.check_partial_take_profit(
                     level.index, price)
                 for pct, frac, amount, tp_idx in triggers:
@@ -3041,6 +3050,27 @@ class TradingBot:
         self.position_mgr.partial_close_count += 1
         log.info("[PARTIAL] Seviye {0} {1}: {2:.8f} kapatildi (net {3:+.2f}) - kalan {4:.8f}".format(
             level.index, reason, closed, net, remaining))
+        # Islem gecmisine yaz (eskiden yazilmiyordu: panelde acilis 0.017
+        # gorunurken pozisyon 0.011'di ve aradaki kapanis hic yoktu)
+        trade = {
+            'time': datetime.now().strftime('%H:%M:%S'),
+            'side': level.side,
+            'price': round_price(price),
+            'amount': round(closed, 8),
+            'cost': round(price * closed, 2),
+            'profit': round(net, 4),
+            'reason': 'PARTIAL_{0}'.format(reason),
+            'closed': True,
+            'level_index': level.index,
+            'symbol': self.trading_symbol,
+        }
+        if self.db:
+            try:
+                self.db.add_bot_trade(trade)
+            except Exception as e:
+                log.warning("[DB] Kismi kapanis kaydedilemedi: {0}".format(e))
+        state.add_trade({k: trade[k] for k in ('time', 'side', 'price', 'amount',
+                                                'profit', 'reason', 'closed')})
         if self.db and remaining > 0:
             try:
                 self.db.update_position_amount(level.index, remaining)

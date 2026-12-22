@@ -78,6 +78,37 @@ function isCloseTrade(t) {
     return /TRAIL|STOP|SL|TP|PARTIAL|KAPAT|CLOSE|EXIT|MAX_HOLD/i.test(t.reason || '');
 }
 
+// Islem saati: sunucu UTC yaziyor -> zaman damgasindan yerel saat.
+// Bugun degilse gun/ay da gosterilir.
+function tradeTime(t) {
+    const ts = Number(t.ts);
+    if (!ts) return t.time || '';
+    const d = new Date(ts);
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    const hm = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) return hm;
+    return p(d.getDate()) + '.' + p(d.getMonth() + 1) + ' ' + hm;
+}
+
+// Acilis satiri hala acik bir pozisyona mi ait? (Kapanan pozisyonlarin
+// acilis satirlari eskiden sonsuza kadar "ACIK" gorunuyordu.)
+function openTradeMatcher(positions) {
+    const left = (positions || []).map(function (p) {
+        return {side: p.side, price: Number(p.entry_price)};
+    });
+    return function (t) {
+        for (let i = 0; i < left.length; i++) {
+            const p = left[i];
+            if (p && p.side === t.side && Math.abs(p.price - Number(t.price)) < 0.011) {
+                left[i] = null;   // her pozisyon tek satirla eslesir (en yenisi)
+                return true;
+            }
+        }
+        return false;
+    };
+}
+
 // "Short açılış", "Long kapanış" ...
 function tradeKind(t) {
     const pos = isBuySide(t.side) ? 'Long' : 'Short';
@@ -1420,6 +1451,7 @@ async function update() {
         // Islem gecmisi
         const tb = document.getElementById('tradesBody');
         if (d.trades && d.trades.length) {
+            const stillOpen = openTradeMatcher(d.positions);
             tb.innerHTML = d.trades.map(function (t) {
                 const p = t.profit || 0;
                 const cls = p >= 0 ? 'profit' : 'loss';
@@ -1428,17 +1460,18 @@ async function update() {
                 const sideCls = execBuy ? 'profit' : 'loss';
                 const sign = p >= 0 ? '+' : '';
                 // Sonuc rozeti: acik pozisyon mu, kapali mi?
-                const isOpen = /GRID_L|WATCH_L|OPEN/.test(t.reason || '') && !t.closed;
+                const isEntry = /GRID_L|WATCH_L|OPEN/.test(t.reason || '') && !t.closed;
+                const isOpen = isEntry && stillOpen(t);
                 const result = t.closed === true
                     ? '<span class="' + cls + '">KAPANDI</span>'
                     : (isOpen
-                        ? '<span class="muted">ACIK</span>'
-                        : '<span class="muted">-</span>');
+                        ? '<span class="warn" style="font-weight:600">● AÇIK</span>'
+                        : (isEntry ? '<span class="muted">giriş</span>' : '<span class="muted">-</span>'));
                 // Miktar ve tutar sutunu
                 const amount = t.amount !== undefined && t.amount !== null
                     ? '<td class="muted">' + Number(t.amount).toFixed(6) + '</td>' : '';
                 return '<tr>' +
-                    '<td class="muted">' + (t.time || '') + '</td>' +
+                    '<td class="muted">' + tradeTime(t) + '</td>' +
                     '<td class="' + sideCls + '" title="' + escapeAttr(tradeKind(t)) + '">' +
                         (execBuy ? '▲ AL' : '▼ SAT') +
                         '<div class="muted" style="font-size:10px">' + escHtml(tradeKind(t)) + '</div></td>' +

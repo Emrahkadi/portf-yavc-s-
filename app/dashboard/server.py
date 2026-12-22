@@ -132,6 +132,8 @@ class DashboardState:
 
     def add_trade(self, trade):
         """İşlem ekle"""
+        trade = dict(trade)
+        trade.setdefault('ts', int(time.time() * 1000))
         with self.lock:
             self.data['trades'].insert(0, trade)
             self.data['trades'] = self.data['trades'][:50]

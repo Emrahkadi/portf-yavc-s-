@@ -166,6 +166,44 @@ def _bot():
     return bot
 
 
+class TestPartialSync(unittest.TestCase):
+
+    def _pm(self):
+        from bot.position_manager import PositionManager
+        with patch('bot.position_manager.Config') as C:
+            C.PARTIAL_CLOSE_ENABLED = True
+            C.OCO_ENABLED = False
+            C.PARTIAL_CLOSE_LEVELS = '1.0:0.4'
+            pm = PositionManager(db=None)
+        return pm
+
+    def test_stale_record_does_not_trigger_partial(self):
+        # 22.12 olayi: L2'de eski 1477.26 short kaydi dururken 1462.59
+        # short'u L2'ye geri yuklendi -> %1 karda sanilip kismen kapatildi
+        pm = self._pm()
+        pm.on_position_open(2, 1477.26, 0.017, side='sell')
+        pm.sync_level(2, 1462.59, 0.017, 'sell')
+        self.assertAlmostEqual(pm.positions[2]['entry_price'], 1462.59)
+        self.assertEqual(pm.check_partial_take_profit(2, 1462.0), [])
+
+    def test_record_moves_with_renumbered_level(self):
+        pm = self._pm()
+        pm.on_position_open(3, 1462.59, 0.017, side='sell')
+        pm.positions[3]['tp_hit'] = [0]
+        pm.positions[3]['remaining'] = 0.011
+        pm.sync_level(1, 1462.59, 0.011, 'sell')
+        self.assertNotIn(3, pm.positions)
+        self.assertEqual(pm.positions[1]['tp_hit'], [0])
+        self.assertAlmostEqual(pm.positions[1]['remaining'], 0.011)
+
+    def test_prune_drops_closed_levels(self):
+        pm = self._pm()
+        pm.on_position_open(0, 1500.0, 0.017, side='sell')
+        pm.on_position_open(2, 1462.59, 0.017, side='sell')
+        self.assertEqual(pm.prune([2]), 1)
+        self.assertEqual(list(pm.positions), [2])
+
+
 class TestOrderbookBlock(unittest.TestCase):
 
     def _cfg(self, C, block):

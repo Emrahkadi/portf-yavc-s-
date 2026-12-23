@@ -212,6 +212,17 @@ class Config:
     # 2x +%38 (%34), 3x +%24 (%48), 5x -%35 (%79).
     TREND_EXPOSURE = float(os.getenv("TREND_EXPOSURE", "1.2"))
     TREND_MAX_LEVERAGE = int(os.getenv("TREND_MAX_LEVERAGE", "10"))
+    # Coin sepeti: ana coin (FUTURES_SYMBOL) + buradaki digerleri ayni kuralla
+    # ayni anda islenir, pozisyon buyuklugu coin sayisina bolunur.
+    # 1 yillik test (komisyon dahil): sadece BTC +%52, gunde 0.9 islem, islemsiz
+    # gun 100/365; BTC+ETH+SOL +%58.5, gunde 2.5 islem, islemsiz gun 41/365.
+    # Bos = sadece ana coin.
+    TREND_SYMBOLS = [normalize_futures_symbol(s) for s in
+                     os.getenv("TREND_SYMBOLS", "BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT").split(",")
+                     if s.strip()]
+    # Bir coinin Binance minimum emri kendi payinin bu katindan buyukse o coin
+    # islem acmaz (kucuk bakiyede pozisyon minimuma sisip riski katlamasin).
+    TREND_MIN_SIZE_TOLERANCE = float(os.getenv("TREND_MIN_SIZE_TOLERANCE", "2.0"))
     # Guvenlik (islem K/Z'sinden): toplam dusus limiti -> mola; gunluk zarar limiti
     TREND_MAX_DRAWDOWN_PCT = float(os.getenv("TREND_MAX_DRAWDOWN_PCT", "35"))
     TREND_DD_PAUSE_HOURS = float(os.getenv("TREND_DD_PAUSE_HOURS", "24"))

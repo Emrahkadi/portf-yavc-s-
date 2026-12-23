@@ -612,6 +612,16 @@ class TradingBot:
                         closed += 1
                 except Exception as e:
                     log.error("[CLOSE] Trend pozisyonu kapatma hatasi: {0}".format(e))
+            for xt in (self._get_trend_extras() if trend is not None else []):
+                if not xt.pos or (target_symbol and target_symbol != xt.symbol):
+                    continue
+                try:
+                    tk = xt.ex.get_ticker(xt.symbol)
+                    xp = float(tk['last']) if tk else float(xt.pos['entry'])
+                    if xt.close_now(xp, reason='TREND_MANUAL'):
+                        closed += 1
+                except Exception as e:
+                    log.error("[CLOSE] {0} trend pozisyonu kapatma hatasi: {1}".format(xt.symbol, e))
 
             if closed > 0:
                 log.warning("[CLOSE] {0} pozisyon kapatildi (sebep: {1})".format(closed, reason))
@@ -1111,6 +1121,16 @@ class TradingBot:
                 trend = self._get_trend()
                 if trend is not None and trend.pos and trend.close_now(price, reason='EMERGENCY'):
                     n += 1
+                for xt in (self._get_trend_extras() if trend is not None else []):
+                    try:
+                        tk = xt.ex.get_ticker(xt.symbol)
+                        xp = float((tk or {}).get('last') or 0) or float((xt.pos or {}).get('entry') or 0)
+                        if xt.pos and xt.close_now(xp, reason='EMERGENCY'):
+                            n += 1
+                        xt.ex.flatten_position(xp or None)
+                        xt.ex.cancel_stops()
+                    except Exception as e:
+                        log.error("[EMERGENCY STOP] {0} kapatma hatasi: {1}".format(xt.symbol, e))
                 if self._is_live_futures():
                     self.futures.flatten_position(price or None)
                     self.futures.ensure_protective_stop(Config.PROTECTIVE_STOP_PCT)
@@ -1126,6 +1146,26 @@ class TradingBot:
         notifier = get_notifier()
         notifier.send("ACIL DURDURMA!\nTum emirler iptal edildi." + closed_msg)
 
+    def _make_trend(self, fut, symbol, state_key=None, label=None):
+        return TrendTrader(
+            fut, symbol, db=self.db,
+            channel=Config.TREND_CHANNEL_BARS, atr_mult=Config.TREND_ATR_MULT,
+            atr_period=Config.TREND_ATR_PERIOD, timeframe=Config.TREND_TIMEFRAME,
+            fee_rate=self._taker_fee_rate(getattr(self, '_fee_status', None)),
+            notify=lambda m: get_notifier().send(m),
+            record_trade=lambda t: state.add_trade(
+                {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed', 'symbol')
+                 if k in t}),
+            max_dd_pct=getattr(Config, 'TREND_MAX_DRAWDOWN_PCT', 35),
+            daily_loss_pct=getattr(Config, 'TREND_DAILY_LOSS_PCT', 10),
+            dd_pause_h=getattr(Config, 'TREND_DD_PAUSE_HOURS', 24),
+            trail_minutes=getattr(Config, 'TREND_TRAIL_MINUTES', 60),
+            breakeven_atr=getattr(Config, 'TREND_BREAKEVEN_ATR', 0),
+            lock_pct=getattr(Config, 'TREND_LOCK_PCT', 0),
+            lock_after_atr=getattr(Config, 'TREND_LOCK_AFTER_ATR', 2.0),
+            take_profit_pct=getattr(Config, 'TREND_TAKE_PROFIT_PCT', 0),
+            state_key=state_key, label=label)
+
     def _get_trend(self):
         """Trend modu aktifse motoru (gerekirse olusturup) dondurur."""
         if str(getattr(Config, 'TRADING_STRATEGY', 'grid')).lower() != 'trend':
@@ -1134,26 +1174,101 @@ class TradingBot:
             return None
         tr = getattr(self, '_trend', None)
         if tr is None or tr.symbol != self.trading_symbol:
-            tr = TrendTrader(
-                self.futures, self.trading_symbol, db=self.db,
-                channel=Config.TREND_CHANNEL_BARS, atr_mult=Config.TREND_ATR_MULT,
-                atr_period=Config.TREND_ATR_PERIOD, timeframe=Config.TREND_TIMEFRAME,
-                fee_rate=self._taker_fee_rate(getattr(self, '_fee_status', None)),
-                notify=lambda m: get_notifier().send(m),
-                record_trade=lambda t: state.add_trade(
-                    {k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason', 'closed')}),
-                max_dd_pct=getattr(Config, 'TREND_MAX_DRAWDOWN_PCT', 35),
-                daily_loss_pct=getattr(Config, 'TREND_DAILY_LOSS_PCT', 10),
-                dd_pause_h=getattr(Config, 'TREND_DD_PAUSE_HOURS', 24),
-                trail_minutes=getattr(Config, 'TREND_TRAIL_MINUTES', 60),
-                breakeven_atr=getattr(Config, 'TREND_BREAKEVEN_ATR', 0),
-                lock_pct=getattr(Config, 'TREND_LOCK_PCT', 0),
-                lock_after_atr=getattr(Config, 'TREND_LOCK_AFTER_ATR', 2.0),
-                take_profit_pct=getattr(Config, 'TREND_TAKE_PROFIT_PCT', 0))
+            tr = self._make_trend(self.futures, self.trading_symbol)
             self._trend = tr
             log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
                 tr.channel, tr.k, tr.timeframe))
         return tr
+
+    def _trend_extra_symbols(self):
+        """Sepetteki ana coin disindaki semboller (TREND_SYMBOLS)."""
+        main = str(getattr(self, 'trading_symbol', '') or '')
+        out = []
+        for sym in list(getattr(Config, 'TREND_SYMBOLS', None) or []):
+            sym = str(sym or '')
+            if sym and sym != main and sym not in out:
+                out.append(sym)
+        return out
+
+    def _trend_coin_count(self):
+        return 1 + len(self._trend_extra_symbols())
+
+    def _get_trend_extras(self):
+        """
+        Ek coinlerin trend motorlari: her biri kendi FuturesExchange baglantisiyla
+        (pozisyon, stop, kaldirac sembole baglidir). Baglanamayan coin 5 dk sonra
+        yeniden denenir; diger coinleri etkilemez.
+        """
+        if self._get_trend() is None:
+            return []
+        extras = getattr(self, '_trend_extras', None)
+        if extras is None:
+            extras = self._trend_extras = {}
+        retry = getattr(self, '_trend_extra_retry', None)
+        if retry is None:
+            retry = self._trend_extra_retry = {}
+        out = []
+        for sym in self._trend_extra_symbols():
+            tr = extras.get(sym)
+            if tr is None:
+                if time.time() < retry.get(sym, 0):
+                    continue
+                try:
+                    fut = FuturesExchange(sym)
+                    fut.connect()
+                    fut.set_watch_mode(bool(getattr(self, 'watch_mode', False)))
+                except Exception as e:
+                    retry[sym] = time.time() + 300
+                    log.error("[TREND] {0} baglantisi kurulamadi (5 dk sonra tekrar): {1}".format(sym, e))
+                    continue
+                base = sym.split('/')[0]
+                tr = self._make_trend(fut, sym, state_key='trend_position:' + sym, label=base)
+                extras[sym] = tr
+                log.info("[TREND] Ek coin aktif: {0}".format(sym))
+            out.append(tr)
+        return out
+
+    def _all_trends(self):
+        main = self._get_trend()
+        if main is None:
+            return []
+        return [main] + self._get_trend_extras()
+
+    def _trend_size_block(self, fut, share, price):
+        """Coinin Binance minimum emri payinin TREND_MIN_SIZE_TOLERANCE katini
+        asiyorsa sebep metni, yoksa None. (Minimuma yukseltilen pozisyon kucuk
+        bakiyede riski katlar.)"""
+        try:
+            min_n = float(fut.get_min_order_notional(price) or 0)
+        except Exception:
+            return None
+        tol = float(getattr(Config, 'TREND_MIN_SIZE_TOLERANCE', 2.0) or 2.0)
+        if min_n > 0 and share > 0 and min_n > share * tol:
+            return 'Binance minimum emri ${0:.0f}, bu coinin payi ${1:.2f} - bakiye artinca acilir'.format(
+                min_n, share)
+        return None
+
+    def _trend_step_coin(self, tr, fut, price, share, budget, allow_open):
+        """Bir coinin trend adimi: pay, minimum ve kaldirac kontrolu + step."""
+        reason = None
+        notional = share
+        if allow_open and not tr.pos:
+            reason = self._trend_size_block(fut, share, price)
+            if reason is None:
+                try:
+                    min_n = float(fut.get_min_order_notional(price) or 0)
+                except Exception:
+                    min_n = 0.0
+                lev = self._ensure_trend_leverage(max(share, min_n), budget, fut=fut)
+                if lev and budget > 0:
+                    # Teminat bu coinin butcesine sigmazsa pozisyon kucultulur
+                    notional = min(share, budget * 0.9 * lev)
+        tr.size_block = reason
+        # Sadece engel basladiginda bir kez logla (bakiye kurusu degisince tekrar etmesin)
+        if reason and not getattr(tr, '_size_logged', False):
+            tr.log.warning("[TREND] Yeni pozisyon acilmiyor: {0}".format(reason))
+        tr._size_logged = bool(reason)
+        tr.step(price, notional, allow_open=allow_open and reason is None)
 
     def _trend_stop_covers(self, liq_risk):
         """Trend pozisyonunun borsadaki stopu likidasyondan ONCE tetiklenecekse
@@ -1221,7 +1336,7 @@ class TradingBot:
             log.warning("[TREND] Pozisyon buyuklugu (panel): bakiye x {0}".format(val))
         return val
 
-    def _ensure_trend_leverage(self, notional, equity):
+    def _ensure_trend_leverage(self, notional, equity, fut=None):
         """
         Pozisyonun teminati bakiyeye sigsin: gerekli kaldirac = pozisyon /
         (bakiye x 0.9). Mevcut kaldirac yetmiyorsa (pozisyon yokken) yukseltilir,
@@ -1231,15 +1346,16 @@ class TradingBot:
             notional, equity = float(notional or 0), float(equity or 0)
         except (TypeError, ValueError):
             return None
-        if notional <= 0 or equity <= 0 or self.futures is None:
+        fut = fut if fut is not None else self.futures
+        if notional <= 0 or equity <= 0 or fut is None:
             return None
         need = int(-(-notional // (equity * 0.9)))       # yukari yuvarla
         need = max(1, min(need, int(getattr(Config, 'TREND_MAX_LEVERAGE', 10) or 10)))
-        cur = int(getattr(self.futures, 'leverage', 0) or 0)
+        cur = int(getattr(fut, 'leverage', 0) or 0)
         if cur >= need:
             return cur
         try:
-            ok = self.futures.set_leverage(need, cap=int(getattr(Config, 'TREND_MAX_LEVERAGE', 10) or 10))
+            ok = fut.set_leverage(need, cap=int(getattr(Config, 'TREND_MAX_LEVERAGE', 10) or 10))
         except Exception as e:
             log.error("[TREND] Kaldirac {0}x yapilamadi: {1}".format(need, e))
             return cur
@@ -1258,11 +1374,27 @@ class TradingBot:
         st['fees'] = dict(getattr(self, '_fee_status', None) or {})
         st['exposure'] = self._trend_exposure()
         st['leverage'] = int(getattr(self.futures, 'leverage', 0) or 0) if self.futures else None
+        n = self._trend_coin_count()
         try:
             st['next_notional'] = round(self._trend_notional(
-                None, {'equity': getattr(self, 'last_equity', 0)}), 2)
+                None, {'equity': getattr(self, 'last_equity', 0)}) / n, 2)
         except Exception:
             st['next_notional'] = None
+        st['coins'] = n
+        st['size_block'] = getattr(tr, 'size_block', None)
+        st['symbol'] = tr.symbol
+        extras = []
+        for xt in (getattr(self, '_trend_extras', None) or {}).values():
+            try:
+                xs = xt.status(getattr(xt, 'last_price', None))
+                xs['symbol'] = xt.symbol
+                xs['price'] = getattr(xt, 'last_price', None)
+                xs['size_block'] = getattr(xt, 'size_block', None)
+                xs['leverage'] = int(getattr(xt.ex, 'leverage', 0) or 0)
+                extras.append(xs)
+            except Exception as e:
+                extras.append({'symbol': xt.symbol, 'error': str(e)[:120]})
+        st['extras'] = extras
         return st
 
     @staticmethod
@@ -1308,6 +1440,8 @@ class TradingBot:
         tr = getattr(self, '_trend', None)
         if tr is not None:
             tr.fee_rate = st['taker_rate']
+        for xt in (getattr(self, '_trend_extras', None) or {}).values():
+            xt.fee_rate = st['taker_rate']
 
     def _is_live_futures(self):
         """Emirler GERCEK futures hesabina mi gidiyor? (paper/demo degil)"""
@@ -2239,6 +2373,19 @@ class TradingBot:
                 'pnl_pct': tp.get('pnl_pct', 0),
                 'stop': tp.get('stop'), 'amount': tp.get('amount'), 'mode': 'trend',
             })
+        for xt in (getattr(self, '_trend_extras', None) or {}).values():
+            if not xt.pos:
+                continue
+            try:
+                xp = xt.status(getattr(xt, 'last_price', None)).get('position') or {}
+                positions_data.append({
+                    'side': 'buy' if xp.get('side') == 'long' else 'sell',
+                    'entry_price': round(float(xp.get('entry') or 0), 4),
+                    'pnl_pct': xp.get('pnl_pct', 0), 'stop': xp.get('stop'),
+                    'amount': xp.get('amount'), 'mode': 'trend', 'symbol': xt.symbol,
+                })
+            except Exception:
+                pass
 
         risk_status = self.risk.get_status()
         # ONEMLI: Dashboard guncellemesi ASLA islem kararini engellememeli.
@@ -2276,20 +2423,33 @@ class TradingBot:
             # molasi / gunluk 2$ limiti trend takibinde normal dalgalanmada
             # kilitliyordu; cuzdan transferi de yanlis "dusus" saniliyordu).
             eq = float(balance.get('equity', balance.get('total', 0)) or 0)
-            if self.risk.circuit_blocked() or trend.block_reason(eq):
+            extras = self._get_trend_extras()
+            # Bir coindeki guvenlik molasi (buyuk dusus) tum sepeti durdurur
+            blocked = [t.block_reason(eq) for t in [trend] + extras]
+            if self.risk.circuit_blocked() or any(blocked):
                 allow_open = False
+            # Bakiye coinlere esit bolunur: pay = bakiye x N / coin sayisi
+            n = 1 + len(extras)
+            share = self._trend_notional(price, balance) / n
+            budget = eq / n if eq > 0 else 0.0
             if not self.grid_engine.get_open_levels():
                 try:
-                    notional = self._trend_notional(price, balance)
-                    if allow_open and not trend.pos:
-                        lev = self._ensure_trend_leverage(notional, eq)
-                        if lev and eq > 0:
-                            # Teminat bakiyeye sigmazsa emir reddedilir -> pozisyon kucultulur
-                            notional = min(notional, eq * 0.9 * lev)
-                    trend.step(price, notional, allow_open=allow_open)
+                    self._trend_step_coin(trend, self.futures, price, share, budget, allow_open)
                 except Exception as e:
                     log.error("[TREND] Dongu hatasi: {0}".format(e))
                     log.error(traceback.format_exc())
+            for tr in extras:
+                try:
+                    tk = tr.ex.get_ticker(tr.symbol)
+                    px = float((tk or {}).get('last') or 0)
+                    if px <= 0:
+                        continue
+                    tr.last_price = px
+                    self._trend_step_coin(tr, tr.ex, px, share, budget, allow_open)
+                except Exception as e:
+                    log.error("[TREND] {0} dongu hatasi: {1}".format(tr.symbol, e))
+                    log.error(traceback.format_exc())
+            if not self.grid_engine.get_open_levels():
                 return
             # Grid'den kalan pozisyon: sadece kapanisini yonet, yeni grid acma
             if not getattr(self, '_trend_wait_logged', False):

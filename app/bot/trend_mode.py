@@ -32,6 +32,30 @@ from bot.logger import log
 STATE_KEY = 'trend_position'
 
 
+class _TagLog:
+    """Ek coinlerin log satirlarina coin adini ekler: [TREND] -> [TREND ETH]."""
+
+    def __init__(self, tag):
+        self.tag = tag
+
+    def _m(self, msg):
+        if self.tag and isinstance(msg, str):
+            return msg.replace('[TREND]', '[TREND {0}]'.format(self.tag), 1)
+        return msg
+
+    def debug(self, msg, *a, **k):
+        log.debug(self._m(msg), *a, **k)
+
+    def info(self, msg, *a, **k):
+        log.info(self._m(msg), *a, **k)
+
+    def warning(self, msg, *a, **k):
+        log.warning(self._m(msg), *a, **k)
+
+    def error(self, msg, *a, **k):
+        log.error(self._m(msg), *a, **k)
+
+
 def ema_series(values, n):
     if not values:
         return []
@@ -74,9 +98,13 @@ class TrendTrader:
                  timeframe='1h', fee_rate=0.0005, notify=None, record_trade=None,
                  max_dd_pct=35.0, daily_loss_pct=10.0, dd_pause_h=24.0,
                  trail_minutes=60, breakeven_atr=0.0, lock_pct=0.0, lock_after_atr=2.0,
-                 take_profit_pct=0.0):
+                 take_profit_pct=0.0, state_key=None, label=None):
         self.ex = exchange
         self.symbol = symbol
+        # Ek coinler (ETH, SOL...) kendi kayit anahtariyla saklanir; ana coin eski anahtarla
+        self.state_key = state_key or STATE_KEY
+        self.label = label or ''
+        self.log = _TagLog(self.label)
         self.db = db
         self.channel = max(5, int(channel))
         self.k = max(0.5, float(atr_mult))
@@ -131,7 +159,7 @@ class TrendTrader:
         if not self.db:
             return
         try:
-            data = self.db.get_model_state(STATE_KEY) or {}
+            data = self.db.get_model_state(self.state_key) or {}
         except Exception:
             data = {}
         if not isinstance(data, dict):
@@ -155,13 +183,13 @@ class TrendTrader:
         if not self.db:
             return
         try:
-            self.db.set_model_state(STATE_KEY, {
+            self.db.set_model_state(self.state_key, {
                 'symbol': self.symbol, 'pos': self.pos, 'last_bar_ts': self.last_bar_ts,
                 'pnl_total': round(self.pnl_total, 6), 'pnl_peak': round(self.pnl_peak, 6),
                 'day': self.day, 'day_pnl': round(self.day_pnl, 6),
                 'dd_block_until': self.dd_block_until})
         except Exception as e:
-            log.warning("[TREND] Durum kaydedilemedi: {0}".format(e))
+            self.log.warning("[TREND] Durum kaydedilemedi: {0}".format(e))
 
     def has_position(self):
         return bool(self.pos)
@@ -173,7 +201,7 @@ class TrendTrader:
             try:
                 rows = self.ex.get_ohlcv(self.symbol, self.timeframe, 200) or []
             except Exception as e:
-                log.warning("[TREND] Mum verisi alinamadi: {0}".format(e))
+                self.log.warning("[TREND] Mum verisi alinamadi: {0}".format(e))
                 rows = []
             if rows:
                 self._candles = rows
@@ -217,13 +245,13 @@ class TrendTrader:
         try:
             order = self.ex.create_order(self.symbol, order_side, amount, price, 'market')
         except Exception as e:
-            log.error("[TREND] Acilis emri hatasi: {0}".format(e))
+            self.log.error("[TREND] Acilis emri hatasi: {0}".format(e))
             return False
         status = str((order or {}).get('status') or '').lower()
         filled = float((order or {}).get('filled') or 0) or (
             amount if status in ('filled', 'closed') else 0)
         if not order or filled <= 0:
-            log.warning("[TREND] Acilis emri dolmadi ({0})".format(status or 'yok'))
+            self.log.warning("[TREND] Acilis emri dolmadi ({0})".format(status or 'yok'))
             return False
         entry = self._fill_price(order, price)
         stop = entry - self.k * atr if side == 'long' else entry + self.k * atr
@@ -235,7 +263,7 @@ class TrendTrader:
         self._stop_at = 0.0
         msg = "[TREND] {0} ACILDI {1} @ {2:.2f} | stop {3:.2f} (ATR {4:.2f})".format(
             side.upper(), self.pos['amount'], entry, stop, atr)
-        log.info(msg)
+        self.log.info(msg)
         self.last_event = msg
         self._record(order_side, entry, filled, 0.0, 'TREND_{0}'.format(side.upper()), False)
         self._notify("Trend: {0} acildi\n{1} @ {2:.2f}\nStop {3:.2f}".format(
@@ -253,10 +281,10 @@ class TrendTrader:
             try:
                 res = self.ex.close_position_order(close_side, amount, price)
             except Exception as e:
-                log.error("[TREND] Kapatma hatasi: {0}".format(e))
+                self.log.error("[TREND] Kapatma hatasi: {0}".format(e))
                 return False
             if not res.get('ok') and not res.get('already_flat'):
-                log.error("[TREND] Pozisyon kapatilamadi ({0})".format(res.get('status')))
+                self.log.error("[TREND] Pozisyon kapatilamadi ({0})".format(res.get('status')))
                 return False
             if res.get('filled'):
                 amount = float(res['filled'])
@@ -268,7 +296,7 @@ class TrendTrader:
         pct = sign * (exit_px / entry - 1) * 100
         msg = "[TREND] {0} KAPANDI ({1}) @ {2:.2f} | giris {3:.2f} | %{4:+.2f} | net ${5:+.3f}".format(
             pos['side'].upper(), reason, exit_px, entry, pct, net)
-        log.info(msg)
+        self.log.info(msg)
         self.last_event = msg
         self._record(close_side, exit_px, amount, net, reason, True, pct)
         self._notify("Trend: {0} kapandi ({1})\n{2:.2f} -> {3:.2f}\nNet ${4:+.3f}".format(
@@ -314,7 +342,7 @@ class TrendTrader:
                 self.dd_block_until = 0.0
                 self.pnl_peak = self.pnl_total
                 self._save()
-                log.info("[TREND] Dusus molasi bitti - islemlere devam")
+                self.log.info("[TREND] Dusus molasi bitti - islemlere devam")
         if reason is None and self.max_dd_pct > 0 and equity > 0:
             dd_usd = self.pnl_peak - self.pnl_total
             base = equity + max(dd_usd, 0.0)
@@ -324,7 +352,7 @@ class TrendTrader:
                 self._save()
                 reason = 'Trend: islem zararindan dusus %{0:.1f} (limit %{1:.0f})'.format(
                     dd_pct, self.max_dd_pct)
-                log.error("[TREND] Dusus %{0:.1f} >= %{1:.0f} - {2:.0f} saat yeni pozisyon yok".format(
+                self.log.error("[TREND] Dusus %{0:.1f} >= %{1:.0f} - {2:.0f} saat yeni pozisyon yok".format(
                     dd_pct, self.max_dd_pct, self.dd_pause_h))
                 self._notify("Trend: dusus %{0:.1f} - {1:.0f} saat yeni pozisyon acilmayacak".format(
                     dd_pct, self.dd_pause_h))
@@ -333,7 +361,7 @@ class TrendTrader:
             reason = 'Trend: gunluk zarar limiti (${0:.2f}, bakiyenin %{1:.0f}u)'.format(
                 -self.day_pnl, self.daily_loss_pct)
         if reason != self.last_block and reason:
-            log.warning("[TREND] Yeni pozisyon engellendi: {0}".format(reason))
+            self.log.warning("[TREND] Yeni pozisyon engellendi: {0}".format(reason))
         self.last_block = reason
         return reason
 
@@ -347,7 +375,7 @@ class TrendTrader:
             try:
                 self.db.add_bot_trade(trade)
             except Exception as e:
-                log.warning("[TREND] Islem kaydedilemedi: {0}".format(e))
+                self.log.warning("[TREND] Islem kaydedilemedi: {0}".format(e))
         if callable(self.record_trade):
             try:
                 self.record_trade(trade)
@@ -357,7 +385,7 @@ class TrendTrader:
     def _notify(self, text):
         if callable(self.notify):
             try:
-                self.notify(text)
+                self.notify('[{0}] {1}'.format(self.label, text) if self.label else text)
             except Exception:
                 pass
 
@@ -396,13 +424,13 @@ class TrendTrader:
                         'entry_synced': True}
             self._save()
             self._stop_at = 0.0
-            log.warning("[TREND] Borsadaki {0} {1} pozisyonu sahiplenildi, stop {2:.2f}".format(
+            self.log.warning("[TREND] Borsadaki {0} {1} pozisyonu sahiplenildi, stop {2:.2f}".format(
                 side.upper(), abs(net), stop))
             return
         if self.pos:
             side_ok = (net > 0) == (self.pos['side'] == 'long')
             if not side_ok:
-                log.warning("[TREND] Borsadaki yon farkli (net {0}) - kayit borsaya gore duzeltiliyor".format(net))
+                self.log.warning("[TREND] Borsadaki yon farkli (net {0}) - kayit borsaya gore duzeltiliyor".format(net))
                 self.pos['side'] = 'long' if net > 0 else 'short'
             if abs(abs(net) - float(self.pos['amount'])) > 1e-9:
                 self.pos['amount'] = abs(net)
@@ -429,7 +457,7 @@ class TrendTrader:
             if e > 0:
                 old = float(self.pos['entry'])
                 if abs(e - old) > old * 1e-6:
-                    log.info("[TREND] Giris fiyati borsaya gore duzeltildi {0:.2f} -> {1:.2f}".format(old, e))
+                    self.log.info("[TREND] Giris fiyati borsaya gore duzeltildi {0:.2f} -> {1:.2f}".format(old, e))
                 self.pos['entry'] = round(e, 4)
                 self.pos['entry_synced'] = True
                 self._save()
@@ -462,7 +490,7 @@ class TrendTrader:
         try:
             rows = self.ex.get_ohlcv(self.symbol, '{0}m'.format(self.trail_ms // 60000), 3) or []
         except Exception as e:
-            log.debug("[TREND] Alt-mum alinamadi: {0}".format(e))
+            self.log.debug("[TREND] Alt-mum alinamadi: {0}".format(e))
             return
         bar = next((r for r in rows if int(r[0]) == bar_ts), None)
         if bar is None:
@@ -479,7 +507,7 @@ class TrendTrader:
         if lk is not None:
             ns = max(ns, lk) if long_ else min(ns, lk)
         if abs(ns - stop) > 1e-9:
-            log.info("[TREND] Stop kaydirildi ({0} dk{1}) {2:.2f} -> {3:.2f}".format(
+            self.log.info("[TREND] Stop kaydirildi ({0} dk{1}) {2:.2f} -> {3:.2f}".format(
                 self.trail_ms // 60000, ', kar kilidi' if lk is not None and abs(ns - lk) < 1e-9 else '', stop, ns))
             self.pos['stop'] = round(ns, 4)
             self._stop_at = 0.0
@@ -497,7 +525,7 @@ class TrendTrader:
         target = entry * (1 + self.tp) if long_ else entry * (1 - self.tp)
         if (long_ and price < target) or (not long_ and price > target):
             return False
-        log.info("[TREND] Kar hedefi: fiyat {0:.2f} (giris {1:.2f} {2}%{3:g}) - kapatiliyor".format(
+        self.log.info("[TREND] Kar hedefi: fiyat {0:.2f} (giris {1:.2f} {2}%{3:g}) - kapatiliyor".format(
             price, entry, '+' if long_ else '-', self.tp * 100))
         return self._close(price, 'TREND_TP')
 
@@ -521,7 +549,7 @@ class TrendTrader:
             return
         self.pos['lock_on'] = True
         msg = "[TREND] Kar kilidi devrede: stop {0:.2f} (karin %{1:.0f}'i korunuyor)".format(ns, self.lock_pct * 100)
-        log.info(msg)
+        self.log.info(msg)
         self.last_event = msg
         self._notify("Trend: kar kilidi devrede - stop {0:.2f}, karin %{1:.0f}'i korunuyor".format(
             ns, self.lock_pct * 100))
@@ -547,7 +575,7 @@ class TrendTrader:
         if abs(ns - stop) > 1e-9:
             msg = "[TREND] Basabas: fiyat {0:.2f} (giris + {1:g} ATR) - stop {2:.2f} -> {3:.2f}".format(
                 price, self.be_atr, stop, ns)
-            log.info(msg)
+            self.log.info(msg)
             self.last_event = msg
             p['stop'] = round(ns, 4)
             self._stop_at = 0.0
@@ -561,7 +589,7 @@ class TrendTrader:
         long_ = self.pos['side'] == 'long'
         # Yedek: borsa stopu calismadiysa bot kapatir
         if (long_ and price <= stop) or (not long_ and price >= stop):
-            log.warning("[TREND] Fiyat stopu gecti ({0:.2f} / {1:.2f}) - kapatiliyor".format(price, stop))
+            self.log.warning("[TREND] Fiyat stopu gecti ({0:.2f} / {1:.2f}) - kapatiliyor".format(price, stop))
             self._close(price, 'TREND_STOP')
             return
         if time.time() - self._stop_at < 60 or not hasattr(self.ex, 'ensure_stop_at'):
@@ -607,7 +635,7 @@ class TrendTrader:
                 if lk is not None:
                     ns = max(ns, lk) if self.pos['side'] == 'long' else min(ns, lk)
                 if abs(ns - float(self.pos['stop'])) > 1e-9:
-                    log.info("[TREND] Stop kaydirildi {0:.2f} -> {1:.2f}{2}".format(
+                    self.log.info("[TREND] Stop kaydirildi {0:.2f} -> {1:.2f}{2}".format(
                         float(self.pos['stop']), ns, ' (kar kilidi)' if lk is not None and abs(ns - lk) < 1e-9 else ''))
                     self.pos['stop'] = round(ns, 4)
                     self._stop_at = 0.0

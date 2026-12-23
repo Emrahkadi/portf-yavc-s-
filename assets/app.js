@@ -817,12 +817,15 @@ function renderTrend(d) {
             ' kâr kilidi' : '') +
         (Number(t.take_profit_pct) > 0 ? ' · %' + dec(t.take_profit_pct) + ' kâr hedefi' : '') + ' · ' + t.timeframe));
     if (t.exposure) {
-        html += row('Pozisyon büyüklüğü', 'bakiye × ' + fmt(t.exposure, 1) +
-            (t.next_notional ? ' ≈ $' + fmt(t.next_notional, 2) : '') +
+        const nc = Number(t.coins) || 1;
+        html += row('Pozisyon büyüklüğü', 'bakiye × ' + fmt(t.exposure, 1) + (nc > 1 ? ' ÷ ' + nc + ' coin' : '') +
+            (t.next_notional ? ' ≈ $' + fmt(t.next_notional, 2) + (nc > 1 ? ' / coin' : '') : '') +
             (t.leverage ? ' · Binance ' + t.leverage + 'x' : ''));
     }
     if (t.block_reason) {
         html += row('Yeni pozisyon', '<span class="warn">' + escHtml(t.block_reason) + '</span>');
+    } else if (t.size_block && !t.position) {
+        html += row('Yeni pozisyon', '<span class="warn">' + escHtml(t.size_block) + '</span>');
     }
     if (t.pnl_total !== undefined && t.pnl_total !== null) {
         const pt = Number(t.pnl_total || 0), dp = Number(t.day_pnl || 0);
@@ -898,6 +901,7 @@ function renderTrend(d) {
         html += row('Short tetik (saatlik kapanış <)', '$' + fmt(t.low, 2));
     }
     if (t.atr) html += row('ATR (1s)', '$' + fmt(t.atr, 2));
+    html += renderTrendExtras(t);
     const f = t.fees || {};
     if (f.checked_at) {
         let ft;
@@ -918,6 +922,44 @@ function renderTrend(d) {
             escHtml(String(t.last_event).replace('[TREND] ', '')) + '</div>';
     }
     box.innerHTML = html;
+}
+
+// Sepetteki diger coinler (ETH, SOL...): ayni kural, ayri pozisyon ve stop
+function renderTrendExtras(t) {
+    const xs = Array.isArray(t.extras) ? t.extras : [];
+    if (!xs.length) return '';
+    const base = function (s) { return String(s || '').split('/')[0]; };
+    let h = '<div class="muted" style="font-size:11px;margin:10px 0 2px;letter-spacing:.04em">' +
+        'DİĞER COİNLER (aynı kural, ayrı pozisyon)</div>';
+    xs.forEach(function (x) {
+        const name = '<b>' + escHtml(base(x.symbol)) + '</b>';
+        if (x.error) {
+            h += '<div class="learn-row"><span>' + name + '</span><span class="warn">' + escHtml(x.error) + '</span></div>';
+            return;
+        }
+        const p = x.position;
+        let v;
+        if (p) {
+            const long = p.side === 'long';
+            const pc = Number(p.pnl_pct);
+            v = '<span class="' + (long ? 'profit' : 'loss') + '" style="font-weight:600">' + (long ? '▲ LONG' : '▼ SHORT') +
+                '</span> $' + fmtPrice(p.entry) + (isFinite(pc) ? ' · ' + signPct(pc) : '') +
+                ' <span class="muted">· stop $' + fmtPrice(p.stop) + (p.tp_price ? ' · hedef $' + fmtPrice(p.tp_price) : '') + '</span>';
+        } else if (x.block_reason) {
+            v = '<span class="warn">' + escHtml(x.block_reason) + '</span>';
+        } else if (x.size_block) {
+            v = '<span class="warn">' + escHtml(x.size_block) + '</span>';
+        } else if (x.high && x.low) {
+            v = '<span class="muted">bekliyor</span> · ' + (x.price ? '$' + fmtPrice(x.price) + ' · ' : '') +
+                'LONG > $' + fmtPrice(x.high) + ' · SHORT < $' + fmtPrice(x.low);
+        } else {
+            v = '<span class="muted">veri bekleniyor</span>';
+        }
+        const pt = Number(x.pnl_total || 0);
+        if (pt) v += ' <span class="' + (pt >= 0 ? 'profit' : 'loss') + '">(toplam ' + (pt >= 0 ? '+' : '') + '$' + fmt(pt, 2) + ')</span>';
+        h += '<div class="learn-row"><span>' + name + '</span><span>' + v + '</span></div>';
+    });
+    return h;
 }
 
 function renderSimLive(d) {
@@ -1834,7 +1876,8 @@ async function update() {
                     '<td class="muted">' + tradeTime(t) + '</td>' +
                     '<td class="' + sideCls + '" title="' + escapeAttr(tradeKind(t)) + '">' +
                         (execBuy ? '▲ AL' : '▼ SAT') +
-                        '<div class="muted" style="font-size:10px">' + escHtml(tradeKind(t)) + '</div></td>' +
+                        '<div class="muted" style="font-size:10px">' +
+                        escHtml((t.symbol ? String(t.symbol).split('/')[0] + ' · ' : '') + tradeKind(t)) + '</div></td>' +
                     '<td>$' + fmt(t.price, 2) + '</td>' +
                     amount +
                     '<td>' + result + '</td>' +

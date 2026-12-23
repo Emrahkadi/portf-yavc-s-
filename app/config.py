@@ -197,6 +197,11 @@ class Config:
     # Kilidi hemen (her karda) koymak: -%48 / -%58. 0 = kapali.
     TREND_LOCK_PCT = float(os.getenv("TREND_LOCK_PCT", "0.5"))
     TREND_LOCK_AFTER_ATR = float(os.getenv("TREND_LOCK_AFTER_ATR", "2.25"))
+    # Kar hedefi: fiyat girisin bu yuzdesi kadar kara gelince pozisyon kapanir.
+    # 1 yillik test: %8 hedef ETH/BTC/SOL ort +%62.3 (hedefsiz +%53.5), iki yarida
+    # ve 3 coinde de iyi; bakilmayan 6 coinde +%7.8 (hedefsiz -%3.8). %3/%5 kotu.
+    # 0 = kapali.
+    TREND_TAKE_PROFIT_PCT = float(os.getenv("TREND_TAKE_PROFIT_PCT", "8"))
     TREND_ATR_PERIOD = int(os.getenv("TREND_ATR_PERIOD", "14"))
     TREND_TIMEFRAME = os.getenv("TREND_TIMEFRAME", "1h")
     # Pozisyon buyuklugu (notional, USDT). 0 = grid emir buyuklugu x kaldirac.

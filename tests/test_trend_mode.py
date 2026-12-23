@@ -225,6 +225,7 @@ class TestBotGlue(unittest.TestCase):
             C.TREND_MAX_DRAWDOWN_PCT, C.TREND_DAILY_LOSS_PCT, C.TREND_DD_PAUSE_HOURS = 35, 10, 24
             C.TREND_TRAIL_MINUTES, C.TREND_BREAKEVEN_ATR = 15, 2.0
             C.TREND_LOCK_PCT, C.TREND_LOCK_AFTER_ATR = 0.5, 2.25
+            C.TREND_TAKE_PROFIT_PCT = 8.0
             C.FUTURES_TAKER_FEE = 0.0005
             tr = bot._get_trend()
         self.assertEqual(tr.k, 2.5)
@@ -232,6 +233,7 @@ class TestBotGlue(unittest.TestCase):
         self.assertEqual(tr.be_atr, 2.0)
         self.assertEqual(tr.lock_pct, 0.5)
         self.assertEqual(tr.lock_after, 2.25)
+        self.assertAlmostEqual(tr.tp, 0.08)
 
     def test_config_defaults(self):
         from config import Config
@@ -241,6 +243,7 @@ class TestBotGlue(unittest.TestCase):
         self.assertEqual(Config.TREND_LOCK_PCT, 0.5)
         self.assertEqual(Config.TREND_LOCK_AFTER_ATR, 2.25)
         self.assertEqual(Config.TREND_DAILY_LOSS_PCT, 0.0)          # gunluk durdurma kapali
+        self.assertEqual(Config.TREND_TAKE_PROFIT_PCT, 8.0)
         self.assertEqual(Config.TREND_MAX_DRAWDOWN_PCT, 35.0)       # buyuk dusus korumasi acik
 
 
@@ -676,6 +679,62 @@ class TestProfitLock(unittest.TestCase):
         self.assertEqual(st['limits'], {'daily_loss_pct': 10.0, 'max_dd_pct': 35.0})
         p = st['position']
         self.assertAlmostEqual(p['lock_trigger'], round(p['entry'] + 2.0 * p['atr0'], 2))
+
+
+class TestTakeProfit(unittest.TestCase):
+    """Fiyat girisin %8 karina gelince pozisyon kapanir."""
+
+    def _trader(self, **kw):
+        ex, db = FakeEx(), FakeDB()
+        tr = TrendTrader(ex, 'ETH/USDT:USDT', db=db, channel=20, atr_mult=2.5, fee_rate=0.0005, **kw)
+        tr._sync_at = 1e18
+        tr._stop_at = 1e18
+        return tr, ex, db
+
+    def _open(self, tr, ex, last=105.0):
+        ex.candles = bars([100.0] * 25 + [last])
+        now = ex.candles[-1][0] + H + 60 * 1000
+        with patch('bot.trend_mode.log'):
+            tr.step(last, 25.0, now_ms=now)
+        return now
+
+    def test_long_closes_at_target(self):
+        tr, ex, db = self._trader(take_profit_pct=8.0)
+        now = self._open(tr, ex)
+        entry = tr.pos['entry']
+        with patch('bot.trend_mode.log'):
+            tr.step(entry * 1.079, 25.0, now_ms=now + 1000)
+        self.assertIsNotNone(tr.pos)                             # hedefin hemen altinda: acik
+        with patch('bot.trend_mode.log'):
+            tr.step(entry * 1.08, 25.0, now_ms=now + 2000)
+        self.assertIsNone(tr.pos)
+        self.assertEqual(ex.net, 0.0)
+        self.assertEqual(db.trades[-1]['reason'], 'TREND_TP')
+        self.assertGreater(db.trades[-1]['profit'], 0)
+
+    def test_short_closes_at_target(self):
+        tr, ex, db = self._trader(take_profit_pct=8.0)
+        now = self._open(tr, ex, last=95.0)
+        self.assertEqual(tr.pos['side'], 'short')
+        entry = tr.pos['entry']
+        with patch('bot.trend_mode.log'):
+            tr.step(entry * 0.92, 25.0, now_ms=now + 1000)
+        self.assertIsNone(tr.pos)
+        self.assertEqual(db.trades[-1]['reason'], 'TREND_TP')
+
+    def test_off_by_default(self):
+        tr, ex, db = self._trader()
+        now = self._open(tr, ex)
+        with patch('bot.trend_mode.log'):
+            tr.step(tr.pos['entry'] * 1.5, 25.0, now_ms=now + 1000)
+        self.assertIsNotNone(tr.pos)
+
+    def test_status_reports_target(self):
+        tr, ex, db = self._trader(take_profit_pct=8.0)
+        self._open(tr, ex)
+        st = tr.status(105.0)
+        self.assertEqual(st['take_profit_pct'], 8.0)
+        self.assertAlmostEqual(st['position']['tp_price'], round(tr.pos['entry'] * 1.08, 2))
 
 
 if __name__ == '__main__':

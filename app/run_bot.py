@@ -1148,7 +1148,8 @@ class TradingBot:
                 trail_minutes=getattr(Config, 'TREND_TRAIL_MINUTES', 60),
                 breakeven_atr=getattr(Config, 'TREND_BREAKEVEN_ATR', 0),
                 lock_pct=getattr(Config, 'TREND_LOCK_PCT', 0),
-                lock_after_atr=getattr(Config, 'TREND_LOCK_AFTER_ATR', 2.0))
+                lock_after_atr=getattr(Config, 'TREND_LOCK_AFTER_ATR', 2.0),
+                take_profit_pct=getattr(Config, 'TREND_TAKE_PROFIT_PCT', 0))
             self._trend = tr
             log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
                 tr.channel, tr.k, tr.timeframe))

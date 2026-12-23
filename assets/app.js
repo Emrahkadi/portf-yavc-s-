@@ -424,6 +424,10 @@ function refreshPriceLines(state) {
                     axisLabelVisible: true,
                     title: 'KAPANIŞ (stop)' + (ex ? ' ' + usdTxt(ex.stopPnl) : '') });
             }
+            if (ex && ex.tpPrice) {
+                add({ price: Number(ex.tpPrice), color: C_BUY, lineWidth: 2, lineStyle: LS.Dashed,
+                    axisLabelVisible: true, title: 'HEDEF ' + usdTxt(ex.tpPnl) });
+            }
         } else if (gridVisible && !trend.waiting_grid && trend.high > 0 && trend.low > 0) {
             add({ price: Number(trend.high), color: rgba(C_BUY, 0.8), lineWidth: 1, lineStyle: LS.Dashed,
                 axisLabelVisible: true, title: 'LONG ▲ tetik' });
@@ -810,7 +814,8 @@ function renderTrend(d) {
         (tmin < 60 ? ' (' + tmin + ' dk)' : '') +
         (Number(t.breakeven_atr) > 0 ? ' · ' + dec(t.breakeven_atr) + ' ATR kârda başabaş' : '') +
         (Number(t.lock_pct) > 0 ? ' · ' + dec(t.lock_after_atr) + ' ATR kârda %' + Math.round(t.lock_pct * 100) +
-            ' kâr kilidi' : '') + ' · ' + t.timeframe));
+            ' kâr kilidi' : '') +
+        (Number(t.take_profit_pct) > 0 ? ' · %' + dec(t.take_profit_pct) + ' kâr hedefi' : '') + ' · ' + t.timeframe));
     if (t.exposure) {
         html += row('Pozisyon büyüklüğü', 'bakiye × ' + fmt(t.exposure, 1) +
             (t.next_notional ? ' ≈ $' + fmt(t.next_notional, 2) : '') +
@@ -879,7 +884,9 @@ function renderTrend(d) {
                 html += row('Ters sinyal', 'saatlik kapanış ' + (long ? '<' : '>') + ' $' + fmtPrice(ex.reverse) +
                     ' → kapatır, ' + (long ? 'short' : 'long') + ' açar');
             }
-            html += row('Kâr hedefi', '<span class="muted">yok — trend sürdükçe açık kalır</span>');
+            html += ex.tpPrice
+                ? row('Kâr hedefi', 'fiyat $' + fmtPrice(ex.tpPrice) + ' olunca kapanır <span class="muted">(%' + fmt(ex.tpPct, 0) + ' · sonuç ' + usdTxt(ex.tpPnl) + ')</span>')
+                : row('Kâr hedefi', '<span class="muted">yok — trend sürdükçe açık kalır</span>');
         } else {
             html += row('Stop (borsada)', '$' + fmtPrice(p.stop));
         }
@@ -1040,6 +1047,11 @@ function trendExitPlan(t, price, fu) {
         const a0 = Number(p.atr0) || atr;
         plan.beTrigger = Number(p.be_trigger) || (a0 > 0 ? entry + dir * beAtr * a0 : null);
     }
+    // Kar hedefi: fiyat girisin take_profit_pct kadar karina gelince kapanir
+    const tpPct = Number(t.take_profit_pct) || 0;
+    plan.tpPct = tpPct;
+    plan.tpPrice = tpPct > 0 ? (Number(p.tp_price) || entry * (1 + dir * tpPct / 100)) : null;
+    plan.tpPnl = plan.tpPrice ? dir * (plan.tpPrice - entry) * amt - (entry + plan.tpPrice) * amt * fee : null;
     // Kar kilidi: kar lock_after x ATR'yi gecince stop en az giris + lock_pct x kar
     plan.lockPct = Number(t.lock_pct) || 0;
     plan.lockOn = !!p.lock_on;
@@ -1321,7 +1333,8 @@ async function update() {
                       (exs.beTrigger && !exs.locked ? ' · $' + fmtPrice(exs.beTrigger) + ' olursa stop girişe çekilir' : '') +
                       (exs.beDone ? ' · stop girişin ' + (long ? 'üstünde' : 'altında') + ', zararla kapanmaz' : '') +
                       (exs.lockOn ? ' · kârın %' + Math.round(exs.lockPct * 100) + ' kadarı kilitli' : '') +
-                      ' · kâr hedefi yok'
+                      (exs.tpPrice ? ' · hedef $' + fmtPrice(exs.tpPrice) + ' (' + usdTxt(exs.tpPnl) + ')'
+                          : ' · kâr hedefi yok')
                     : 'Trend pozisyonu açık · stop $' + fmtPrice(tp.stop) + ' (borsada)';
             } else if (trendSt.waiting_grid) {
                 why = 'Grid\'den kalan pozisyon kapanınca trend modu başlayacak';

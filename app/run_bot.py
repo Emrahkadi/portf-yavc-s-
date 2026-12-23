@@ -4551,7 +4551,13 @@ class TradingBot:
             return data
         if not self.db:
             return []
-        data = self.db.chart_trades(self.trading_symbol, limit=300)
+        extras = list((getattr(self, '_trend_extras', None) or {}).keys())
+        if extras:
+            # Coin sepeti: grafikte secilen coinin islemleri gosterilir (panel sembole gore suzer)
+            keep = set([self.trading_symbol, ''] + extras)
+            data = [t for t in self.db.chart_trades(None, limit=600) if (t.get('symbol') or '') in keep]
+        else:
+            data = self.db.chart_trades(self.trading_symbol, limit=300)
         self._chart_trades_cache = (time.time(), data)
         return data
 

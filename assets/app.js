@@ -136,6 +136,10 @@ let chartTf = (function () {
 if (!TF_SEC[chartTf]) chartTf = '15m';
 let chartCandles = [];
 let chartSymbol = '';
+// Grafikte gosterilen coin ('' = botun ana coini; sepetteki diger coinler secilebilir)
+let chartPick = '';
+try { chartPick = localStorage.getItem('chartPick') || ''; } catch (e) { chartPick = ''; }
+let coinBtnKey = '';
 let klinesLoading = false;
 let olderLoading = false;
 let noOlder = false;
@@ -244,6 +248,7 @@ function applyBars(mode, shiftBy) {
 }
 
 async function fetchKlines(params) {
+    if (chartPick) params += '&symbol=' + encodeURIComponent(chartPick);
     const res = await fetch('/api/klines?' + params, { credentials: 'same-origin' });
     let j = null;
     try { j = await res.json(); } catch (e) { j = null; }
@@ -400,6 +405,7 @@ function trendOn(state) {
 // --- Grid / trend tetik / giris / hedef / stop cizgileri ---
 function refreshPriceLines(state) {
     if (!candleSeries) return;
+    state = chartState(state || {});
     chartPriceLines.forEach(function (pl) {
         try { candleSeries.removePriceLine(pl); } catch (e) { /* yoksay */ }
     });
@@ -540,9 +546,61 @@ function closeTradeDetail() {
  * Panel durumu geldikce: canli fiyat son mumu gunceller, isaretler ve
  * cizgiler yenilenir, mumlar periyodik olarak sunucudan tazelenir.
  */
+function basketExtras(state) {
+    const t = state && state.trend;
+    return (t && t.enabled && Array.isArray(t.extras)) ? t.extras.filter(function (x) { return x && x.symbol; }) : [];
+}
+
+// Coin secim dugmeleri (sadece sepette birden fazla coin varken)
+function renderCoinButtons(state) {
+    const box = document.getElementById('coinButtons');
+    if (!box) return;
+    const main = String((state && state.symbol) || '');
+    const xs = basketExtras(state);
+    // Secilen coin artik sepette degilse ana coine don
+    if (chartPick && state && state.trend && !xs.some(function (x) { return x.symbol === chartPick; })) {
+        chartPick = '';
+    }
+    const coins = [main].concat(xs.map(function (x) { return x.symbol; }));
+    const key = coins.join(',') + '|' + chartPick;
+    if (key === coinBtnKey) return;
+    coinBtnKey = key;
+    box.hidden = coins.length < 2;
+    const cur = chartPick || main;
+    box.innerHTML = coins.map(function (s) {
+        return '<button class="tf-btn' + (s === cur ? ' active' : '') + '" data-action="setChartCoin" data-arg="' +
+            escapeAttr(s) + '">' + escHtml(s.split('/')[0]) + '</button>';
+    }).join('');
+}
+
+function setChartCoin(sym) {
+    const st = window.__lastState || {};
+    const pick = (sym && sym !== String(st.symbol || '')) ? sym : '';
+    if (pick === chartPick) return;
+    chartPick = pick;
+    try { localStorage.setItem('chartPick', pick); } catch (e) { /* yoksay */ }
+    coinBtnKey = '';
+    renderCoinButtons(st);
+    selectedTradeId = null;
+    renderTradeDetail();
+    loadKlines(true);
+}
+
+// Grafik icin durum: secilen ek coinin fiyati, trend seviyeleri ve pozisyonu
+function chartState(state) {
+    if (!chartPick) return state;
+    const x = basketExtras(state).filter(function (e) { return e.symbol === chartPick; })[0];
+    if (!x) return state;
+    const tr = Object.assign({}, x, { enabled: true, fees: (state.trend || {}).fees });
+    return Object.assign({}, state, { symbol: x.symbol, price: x.price, trend: tr,
+        grid_levels: [], grid_engine: null, futures: null });
+}
+
 function updateChart(state) {
     if (!proChart) return;
     if (!state || typeof state !== 'object') state = window.__lastState || {};
+    renderCoinButtons(state);
+    state = chartState(state);
     const sym = String(state.symbol || '');
     if (sym && chartSymbol && sym !== chartSymbol) {
         loadKlines(true);
@@ -1988,6 +2046,7 @@ const ACTIONS = {
     resetChart: function () { return resetChart(); },
     closeTradeDetail: function () { return closeTradeDetail(); },
     setTimeframe: function (arg) { return setTimeframe(arg); },
+    setChartCoin: function (arg) { return setChartCoin(arg); },
     fitChart: function () { return fitChart(); },
     toggleVolume: function () { return toggleVolume(); },
     trainNow: function (arg, el) { return trainNow(arg, el); },

@@ -219,5 +219,22 @@ class TestExtraCoinTrades(unittest.TestCase):
         self.assertIn('trend_position:SOL/USDT:USDT', db.ms)
 
 
+class TestChartTrades(unittest.TestCase):
+
+    def test_basket_coins_included_others_dropped(self):
+        from run_bot import TradingBot
+        bot = TradingBot.__new__(TradingBot)
+        bot.trading_symbol = 'ETH/USDT:USDT'
+        bot._chart_trades_cache = (0.0, [])
+        bot._trend_extras = {'BTC/USDT:USDT': object(), 'SOL/USDT:USDT': object()}
+        bot.db = MagicMock()
+        bot.db.chart_trades.return_value = [
+            {'ts': 1, 'symbol': 'ETH/USDT:USDT'}, {'ts': 2, 'symbol': 'SOL/USDT:USDT'},
+            {'ts': 3, 'symbol': 'DOGE/USDT:USDT'}, {'ts': 4, 'symbol': ''}]
+        data = bot._chart_trades()
+        self.assertEqual([t['ts'] for t in data], [1, 2, 4])
+        bot.db.chart_trades.assert_called_once_with(None, limit=600)
+
+
 if __name__ == '__main__':
     unittest.main()

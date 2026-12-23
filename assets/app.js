@@ -573,6 +573,20 @@ function renderCoinButtons(state) {
     }).join('');
 }
 
+// Fiyat karti grafikte secilen coini gosterir (sepette birden fazla coin varken)
+function renderPriceCard(d) {
+    const el = document.getElementById('price');
+    if (!el) return;
+    const cs = chartState(d || {});
+    const px = Number(cs.price);
+    el.textContent = px > 0 ? '$' + (px >= 100 ? fmt(px, 2) : fmtPrice(px)) : '-';
+    const title = document.getElementById('priceTitle');
+    if (title) {
+        const multi = basketExtras(d || {}).length > 0;
+        title.textContent = multi ? 'Fiyat · ' + String(cs.symbol || '').split('/')[0] : 'Fiyat';
+    }
+}
+
 function setChartCoin(sym) {
     const st = window.__lastState || {};
     const pick = (sym && sym !== String(st.symbol || '')) ? sym : '';
@@ -581,6 +595,7 @@ function setChartCoin(sym) {
     try { localStorage.setItem('chartPick', pick); } catch (e) { /* yoksay */ }
     coinBtnKey = '';
     renderCoinButtons(st);
+    renderPriceCard(st);
     selectedTradeId = null;
     renderTradeDetail();
     loadKlines(true);
@@ -886,8 +901,11 @@ function renderTrend(d) {
         html += row('Yeni pozisyon', '<span class="warn">' + escHtml(t.size_block) + '</span>');
     }
     if (t.pnl_total !== undefined && t.pnl_total !== null) {
-        const pt = Number(t.pnl_total || 0), dp = Number(t.day_pnl || 0);
-        html += row('Trend K/Z (toplam · bugün)', '<span class="' + (pt >= 0 ? 'profit' : 'loss') + '">' +
+        // Coin sepetinde K/Z tum coinlerin toplami
+        const xs = Array.isArray(t.extras) ? t.extras : [];
+        let pt = Number(t.pnl_total || 0), dp = Number(t.day_pnl || 0);
+        xs.forEach(function (x) { pt += Number(x.pnl_total || 0); dp += Number(x.day_pnl || 0); });
+        html += row(xs.length ? 'Trend K/Z, ' + (xs.length + 1) + ' coin (toplam · bugün)' : 'Trend K/Z (toplam · bugün)', '<span class="' + (pt >= 0 ? 'profit' : 'loss') + '">' +
             (pt >= 0 ? '+' : '') + '$' + fmt(pt, 2) + '</span> · <span class="' + (dp >= 0 ? 'profit' : 'loss') + '">' +
             (dp >= 0 ? '+' : '') + '$' + fmt(dp, 2) + '</span>');
     }
@@ -1383,9 +1401,8 @@ async function update() {
         st.textContent = statusText;
         st.className = 'badge' + (d.running && !d.paused ? '' : ' stopped');
 
-        // Fiyat
-        document.getElementById('price').textContent =
-            d.price ? '$' + fmt(d.price, 2) : '-';
+        // Fiyat (grafikte secilen coinin)
+        renderPriceCard(d);
         const updDate = srvDate(d.updated_at);
         const updated = updDate ? ['', updDate.toLocaleTimeString('tr-TR')] : (d.updated_at || '').split('T');
         document.getElementById('priceTime').textContent =
@@ -1443,7 +1460,8 @@ async function update() {
                 sc = 'value loss';
                 why = String(trendSt.block_reason);
             } else if (trendSt.high && trendSt.low) {
-                why = 'Kırılım bekleniyor · saatlik mum $' + fmtPrice(trendSt.high) + ' üstünde kapanırsa LONG, $' +
+                why = 'Kırılım bekleniyor · ' + (basketExtras(d).length ? String(d.symbol || '').split('/')[0] + ' ' : '') +
+                    'saatlik mum $' + fmtPrice(trendSt.high) + ' üstünde kapanırsa LONG, $' +
                     fmtPrice(trendSt.low) + ' altında kapanırsa SHORT';
             }
             sig.textContent = sv;

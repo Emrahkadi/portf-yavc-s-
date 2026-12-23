@@ -240,6 +240,8 @@ class TestBotGlue(unittest.TestCase):
         self.assertEqual(Config.TREND_BREAKEVEN_ATR, 2.0)
         self.assertEqual(Config.TREND_LOCK_PCT, 0.5)
         self.assertEqual(Config.TREND_LOCK_AFTER_ATR, 2.25)
+        self.assertEqual(Config.TREND_DAILY_LOSS_PCT, 0.0)          # gunluk durdurma kapali
+        self.assertEqual(Config.TREND_MAX_DRAWDOWN_PCT, 35.0)       # buyuk dusus korumasi acik
 
 
 class TestBnbFee(unittest.TestCase):

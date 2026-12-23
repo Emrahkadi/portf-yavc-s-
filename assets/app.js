@@ -978,6 +978,15 @@ function signUsd(v) {
  * stop bir sonraki guncellemede nereye gelir, zarar riski ne zaman biter.
  * Giris/miktar icin borsadaki pozisyon (varsa) kullanilir.
  */
+/** Trend guvenlik limitleri metni (0 = kapali). */
+function trendLimitsText(t) {
+    const lim = (t && t.limits) || {};
+    const dl = lim.daily_loss_pct !== undefined && lim.daily_loss_pct !== null ? Number(lim.daily_loss_pct) : 10;
+    const dd = lim.max_dd_pct !== undefined && lim.max_dd_pct !== null ? Number(lim.max_dd_pct) : 35;
+    return (dl > 0 ? 'günlük işlem zararı %' + fmt(dl, 0) : 'günlük zarar sınırı yok (zarardan sonra durmaz)') + ', ' +
+        (dd > 0 ? 'toplam düşüş %' + fmt(dd, 0) + ' olursa 1 gün mola' : 'toplam düşüş sınırı yok');
+}
+
 function trendExitPlan(t, price, fu) {
     const p = t && t.position;
     if (!p || !(p.entry > 0) || !(p.stop > 0)) return null;
@@ -1437,9 +1446,7 @@ async function update() {
                     ? '<span class="loss">Trend durdu: ' + escHtml(String(trendSt.block_reason)) + '</span>'
                     : '<span class="profit">İşlem yapabilir (trend modu)</span>') +
                   '<div style="font-size:11px;margin-top:4px">Üstteki soluk çubuklar eski grid moduna ait, trend ' +
-                  'modunda kullanılmıyor. Trend kendi limitlerini kullanır: günlük işlem zararı %' +
-                  fmt(Number((trendSt.limits || {}).daily_loss_pct) || 10, 0) + ', toplam düşüş %' +
-                  fmt(Number((trendSt.limits || {}).max_dd_pct) || 35, 0) + '.</div>'
+                  'modunda kullanılmıyor. Trend kendi limitlerini kullanır: ' + trendLimitsText(trendSt) + '.</div>'
                 : (risk.can_trade
                     ? '<span class="profit">Islem yapabilir</span>'
                     : '<span class="loss">Duraklatildi</span>')) +

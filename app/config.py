@@ -210,7 +210,10 @@ class Config:
     # Guvenlik (islem K/Z'sinden): toplam dusus limiti -> mola; gunluk zarar limiti
     TREND_MAX_DRAWDOWN_PCT = float(os.getenv("TREND_MAX_DRAWDOWN_PCT", "35"))
     TREND_DD_PAUSE_HOURS = float(os.getenv("TREND_DD_PAUSE_HOURS", "24"))
-    TREND_DAILY_LOSS_PCT = float(os.getenv("TREND_DAILY_LOSS_PCT", "10"))
+    # Gunluk islem zarari bakiyenin bu yuzdesine ulasinca gun sonuna (UTC) kadar
+    # yeni pozisyon yok. 0 = kapali (kullanici istegi: zarardan sonra durmasin).
+    # Buyuk dusus korumasi (TREND_MAX_DRAWDOWN_PCT) acik kalir.
+    TREND_DAILY_LOSS_PCT = float(os.getenv("TREND_DAILY_LOSS_PCT", "0"))
     # Komisyon: Binance USDⓈ-M normal hesap taker %0.05. BNB ile odeme
     # acikken ve futures cuzdaninda BNB varken %10 indirimli (%0.045).
     FUTURES_TAKER_FEE = float(os.getenv("FUTURES_TAKER_FEE", "0.0005"))

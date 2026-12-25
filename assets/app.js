@@ -1546,7 +1546,7 @@ function showToast(message, type) {
     setTimeout(function () {
         toast.classList.remove('show');
         setTimeout(function () { toast.remove(); }, 300);
-    }, 2500);
+    }, Math.max(2500, String(message).length * 70));      // uzun mesaj okunabilsin
 }
 
 function setButtonState(btn, loading) {
@@ -2406,7 +2406,7 @@ function renderOpenPositions(positions) {
 function reopenNote() {
     return dcaOn(window.__lastState)
         ? '\n\nBot çalışmaya devam eder: sonraki sinyalde yeniden işlem açabilir. ' +
-          'İstemiyorsan önce Duraklat\'a bas.' : '';
+          'İstemiyorsan önce Durdur\'a bas.' : '';
 }
 
 async function closePosition(symbol) {
@@ -2459,8 +2459,10 @@ async function control(action, btn) {
 
         const messages = {
             'start': 'Bot baslatildi',
-            'stop': 'Bot durduruldu',
-            'pause': 'Bot duraklatildi',
+            // Duraklatma saatlik yeniden baslatmada unutulur, Durdur kalicidir (run_bot.py _set_stop_flag)
+            'stop': 'Bot durduruldu. Başlat\'a basana kadar işlem açmaz.' + (dcaOn(window.__lastState)
+                ? ' Kâr hedefleri borsada kalır, ama trend dönerse pozisyonu kapatmaz.' : ''),
+            'pause': 'Bot duraklatıldı. En geç 1 saat içinde kendiliğinden devam eder; kalıcı durdurmak için Durdur.',
             'resume': 'Bot devam ediyor',
             'emergency': 'ACIL DURDURMA - Tum emirler iptal!'
         };

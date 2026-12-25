@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#050519">
 <link rel="icon" href="/assets/conqueror.svg">
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/lightweight-charts.js"></script>
-<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261225a" defer></script>
+<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261225b" defer></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -357,8 +357,8 @@
     <div>
         <span class="badge" id="status">Başlatılıyor...</span>
         <button class="btn btn-start" data-action="control" data-arg="start">▶ Başlat</button>
-        <button class="btn btn-pause" data-action="control" data-arg="pause">⏸ Duraklat</button>
-        <button class="btn btn-stop" data-action="control" data-arg="stop">⏹ Durdur</button>
+        <button class="btn btn-pause" data-action="control" data-arg="pause" title="Geçici: en geç 1 saat içindeki yeniden başlamada kendiliğinden devam eder">⏸ Duraklat</button>
+        <button class="btn btn-stop" data-action="control" data-arg="stop" title="Kalıcı: Başlat'a basana kadar yeni işlem açılmaz">⏹ Durdur</button>
         <button class="btn btn-emergency" data-action="emergency">🚨 ACİL DURDUR</button>
         <a href="/logout.php" class="btn btn-outline" style="text-decoration:none">⎋ Çıkış</a>
     </div>

@@ -253,6 +253,9 @@ class Config:
     DCA_MIN_EQUITY = float(os.getenv("DCA_MIN_EQUITY", "15"))
     # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez.
     DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "3"))
+    # Yuvarlak masa (bot/council.py) giris kararini her zaman verir. Bu anahtar yalniz
+    # haber/forum toplayicisini (bot/market_feed.py) kapatir; islemleri etkilemez.
+    COUNCIL_FEED_ENABLED = os.getenv("COUNCIL_FEED_ENABLED", "true").strip().lower() == "true"
     # Komisyon: Binance USDⓈ-M normal hesap taker %0.05. BNB ile odeme
     # acikken ve futures cuzdaninda BNB varken %10 indirimli (%0.045).
     FUTURES_TAKER_FEE = float(os.getenv("FUTURES_TAKER_FEE", "0.0005"))

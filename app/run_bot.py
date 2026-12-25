@@ -219,6 +219,7 @@ from bot.grid_engine import GridEngine
 from bot.trend_mode import TrendTrader
 from bot.dca_mode import DcaBot
 from bot.dca_broker import DcaBroker
+from bot.market_feed import MarketFeed
 from bot.database import get_db
 from bot.trailing import MultiTakeProfit
 from bot.kelly import KellySizer
@@ -1274,6 +1275,20 @@ class TradingBot:
         """DCA botu calisiyor mu? Calisirken grid ve 1 saatlik trend kurali yeni islem ACMAZ."""
         return getattr(Config, 'DCA_ENABLED', False) is True and self._is_live_futures()
 
+    def _get_feed(self):
+        """Yuvarlak masanin haber/forum toplayicisi: ayri is parcacigi, surec basina bir tane.
+        Kurulamazsa None; bot onsuz ayni sekilde calisir."""
+        feed = getattr(self, '_feed', None)
+        if feed is None and getattr(Config, 'COUNCIL_FEED_ENABLED', False) is True:
+            try:
+                feed = MarketFeed(Config.DCA_SYMBOLS, db=self.db)
+                feed.start()
+                self._feed = feed
+            except Exception as e:
+                log.error("[HABER] Toplayici baslatilamadi: {0}".format(e))
+                return None
+        return feed
+
     def _get_dca(self):
         """DCA motoru (gerekirse olusturulur); mod kapaliysa None."""
         if not self._dca_enabled():
@@ -1289,7 +1304,8 @@ class TradingBot:
                 tp_pct=Config.DCA_TAKE_PROFIT_PCT, divisor=Config.DCA_DIVISOR,
                 max_exposure=Config.DCA_MAX_EXPOSURE, stop_pct=Config.DCA_STOP_PCT,
                 min_equity=Config.DCA_MIN_EQUITY,
-                taker=self._taker_fee_rate(getattr(self, '_fee_status', None)), maker=Config.MAKER_FEE_RATE)
+                taker=self._taker_fee_rate(getattr(self, '_fee_status', None)), maker=Config.MAKER_FEE_RATE,
+                feed=self._get_feed())
             log.info("[DCA] DCA modu aktif: {0} | acik islem {1}".format(
                 ', '.join(x.split('/')[0] for x in dca.symbols), len(dca.deals)))
         return dca

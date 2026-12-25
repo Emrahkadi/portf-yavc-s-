@@ -18,6 +18,8 @@ Kural (coin basina; hesap ve bakiye ortak):
   - Acil stop: ilk fiyattan %50 uzakta borsada durur. Bot ya da sunucu olurse
     diye; testte sonucu degistirmedi (%25-40 ise belirgin kotulestirdi).
 
+"Girilecek mi" kararini yuvarlak masa verir (bot/council.py, decide): yukaridaki kuralin aynisi.
+
 Test (6 coin, tek hesap, gercek en kucuk emirler, komisyon + funding dahil):
 12 aylik 16 pencerede 91$ -> kotu 70 / tipik 114 / iyi 170, pencerelerin %38'i
 zararli, tipik dusus %27, en kotu %42. Garanti degildir.
@@ -27,6 +29,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from bot.council import Council, decide
 from bot.logger import log
 
 STATE_KEY = 'dca_state'
@@ -127,7 +130,7 @@ class DcaBot:
     def __init__(self, broker, symbols, db=None, notify=None, record_trade=None,
                  rsi_low=35.0, rsi_high=65.0, extra_orders=5, step_pct=4.0, tp_pct=2.0,
                  divisor=18.0, max_exposure=1.0, stop_pct=50.0, min_equity=15.0,
-                 taker=0.0005, maker=0.0002):
+                 taker=0.0005, maker=0.0002, feed=None):
         self.br = broker
         self.symbols = list(symbols)
         self.db = db
@@ -171,6 +174,8 @@ class DcaBot:
         self.lock = threading.RLock()   # acil durdurma Telegram is parcacigindan gelebilir
         self._dirty = False
         self._err_at = {}
+        self.council = Council(self.symbols, db=db, feed=feed)
+        self._agenda = []          # karari verilen, konusmasi henuz yazilmamis coinler
         self._load()
 
     # ------------------------------------------------------------------
@@ -350,6 +355,7 @@ class DcaBot:
                 self._guard(self._sync, sym, now)
         self._maintain(now)
         self._save(force=False)
+        self._meet(now, allow_open)
         return True
 
     def _guard(self, fn, sym, now, *args):
@@ -411,19 +417,13 @@ class DcaBot:
             self._dirty = True
             if not self.price.get(sym):
                 self.price[sym] = float(rows[-1][4])
-            self.why[sym] = None
-            sig = 1 if self.rsi[sym] < self.rsi_low else (-1 if self.rsi[sym] > self.rsi_high else 0)
-            if (sig == 0 or sig != self.direction(sym) or sym in self.deals or sym in self.busy
-                    or self.foreign.get(sym)):
-                continue
-            if now - self.trend_at.get(sym, 0) > H4 + M15:
-                self.why[sym] = 'Trend verisi güncel değil'
-                continue
-            self.why[sym] = self._block(sym, allow_open)
-            if self.why[sym]:
-                continue
-            if self._guard(self._open, sym, now, 'long' if sig > 0 else 'short'):
+            side, self.why[sym] = decide(
+                self.rsi[sym], self.direction(sym), self.rsi_low, self.rsi_high,
+                taken=sym in self.deals or sym in self.busy or bool(self.foreign.get(sym)),
+                fresh=now - self.trend_at.get(sym, 0) <= H4 + M15, block=self._block(sym, allow_open))
+            if side and self._guard(self._open, sym, now, 'long' if side > 0 else 'short'):
                 opened.append(sym)
+            self._agenda.append((sym, slot, side, sym in opened, [c[4] for c in rows[-97:]]))
         return opened
 
     def _block(self, sym, allow_open):
@@ -461,6 +461,37 @@ class DcaBot:
         return True
 
     # ------------------------------------------------------------------
+    # Yuvarlak masa: emirler verildikten SONRA konusma yazilir
+    # ------------------------------------------------------------------
+    def _meet(self, now, allow_open):
+        agenda, self._agenda = self._agenda, []
+        for item in agenda:
+            self.council.hold_session(lambda: self._facts(now, allow_open, *item))
+        self.council.save()
+
+    def _facts(self, now, allow_open, sym, slot, side, sent, closes):
+        """Masa konusmasinin malzemesi. Yalniz okur."""
+        d, deal, rsi = self.deals.get(sym), None, self.rsi[sym]
+        closes = [sig6(c) for c in closes]
+        px = float(self.price.get(sym) or closes[-1])
+        if d:
+            s, nx = SIGN[d['side']], self.next_add(sym)
+            deal = {'side': d['side'], 'entry': d['entry'], 'usd': d['qty'] * d['entry'], 'n': int(d['n']),
+                    'next': nx[0] if nx else None, 'tp': d['entry'] * (1 + s * self.tp),
+                    'pct': s * (px / d['entry'] - 1) * 100}
+        return {'sym': sym, 'slot': slot, 'now': now, 'px': px, 'closes': closes,
+                'c24': (closes[-1] / closes[0] - 1) * 100 if len(closes) > 96 else None,
+                'rsi': rsi, 'low': self.rsi_low, 'high': self.rsi_high,
+                'signal': 1 if rsi < self.rsi_low else (-1 if rsi > self.rsi_high else 0),
+                'votes': self.votes.get(sym), 'dir': self.direction(sym),
+                'dirs': {x: self.direction(x) for x in self.symbols},
+                'busy': sym in self.busy, 'foreign': bool(self.foreign.get(sym)),
+                'deal': deal, 'opened': bool(sent and deal),
+                'why': self.why.get(sym) or ('Emir gönderilemedi' if side and not sent else None),
+                'blocked': not allow_open, 'equity': self.equity, 'total': self.total_notional(),
+                'cap': self.cap * self.equity, 'step': self.dev * 100, 'extra': self.extra}
+
+    # ------------------------------------------------------------------
     # Borsayla esitleme
     # ------------------------------------------------------------------
     def _sync(self, sym, now):
@@ -485,6 +516,7 @@ class DcaBot:
                     log.warning("[DCA {0}] Ilk emir dolmadi, islem iptal".format(self._base(sym)))
                     del self.deals[sym]
                     self._save()
+                    self.council.event('dolmadi', sym, now, SIGN[d['side']])
                 return
             self._opened(sym, d, p, have)
             return
@@ -545,6 +577,7 @@ class DcaBot:
             self._save()
             self._record(sym, d['side'], price, filled, 0.0, 'DCA_EK{0}'.format(d['n'] - 1), False)
             self._say(sym, "{0}. ek emir doldu: {1:g} adet @ {2:g}".format(d['n'] - 1, filled, sig6(price)))
+            self.council.event('ek', sym, d.get('chk') or time.time() * 1000, SIGN[d['side']], c=d['n'], p=sig6(price))
         elif st['status'] in DEAD:
             d['add'] = None
             self._dirty = True
@@ -607,6 +640,7 @@ class DcaBot:
         self._record(sym, d['side'], price, qty, net, reason, True, pct)
         self._say(sym, "{0} kapandı ({1}): {2:g} → {3:g}, {4} emir, net {5:+.2f}$ (bugün {6:+.2f}$)".format(
             d['side'].upper(), text, sig6(d['entry']), sig6(price), d['n'], net, self.day_pnl))
+        self.council.event('kapandi', sym, now, s, c=int(d['n']), n=round(net, 4), p=sig6(price), x=text)
         if s * float((self.pos.get(sym) or {}).get('qty') or 0) > 0:
             del self.pos[sym]                 # az once biz kapattik; yeni okuma bir sonraki dongude
         self.clean.add(sym)                   # emirleri temizlenene kadar bu coinde yeni islem acilmaz
@@ -888,4 +922,5 @@ class DcaBot:
                 'day_orders': self.day_orders, 'last_event': self.last_event,
                 'rule': {'rsi_low': self.rsi_low, 'rsi_high': self.rsi_high, 'extra': self.extra,
                          'step_pct': round(self.dev * 100, 4), 'tp_pct': round(self.tp * 100, 4),
-                         'divisor': self.divisor, 'stop_pct': round(self.stop_pct * 100, 4)}}
+                         'divisor': self.divisor, 'stop_pct': round(self.stop_pct * 100, 4)},
+                'council': self.council.status()}

@@ -24,3 +24,4 @@ os.environ['BOT_LOG_DIR'] = os.path.join(_TMP, 'logs')
 # Eski testler grid ve 1 saatlik trend modunu dener; DCA modu acikken bunlar islem
 # acmaz. DCA'nin ana programa baglantisi: test_dca_glue.py (modu kendisi acar).
 os.environ['DCA_ENABLED'] = 'false'
+os.environ['COUNCIL_FEED_ENABLED'] = 'false'          # testler internete cikmaz

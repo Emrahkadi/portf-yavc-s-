@@ -1,0 +1,870 @@
+/**
+ * Yuvarlak Masa: sitenin 2. sayfasi (adres #masa; #panel 1. sayfadir).
+ *
+ * Kararlari bot verir (app/bot/council.py): her 15 dakikalik mumda alti ajanin sozleri,
+ * oylari ve karar panel verisiyle gelir (/api/status -> dca.council). Bu sayfa o kaydi
+ * sahneye koyar. Kendi sunucu istegi yoktur: veriyi app.js'in her 5 sn yeniledigi
+ * window.__lastState'ten okur. Buradaki bir hata 1. sayfayi etkilemez.
+ * Disaridan gelen her metin textContent ile yazilir; baglanti yalniz https olur.
+ */
+const SURUM = new URL(import.meta.url).searchParams.get('v') || '1';
+const KOK = document.documentElement;
+const SAKIN = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const M15 = 15 * 60 * 1000;
+const AJAN = {
+    hasan: { ad: 'Hasan', renk: '#e9d39b', rol: 'Karar mercii' },
+    kerem: { ad: 'Kerem', renk: '#f08a54', rol: 'Coin uzmanı' },
+    elif: { ad: 'Elif', renk: '#f2b33d', rol: 'Coin uzmanı' },
+    baran: { ad: 'Baran', renk: '#ef6b75', rol: 'Coin uzmanı' },
+    duru: { ad: 'Duru', renk: '#cf95e6', rol: 'Haber ve forum' },
+    mert: { ad: 'Mert', renk: '#4fd1bd', rol: 'Finans' }
+};
+const SIRA = ['hasan', 'kerem', 'elif', 'baran', 'duru', 'mert'];
+const UZMAN = ['kerem', 'elif', 'baran'];
+const COIN_RENK = { SOL: '#a77bff', BNB: '#f3ba2f', XRP: '#8fb8ff', DOGE: '#d8b04a', ADA: '#5b8dff', AVAX: '#ff5a5c', BTC: '#f7931a', ETH: '#9a9cff' };
+const KARAR = {
+    gir: { ad: 'GİRİLECEK', kisa: 'GİR', renk: '#35d07f' },
+    girme: { ad: 'GİRİLMEYECEK', kisa: 'GİRME', renk: '#ff6b5e' },
+    tut: { ad: 'TUTULACAK', kisa: 'TUT', renk: '#ffcf5c' },
+    kapat: { ad: 'KAPATILACAK', kisa: 'KAPAT', renk: '#ff9f43' }
+};
+const TON_AD = { '+': 'destek', '-': 'itiraz', '!': 'karar' };
+
+let S = null, araclar = null, duz = false, kuruldu = false, acildi = false;
+let hiz = 1, durdu = false, nesil = 0, hedef = null, konusan = null, simdi = null, panelY = 0, kareSay = 0;
+let W = 1, H = 1, balonW = 0, balonH = 0, altyazi = false;
+let imzaDefter = '', imzaHaber = -1, imzaPano = '';
+const D = {};
+
+// ---------------------------------------------------------------- yardimcilar
+function el(tag, cls, metin) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (metin !== undefined && metin !== null) e.textContent = String(metin);
+    return e;
+}
+const sayi = (v, d = 2) => (+v || 0).toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+function fiyat(v) {
+    v = +v;
+    if (!(v > 0)) return '-';
+    return v.toLocaleString('tr-TR', { maximumFractionDigits: Math.min(8, Math.max(0, 4 - Math.floor(Math.log10(v)))) });
+}
+const isaret = v => String(v).replace('-', '−');
+const yuzde = v => (v < 0 ? '−' : '+') + '%' + sayi(Math.abs(v), 1);
+const saat = ms => new Date(ms).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+function zamanYaz(ms) {
+    const d = new Date(ms);
+    return d.toDateString() === new Date().toDateString() ? saat(ms)
+        : d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' }) + ' ' + saat(ms);
+}
+function once(ms) {
+    const dk = Math.round((Date.now() - ms) / 60000);
+    return dk < 1 ? 'şimdi' : dk < 60 ? dk + ' dk önce' : dk < 1440 ? Math.round(dk / 60) + ' sa önce' : Math.round(dk / 1440) + ' gün önce';
+}
+const ad = id => (AJAN[id] || {}).ad || String(id || '');
+const yon = v => v === null || v === undefined ? 'bilinmiyor'
+    : (v >= 2 ? 'yukarı' : v <= -2 ? 'aşağı' : 'yönsüz') + ' (' + (v > 0 ? '+' : '') + isaret(v) + ')';
+const korku = v => v <= 24 ? 'aşırı korku' : v <= 44 ? 'korku' : v <= 55 ? 'dengeli' : v <= 74 ? 'açgözlülük' : 'aşırı açgözlülük';
+const yonAd = s => s > 0 ? 'LONG' : s < 0 ? 'SHORT' : '';
+const guvenli = u => typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u);
+
+function council() {
+    const d = window.__lastState, c = d && d.dca && d.dca.council;
+    return c && Array.isArray(c.sessions) ? c : null;
+}
+function oturumlar(c) {
+    return c.sessions.filter(s => s && typeof s.sym === 'string' && Array.isArray(s.lines) && s.lines.length);
+}
+function turSaati(c) {
+    const ss = c ? oturumlar(c) : [];
+    return ss.length ? Math.max(...ss.map(s => +s.t || 0)) : 0;
+}
+function canliFiyat(sym) {
+    const d = window.__lastState, l = (d && d.dca && d.dca.coins) || [];
+    const x = l.find(c => c && c.symbol === sym);
+    return x && +x.price > 0 ? +x.price : null;
+}
+function kisaKarar(s) {
+    const k = KARAR[s.act] || KARAR.girme;
+    return k.kisa + ((s.act === 'gir' || s.act === 'tut') && s.side ? ' · ' + yonAd(s.side) : '');
+}
+const masaAcik = () => KOK.classList.contains('masa-acik');
+const gorunur = () => document.visibilityState !== 'hidden' && masaAcik();
+
+/** ms kadar bekler; duraklatilmisken ya da sayfa gizliyken sure islemez. Kesilirse false. */
+function bekle(ms) {
+    const n = nesil;
+    return new Promise(r => {
+        let kalan = ms, son = performance.now();
+        const tik = () => {
+            if (n !== nesil) return r(false);
+            const t = performance.now();
+            if (!durdu && gorunur()) kalan -= (t - son) * hiz;
+            son = t;
+            if (kalan <= 0) return r(true);
+            setTimeout(tik, Math.max(16, Math.min(120, kalan / hiz)));
+        };
+        setTimeout(tik, Math.max(16, Math.min(120, ms / hiz)));
+    });
+}
+
+// ---------------------------------------------------------------- sayfa
+function kur() {
+    const kok = document.getElementById('yuvarlak-masa');
+    kok.textContent = '';
+    const sahne = D.sahne = el('section', 'masa-sahne');
+    sahne.setAttribute('aria-label', 'Yuvarlak masa');
+    D.tuval = el('canvas');
+    D.tuval.setAttribute('aria-hidden', 'true');
+    D.etiketler = el('div', 'masa-etiketler');
+    D.etiket = {};
+    for (const id of SIRA) {
+        const t = el('div', 'masa-etiket');
+        t.style.setProperty('--renk', AJAN[id].renk);
+        D.etiket[id] = { kap: t, rol: el('small', '', AJAN[id].rol), ad: el('b', '', AJAN[id].ad) };
+        t.append(el('i'), D.etiket[id].ad, D.etiket[id].rol);
+        D.etiketler.append(t);
+    }
+    D.gundem = el('div', 'masa-gundem');
+    D.balon = el('div', 'masa-balon');
+    D.balon.setAttribute('aria-hidden', 'true');                // ayni metin tutanakta yazili
+    const ust = el('div', 'ust');
+    D.balonKim = el('b', 'kim');
+    D.balonRol = el('span', 'rol');
+    D.balonTon = el('em', 'ton');
+    ust.append(D.balonKim, D.balonRol, D.balonTon);
+    const govde = el('span', 'govde');
+    D.balonTam = el('span', 'tam');
+    D.balonYazi = el('span', 'yazilan');
+    govde.append(D.balonTam, D.balonYazi);
+    D.balon.append(ust, govde);
+    D.muhur = el('div', 'masa-muhur');
+    D.muhurAd = el('b');
+    D.muhurAlt = el('small');
+    D.muhur.append(D.muhurAd, D.muhurAlt);
+    D.not = el('div', 'masa-not');
+    D.not.hidden = true;
+    D.canli = el('p', 'masa-canli');
+    D.canli.setAttribute('aria-live', 'polite');
+    sahne.append(D.tuval, D.etiketler, D.gundem, D.balon, D.muhur, D.not, D.canli);
+
+    const yan = el('aside', 'masa-yan');
+    const sek = el('div', 'masa-sekme');
+    sek.setAttribute('role', 'tablist');
+    D.sekme = {};
+    D.bolum = {};
+    D.icerik = el('div', 'masa-icerik');
+    for (const [k, baslik] of [['tutanak', 'Tutanak'], ['defter', 'Karar defteri'], ['haber', 'Haberler']]) {
+        const b = el('button', '', baslik);
+        b.type = 'button';
+        b.id = 'masa-sekme-' + k;
+        b.setAttribute('role', 'tab');
+        b.addEventListener('click', () => bolumAc(k));
+        sek.append(b);
+        D.sekme[k] = b;
+        const g = el(k === 'haber' ? 'div' : 'ol', 'masa-bolum masa-' + k);
+        g.setAttribute('role', 'tabpanel');
+        g.setAttribute('aria-labelledby', b.id);
+        D.bolum[k] = g;
+        D.icerik.append(g);
+    }
+    D.bolum.tutanak.append(el('li', 'masa-bos', 'Konuşmalar burada yazıya dökülür.'));
+    D.bolum.defter.append(el('li', 'masa-bos', 'Kayıt bekleniyor.'));
+    D.bolum.haber.append(el('p', 'masa-bos', 'Haberler bekleniyor.'));
+    const bilgi = el('p', 'masa-bilgi');
+    bilgi.append('Ajanlar gerçek verilerle (Binance mumları, haber siteleri, forumlar) kurala göre konuşur; dil modeli bağlı değil. ',
+        el('b', '', 'Onayı şart:'), ' coinin uzmanı (yön ve zamanlama) ve Mert (kasa). ',
+        el('b', '', 'Danışman:'), ' Duru, Mert\'in piyasa yorumu ve diğer uzmanlar. Oyları kaydedilir, kararı değiştirmez.');
+    yan.append(sek, D.icerik, bilgi);
+    kok.append(sahne, yan);
+    bolumAc('tutanak');
+}
+
+function bolumAc(k) {
+    for (const [x, b] of Object.entries(D.sekme)) {
+        b.setAttribute('aria-selected', String(x === k));
+        b.tabIndex = x === k ? 0 : -1;
+        D.bolum[x].hidden = x !== k;
+    }
+    D.icerik.scrollTop = k === 'tutanak' ? D.icerik.scrollHeight : 0;
+}
+
+function dugmeler() {
+    const kap = document.getElementById('masaDugmeler');
+    if (!kap) return;
+    kap.textContent = '';
+    const yap = (isaretci, yazi, baslik, fn) => {
+        const b = el('button', '', isaretci);
+        b.type = 'button';
+        b.title = baslik;
+        b.setAttribute('aria-label', baslik);
+        if (yazi) b.append(el('span', '', yazi));
+        b.addEventListener('click', fn);
+        kap.append(b);
+        return b;
+    };
+    yap('−', '', 'Uzaklaş', () => S && S.yakinlas(1 / 1.2));
+    yap('+', '', 'Yakınlaş', () => S && S.yakinlas(1.2));
+    D.don = yap('↻', 'Döndür', 'Masanın etrafında dön', () => {
+        const a = D.don.getAttribute('aria-pressed') !== 'true';
+        D.don.setAttribute('aria-pressed', String(a));
+        if (S) S.don(a);
+    });
+    D.don.setAttribute('aria-pressed', 'false');
+    D.oynat = yap('⏸', 'Durdur', 'Konuşmayı durdur', () => oynatDegis(!durdu));
+    yap('⏭', 'Sonraki', 'Sonraki coine geç', sonraki);
+}
+
+function oynatDegis(dur) {
+    durdu = dur;
+    D.oynat.firstChild.textContent = dur ? '▶' : '⏸';
+    D.oynat.lastChild.textContent = dur ? 'Oynat' : 'Durdur';
+    D.oynat.title = dur ? 'Konuşmayı sürdür' : 'Konuşmayı durdur';
+    D.oynat.setAttribute('aria-label', D.oynat.title);
+}
+
+function sekme() {
+    const acik = masaAcik();
+    for (const a of document.querySelectorAll('.sekmeler [data-sayfa]')) {
+        const s = (a.dataset.sayfa === 'masa') === acik;
+        a.classList.toggle('secili', s);
+        if (s) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    }
+    if (acik) {
+        scrollTo(0, 0);
+        if (!kuruldu) baslat();
+        boyAyarla();
+    } else {
+        scrollTo(0, panelY);
+    }
+    if (S) S.calistir(gorunur());
+}
+
+function boyAyarla() {
+    const kok = document.getElementById('yuvarlak-masa');
+    if (!kok || !masaAcik()) return;
+    const ust = kok.getBoundingClientRect().top + scrollY;
+    kok.style.setProperty('--masa-boy', Math.max(540, Math.round(innerHeight - ust - 14)) + 'px');
+}
+
+function olcu() {
+    W = D.sahne.clientWidth || 1;
+    H = D.sahne.clientHeight || 1;
+    altyazi = W < 640;
+    D.sahne.classList.toggle('dar', W < 760);
+    D.balon.classList.toggle('altyazi', altyazi);
+    if (S) S.boyutla(W, H);
+    balonOlc();
+    yerlestir();
+}
+
+function balonOlc() {
+    balonW = D.balon.offsetWidth;
+    balonH = D.balon.offsetHeight;
+}
+
+/** Isim etiketleri ve konusma balonu ajanlarin basinin ustunde (her cizilen karede). */
+function yerlestir() {
+    kareSay++;
+    if (!S || !D.sahne) return;
+    for (const id of SIRA) {
+        const p = S.nerede(id), t = D.etiket[id].kap;
+        if (!p) continue;
+        t.style.visibility = p.x < -30 || p.x > W + 30 || p.y < 24 || p.y > H + 30 ? 'hidden' : '';
+        t.style.transform = 'translate(' + p.x.toFixed(1) + 'px,' + p.y.toFixed(1) + 'px) translate(-50%,-100%)';
+    }
+    if (!konusan || altyazi) return;
+    const p = S.nerede(konusan);
+    if (!p) return;
+    const x = Math.max(8, Math.min(W - balonW - 8, p.x - balonW / 2));
+    const y = Math.max(60, Math.min(H - balonH - 76, p.y - 50 - balonH));
+    D.balon.style.transform = 'translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)';
+    D.balon.style.setProperty('--kuyruk', Math.max(18, Math.min(balonW - 18, p.x - x)).toFixed(1) + 'px');
+}
+
+function suruklemeKur() {
+    if (duz) return;
+    let x = 0, y = 0, id = null;
+    D.tuval.addEventListener('pointerdown', e => {
+        id = e.pointerId;
+        x = e.clientX;
+        y = e.clientY;
+        D.tuval.setPointerCapture(id);
+    });
+    D.tuval.addEventListener('pointermove', e => {
+        if (e.pointerId !== id) return;
+        S.cevir(e.clientX - x, e.clientY - y);
+        x = e.clientX;
+        y = e.clientY;
+    });
+    const bitir = e => { if (e.pointerId === id) id = null; };
+    D.tuval.addEventListener('pointerup', bitir);
+    D.tuval.addEventListener('pointercancel', bitir);
+    D.tuval.addEventListener('wheel', e => {
+        if (innerWidth <= 1100) return;                           // dar ekranda sayfa kaysin
+        e.preventDefault();
+        S.yakinlas(e.deltaY < 0 ? 1.1 : 1 / 1.1);
+    }, { passive: false });
+}
+
+// ---------------------------------------------------------------- 3B cizilemezse
+function duzSahne(kap) {
+    kap.classList.add('duz');
+    const masa = el('div', 'duz-masa'), ekran = el('div', 'duz-ekran', 'Yuvarlak masa');
+    masa.append(ekran);
+    kap.insertBefore(masa, D.etiketler);
+    const ACI = { elif: 0, baran: 60, duru: 120, hasan: 180, mert: 240, kerem: 300 }, koltuk = {};
+    for (const id of SIRA) {
+        koltuk[id] = el('div', 'duz-koltuk', AJAN[id].ad[0]);
+        koltuk[id].style.setProperty('--renk', AJAN[id].renk);
+        kap.insertBefore(koltuk[id], D.etiketler);
+    }
+    const yer = id => {
+        const a = ACI[id] * Math.PI / 180, r = Math.min(W * .36, H * .5);
+        return { x: W / 2 + Math.sin(a) * r, y: H * .56 + Math.cos(a) * r * .62 };
+    };
+    return {
+        ac: () => Promise.resolve(), calistir() {}, ekran() {}, panoCiz() {}, yakinlas() {}, don() {}, cevir() {}, oy() {},
+        boyutla() {
+            for (const id of SIRA) {
+                const p = yer(id);
+                koltuk[id].style.transform = 'translate(' + p.x + 'px,' + p.y + 'px)';
+            }
+        },
+        konus(id) { for (const k of SIRA) koltuk[k].classList.toggle('konusuyor', k === id); },
+        sus() { for (const k of SIRA) koltuk[k].classList.remove('konusuyor'); },
+        karar: () => new Promise(r => setTimeout(r, 500)),
+        coin(o) {
+            ekran.textContent = (o.ad || '') + '  ' + (o.fiyat || '');
+            ekran.style.setProperty('--k', o.cerceve || o.renk || '#7ee7ff');
+        },
+        nerede(id) { const p = yer(id); return { x: p.x, y: p.y - 30 }; },
+        bilgi: () => ({ duz: true })
+    };
+}
+
+// ---------------------------------------------------------------- baslangic
+async function baslat() {
+    kuruldu = true;
+    kur();
+    dugmeler();
+    try {
+        if (!window.WebGLRenderingContext) throw new Error('WebGL yok');
+        araclar = await import('/assets/masa3d.js?v=' + SURUM);
+        S = araclar.sahneKur(D.tuval, SIRA.map(id => ({ id, renk: AJAN[id].renk })), { sakin: SAKIN, kare: yerlestir });
+    } catch (e) {
+        console.info('[masa] 3B sahne kurulamadı, düz görünüm:', e && e.message);
+        araclar = null;
+        duz = true;
+        D.tuval.remove();
+        S = duzSahne(D.sahne);
+    }
+    olcu();
+    new ResizeObserver(olcu).observe(D.sahne);
+    addEventListener('resize', boyAyarla);
+    suruklemeKur();
+    S.calistir(gorunur());
+    if (duz) setInterval(() => { if (gorunur()) yerlestir(); }, 200);
+    S.coin({ ad: 'MASA', renk: '#7ee7ff', fiyat: '', alt: 'Veri bekleniyor', closes: [] });
+    tazele();
+    setInterval(tazele, 2000);
+    akis();
+}
+
+// ---------------------------------------------------------------- konusma akisi
+async function akis() {
+    for (;;) {
+        const n = nesil;
+        try {
+            const c = council(), ss = c ? oturumlar(c) : [];
+            if (!ss.length) {
+                bosGoster();
+                await bekle(1500);
+                continue;
+            }
+            D.not.hidden = true;
+            const slot = turSaati(c);
+            gundemCiz(ss);
+            if (!acildi) {
+                acildi = true;
+                await acilis(ss, slot);
+                if (n !== nesil) continue;
+            }
+            let i = 0;
+            if (hedef) {
+                i = Math.max(0, ss.findIndex(s => s.sym === hedef));
+                hedef = null;
+            }
+            let kesildi = false;
+            for (; i < ss.length; i++) {
+                if (!(await oturum(ss[i], i, ss, slot))) { kesildi = true; break; }
+                if (turSaati(council()) !== slot) break;                // yeni mum geldi
+            }
+            if (kesildi || n !== nesil) continue;
+            await turSonu(slot);
+        } catch (e) {
+            console.warn('[masa]', e);
+            await bekle(3000);
+        }
+    }
+}
+
+function kes() {
+    nesil++;
+    konusan = null;
+    S.sus();
+    D.balon.classList.remove('acik');
+    D.muhur.classList.remove('goster');
+    for (const id of SIRA) D.etiket[id].kap.classList.remove('konusuyor');
+    oylariSil();
+}
+
+function sonraki() {
+    const ss = council() ? oturumlar(council()) : [];
+    if (!ss.length) return;
+    const i = ss.findIndex(s => s.sym === simdi);
+    hedef = ss[(i + 1) % ss.length].sym;
+    if (durdu) oynatDegis(false);
+    kes();
+}
+
+async function acilis(ss, slot) {
+    await Promise.race([S.ac(), bekle(6500)]);
+    tutanakBaslik('Açılış · saat ' + saat(slot) + ' mumu');
+    const eski = Date.now() - slot > 40 * 60 * 1000;
+    await soyle('hasan', null, 'Masa toplandı. Gündemde ' + ss.length + ' coin var: ' + ss.map(s => s.s).join(', ') + '. ' +
+        (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir.'
+            : 'Saat ' + saat(slot) + ' mumunun kayıtlarını tek tek okuyoruz.'), '');
+}
+
+async function oturum(s, i, ss, slot) {
+    const n = nesil;
+    simdi = s.sym;
+    gundemSec(s.sym);
+    D.tur && (D.tur.textContent = 'Saat ' + saat(slot) + ' mumu · ' + (i + 1) + '/' + ss.length);
+    coinGoster(s);
+    ekranlar(s, ss);
+    tutanakBaslik(s.s + ' · saat ' + saat(s.t) + ' mumu');
+    oylariSil();
+    const konustu = new Set();
+    for (const [kim, metin, ton] of s.lines) {
+        if (!AJAN[kim] || typeof metin !== 'string') continue;
+        if (ton === '!') {                                          // susanlar da oyunu gosterir
+            for (const id of SIRA) if (id !== 'hasan' && !konustu.has(id)) oyGoster(id, s.votes);
+        }
+        const kime = kim === 'hasan' ? (ton === '!' ? null : s.by) : UZMAN.includes(kim) && kim !== s.by ? s.by : 'hasan';
+        if (!(await soyle(kim, kime, metin, ton))) return false;
+        if (!konustu.has(kim) && (kim !== 'hasan' || ton === '!')) {
+            konustu.add(kim);
+            oyGoster(kim, s.votes);
+        }
+    }
+    const k = KARAR[s.act] || KARAR.girme;
+    coinGoster(s, k.renk);
+    await Promise.race([S.karar(s.act in KARAR ? s.act : 'girme'), bekle(2600)]);
+    if (n !== nesil) return false;
+    D.muhur.style.setProperty('--renk', k.renk);
+    D.muhurAd.textContent = k.ad;
+    D.muhurAlt.textContent = s.s + (s.act === 'gir' ? ' · ' + yonAd(s.side) : s.act === 'tut' ? ' · ' + yonAd(s.side) + ' açık kalıyor'
+        : s.act === 'kapat' ? ' · yön döndü' : ' · bekleniyor');
+    D.muhur.classList.remove('goster');
+    void D.muhur.offsetWidth;
+    D.muhur.classList.add('goster');
+    D.canli.textContent = s.s + ': ' + k.ad + '.';
+    if (!(await bekle(SAKIN ? 3600 : 3000))) return false;
+    D.muhur.classList.remove('goster');
+    D.balon.classList.remove('acik');
+    konusan = null;
+    oylariSil();
+    coinGoster(s);
+    return bekle(700);
+}
+
+async function turSonu(slot) {
+    simdi = null;
+    gundemSec(null);
+    const sonra = slot + M15, eski = Date.now() - slot > 40 * 60 * 1000;
+    const metin = eski ? 'Tur bitti. Yeni kayıt gelmedi (son kayıt saat ' + saat(slot) + '). Bot çalışınca masa her 15 dakikada yeniden toplanır.'
+        : 'Tur bitti. Sıradaki değerlendirme saat ' + saat(sonra) + ' mumu kapanınca; o zamana kadar kayıtları yeniden okuyoruz.';
+    tutanakBaslik('Ara');
+    if (!(await soyle('hasan', null, metin, ''))) return;
+    D.balon.classList.remove('acik');
+    konusan = null;
+    for (let k = 0; k < 12; k++) {
+        if (!(await bekle(1000))) return;
+        if (turSaati(council()) !== slot) return;
+    }
+}
+
+async function soyle(kim, kime, metin, ton) {
+    konusan = kim;
+    S.konus(kim, kime);
+    for (const id of SIRA) D.etiket[id].kap.classList.toggle('konusuyor', id === kim);
+    D.balon.style.setProperty('--renk', AJAN[kim].renk);
+    D.balon.dataset.ton = ton || '';
+    D.balonKim.textContent = ad(kim);
+    D.balonRol.textContent = D.etiket[kim].rol.textContent;
+    D.balonTon.textContent = TON_AD[ton] || '';
+    D.balonTam.textContent = metin;
+    D.balonYazi.textContent = '';
+    balonOlc();
+    D.balon.classList.add('acik');
+    yerlestir();
+    let tamam = true;
+    if (SAKIN) D.balonYazi.textContent = metin;
+    else {
+        for (let k = 2; k < metin.length && tamam; k += 2) {
+            D.balonYazi.textContent = metin.slice(0, k);
+            tamam = await bekle(42);
+        }
+        if (tamam) D.balonYazi.textContent = metin;
+    }
+    S.sus();
+    if (!tamam) return false;
+    tutanakSatir(kim, metin, ton);
+    const ok = await bekle((SAKIN ? 2200 : 1000) + metin.length * 17);
+    D.etiket[kim].kap.classList.remove('konusuyor');
+    return ok;
+}
+
+function oyGoster(id, votes) {
+    if (!votes || !(id in votes)) return;
+    const v = +votes[id];
+    S.oy(id, v);
+    D.etiket[id].kap.dataset.oy = v > 0 ? '1' : v < 0 ? '-1' : '0';
+}
+
+function oylariSil() {
+    for (const id of SIRA) {
+        if (S) S.oy(id, null);
+        delete D.etiket[id].kap.dataset.oy;
+    }
+}
+
+function bosGoster() {
+    const d = window.__lastState;
+    let m = 'İlk tur bekleniyor: masa her 15 dakikalık mum kapanınca toplanır.';
+    if (!d) m = 'Bot verisi bekleniyor…';
+    else if (!d.dca || d.dca.enabled === false) m = 'DCA botu kapalı olduğu için masa toplanmıyor. Masa, DCA botunun giriş kararlarını verir.';
+    else if (!d.dca.council) m = 'Masa verisi henüz gelmedi. Sunucudaki bot yeni sürümü en geç 1 saat içinde yükler; ilk tur ondan sonraki 15 dakikalık mumda başlar.';
+    D.not.textContent = m;
+    D.not.hidden = false;
+}
+
+// ---------------------------------------------------------------- sahnedeki ekranlar
+function coinGoster(s, cerceve) {
+    const cl = (s.closes || []).map(Number).filter(v => v > 0);
+    const fark = cl.length > 1 ? (cl[cl.length - 1] / cl[0] - 1) * 100 : null;
+    S.coin({
+        ad: s.s, renk: COIN_RENK[s.s] || '#7ee7ff', cerceve, closes: cl, fiyat: fiyat(canliFiyat(s.sym) || s.px) + '$',
+        fark: fark === null ? '' : Math.max(1, Math.round(cl.length / 4)) + ' saatte ' + yuzde(fark),
+        alt: 'RSI ' + sayi(s.rsi, 0) + '  ·  Uzman: ' + ad(s.by)
+    });
+}
+
+function ekranlar(s, ss) {
+    if (!araclar) return;
+    const { grafikCiz, yuvar } = araclar, sec = {};
+    for (const x of ss) if (!sec[x.by] || x.sym === s.sym) sec[x.by] = x;
+    for (const id of UZMAN) {
+        const x = sec[id];
+        S.ekran(id, (c, w, h) => {
+            c.fillStyle = '#0b1024';
+            c.fillRect(0, 0, w, h);
+            if (!x) return;
+            const r = COIN_RENK[x.s] || '#4dff9e';
+            c.fillStyle = r;
+            c.font = '800 34px "Segoe UI", sans-serif';
+            c.fillText(x.s, 14, 40);
+            grafikCiz(c, (x.closes || []).map(Number), 14, 56, w - 28, h - 70, r, 5);
+        });
+    }
+    S.ekran('hasan', (c, w, h) => {
+        c.fillStyle = '#f4efe4';
+        c.fillRect(0, 0, w, h);
+        ss.slice(0, 6).forEach((x, i) => {
+            const k = KARAR[x.act] || KARAR.girme;
+            c.fillStyle = x.sym === s.sym ? '#1c1f2c' : '#7c7466';
+            c.font = '700 21px "Segoe UI", sans-serif';
+            c.fillText(x.s, 18, 30 + i * 24);
+            c.fillStyle = k.renk;
+            yuvar(c, 104, 15 + i * 24, 120, 17, 8);
+            c.fill();
+        });
+    });
+    const st = window.__lastState || {}, dca = st.dca || {}, cap = +dca.cap_usd || 0, top = +dca.total_notional || 0;
+    S.ekran('mert', (c, w, h) => {
+        c.fillStyle = '#0f2a28';
+        c.fillRect(0, 0, w, h);
+        c.fillStyle = '#4fd1bd';
+        c.font = '800 30px "Segoe UI", sans-serif';
+        c.fillText(sayi(dca.equity || 0, 0) + '$', 16, 44);
+        c.fillStyle = 'rgba(255,255,255,.15)';
+        yuvar(c, 16, 70, w - 32, 26, 12);
+        c.fill();
+        c.fillStyle = top > cap * .8 ? '#ff9f43' : '#4fd1bd';
+        yuvar(c, 16, 70, Math.max(14, (w - 32) * Math.min(1, cap ? top / cap : 0)), 26, 12);
+        c.fill();
+    });
+    const f = (council() || {}).feed || {};
+    S.ekran('duru', (c, w, h) => {
+        c.fillStyle = '#f7f1fa';
+        c.fillRect(0, 0, w, h);
+        (f.heads || []).slice(0, 6).forEach((x, i) => {
+            c.fillStyle = x.m > 0 ? '#2f9e66' : x.m < 0 ? '#d4483b' : '#9a8fa3';
+            yuvar(c, 14, 16 + i * 23, 12, 12, 6);
+            c.fill();
+            c.fillStyle = '#5b4d63';
+            yuvar(c, 34, 18 + i * 23, (w - 52) * (.45 + ((x.t || '').length % 7) / 12), 8, 4);
+            c.fill();
+        });
+    });
+}
+
+function panolar(c) {
+    if (!araclar) return;
+    const st = window.__lastState || {}, dca = st.dca || {}, f = c.feed || {}, ss = oturumlar(c);
+    const imza = turSaati(c) + ':' + (f.ts || 0) + ':' + Math.round(+dca.equity || 0) + ':' + Math.round(+dca.total_notional || 0);
+    if (imza === imzaPano) return;
+    imzaPano = imza;
+    const { grafikCiz, yuvar } = araclar;
+    const zemin = (k, w, h, baslik, renk) => {
+        k.fillStyle = '#121729';
+        k.fillRect(0, 0, w, h);
+        k.fillStyle = renk;
+        k.fillRect(0, 0, w, 8);
+        k.fillStyle = '#fff';
+        k.font = '700 40px Georgia, serif';
+        k.fillText(baslik, 26, 62);
+    };
+    S.panoCiz('duru', (k, w, h) => {
+        zemin(k, w, h, 'HABERLER', AJAN.duru.renk);
+        if (f.fng !== null && f.fng !== undefined) {
+            k.font = '800 92px "Segoe UI", sans-serif';
+            k.fillStyle = f.fng <= 44 ? '#ff8a7a' : f.fng >= 56 ? '#6ee7a5' : '#ffe08a';
+            k.fillText(String(f.fng), 26, 178);
+            k.font = '600 30px "Segoe UI", sans-serif';
+            k.fillStyle = '#cfd8e3';
+            k.fillText('korku endeksi', 170, 136);
+            k.fillText(korku(f.fng), 170, 174);
+        }
+        k.font = '500 26px "Segoe UI", sans-serif';
+        k.fillStyle = '#9aa8b8';
+        k.fillText(f.ts ? (f.ok + '/' + f.all + ' kaynak · ' + saat(f.ts)) : 'kaynaklar bekleniyor', 26, h - 34);
+    });
+    S.panoCiz('mert', (k, w, h) => {
+        zemin(k, w, h, 'KASA', AJAN.mert.renk);
+        k.font = '800 70px "Segoe UI", sans-serif';
+        k.fillStyle = '#fff';
+        k.fillText(sayi(dca.equity || 0, 2) + '$', 26, 150);
+        const cap = +dca.cap_usd || 0, top = +dca.total_notional || 0;
+        k.fillStyle = 'rgba(255,255,255,.12)';
+        yuvar(k, 26, 186, w - 52, 30, 15);
+        k.fill();
+        k.fillStyle = top > cap * .8 ? '#ff9f43' : AJAN.mert.renk;
+        yuvar(k, 26, 186, Math.max(30, (w - 52) * Math.min(1, cap ? top / cap : 0)), 30, 15);
+        k.fill();
+        k.font = '500 26px "Segoe UI", sans-serif';
+        k.fillStyle = '#9aa8b8';
+        k.fillText('pozisyon ' + sayi(top, 0) + '$ / sınır ' + sayi(cap, 0) + '$', 26, h - 34);
+    });
+    for (const id of ['kerem', 'baran']) {
+        const benim = ss.filter(x => x.by === id).slice(0, 2);
+        S.panoCiz(id, (k, w, h) => {
+            zemin(k, w, h, ad(id).toUpperCase(), AJAN[id].renk);
+            benim.forEach((x, i) => {
+                const y = 92 + i * 108, r = COIN_RENK[x.s] || '#7ee7ff', kr = KARAR[x.act] || KARAR.girme;
+                k.font = '800 30px "Segoe UI", sans-serif';
+                k.fillStyle = r;
+                k.fillText(x.s, 26, y + 34);
+                k.fillStyle = kr.renk;
+                k.font = '700 20px "Segoe UI", sans-serif';
+                k.fillText(kisaKarar(x), 26, y + 64);
+                grafikCiz(k, (x.closes || []).map(Number), 170, y + 6, w - 200, 76, r, 5);
+            });
+        });
+    }
+}
+
+// ---------------------------------------------------------------- yan panel
+function gundemCiz(ss) {
+    const imza = ss.map(s => s.sym + s.act + s.side + s.t).join('|');
+    if (D.gundem.dataset.imza === imza) return;
+    D.gundem.dataset.imza = imza;
+    D.gundem.textContent = '';
+    D.chip = {};
+    for (const s of ss) {
+        const k = KARAR[s.act] || KARAR.girme, b = el('button');
+        b.type = 'button';
+        b.style.setProperty('--k', k.renk);
+        b.append(el('b', '', s.s), el('span', '', kisaKarar(s)));
+        b.title = s.s + ': ' + k.ad + ' · uzman ' + ad(s.by) + ' · konuşmayı dinle';
+        b.addEventListener('click', () => {
+            hedef = s.sym;
+            if (durdu) oynatDegis(false);
+            kes();
+        });
+        D.gundem.append(b);
+        D.chip[s.sym] = b;
+    }
+    D.tur = el('span', 'masa-tur');
+    D.gundem.append(D.tur);
+    gundemSec(simdi);
+}
+
+function gundemSec(sym) {
+    for (const [k, b] of Object.entries(D.chip || {})) {
+        b.classList.toggle('simdi', k === sym);
+        if (k === sym) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    }
+    if (!sym && D.tur) D.tur.textContent = '';
+}
+
+function altta() {
+    return D.icerik.scrollHeight - D.icerik.scrollTop - D.icerik.clientHeight < 60;
+}
+
+function tutanakEkle(li) {
+    const k = D.bolum.tutanak, kay = !D.bolum.tutanak.hidden && altta();
+    const bos = k.querySelector('.masa-bos');
+    if (bos) bos.remove();
+    k.append(li);
+    while (k.children.length > 90) k.firstChild.remove();
+    if (kay) D.icerik.scrollTop = D.icerik.scrollHeight;
+}
+
+function tutanakBaslik(metin) {
+    tutanakEkle(el('li', 'oturum', metin));
+}
+
+function tutanakSatir(kim, metin, ton) {
+    const li = el('li', ton === '!' ? 'karar' : '');
+    li.style.setProperty('--renk', AJAN[kim].renk);
+    li.dataset.ton = ton || '';
+    li.append(el('span', 'kim', ad(kim)), el('span', 'rol', D.etiket[kim].rol.textContent));
+    if (TON_AD[ton] && ton !== '!') li.append(el('span', 'ton', TON_AD[ton]));
+    li.append(el('p', '', metin));
+    tutanakEkle(li);
+}
+
+function defterCiz(ledger) {
+    const k = D.bolum.defter;
+    k.textContent = '';
+    if (!ledger.length) {
+        k.append(el('li', 'masa-bos', 'Henüz kayıt yok. Girilen işlemler, sinyal olup girilmeyenler, ek emirler ve kapanışlar burada görünür.'));
+        return;
+    }
+    for (const x of ledger) {
+        const li = el('li');
+        li.dataset.k = x.k;
+        const yn = yonAd(x.d), b = el('b'), alt = el('small');
+        if (x.k === 'gir') {
+            b.textContent = x.s + ' ' + yn + ' girildi';
+            alt.textContent = sayi(x.u) + '$ · fiyat ' + fiyat(x.p);
+        } else if (x.k === 'girme') {
+            b.textContent = x.s + ' ' + yn + ' sinyali, girilmedi';
+            alt.textContent = (x.x || '') + (x.c > 1 ? ' · ' + x.c + ' mum üst üste' : '');
+        } else if (x.k === 'ek') {
+            b.textContent = x.s + ' ' + Math.max(1, (x.c || 2) - 1) + '. ek emir doldu';
+            alt.textContent = 'fiyat ' + fiyat(x.p) + ' · ortalama yaklaştı';
+        } else if (x.k === 'kapandi') {
+            const net = +x.n || 0;
+            b.textContent = x.s + ' ' + yn + ' kapandı';
+            alt.append((x.x || '') + ' · ' + (x.c || 1) + ' emir · net ');
+            alt.append(el('span', net >= 0 ? 'art' : 'eks', (net >= 0 ? '+' : '−') + sayi(Math.abs(net)) + '$'));
+        } else {
+            b.textContent = x.s + ' ilk emir dolmadı';
+            alt.textContent = 'işlem iptal edildi';
+        }
+        li.append(el('time', '', zamanYaz(x.t)), b, alt);
+        k.append(li);
+    }
+}
+
+function haberCiz(f) {
+    const k = D.bolum.haber;
+    k.textContent = '';
+    if (!f || !f.ts) {
+        k.append(el('p', 'masa-bos', 'Haber toplayıcı henüz bir tur tamamlamadı (bot açılınca 10 dakikada bir okur).'));
+        return;
+    }
+    const olc = el('div', 'masa-olcu');
+    const kutu = (b, v) => { const d = el('div'); d.append(el('small', '', b), el('b', '', v)); olc.append(d); };
+    kutu('Korku endeksi', f.fng === null || f.fng === undefined ? '-' : f.fng + ' · ' + korku(f.fng));
+    kutu('Kaynak', (f.ok || 0) + '/' + (f.all || 0) + ' · ' + saat(f.ts));
+    kutu('BTC yönü', yon(f.btc));
+    kutu('ETH yönü', yon(f.eth));
+    k.append(olc);
+    if (f.alert && f.alert.t) k.append(baslikSatir(f.alert, 'uyari'));
+    const coins = Object.entries(f.coins || {});
+    if (coins.length) {
+        const t = el('table', 'masa-coinler'), ust = el('tr');
+        for (const h of ['Coin', 'Haber +/−', 'Forum +/−', 'Long hesap']) ust.append(el('th', '', h));
+        t.append(ust);
+        for (const [c, x] of coins) {
+            const r = el('tr');
+            r.append(el('td', '', c), el('td', '', (x.news || 0) + ' (' + (x.pos || 0) + '/' + (x.neg || 0) + ')'),
+                el('td', '', x.forum_ts ? (x.bull || 0) + '/' + (x.bear || 0) : '-'),
+                el('td', '', x.long_pct ? '%' + sayi(x.long_pct, 0) : '-'));
+            t.append(r);
+        }
+        k.append(t);
+    }
+    k.append(el('p', 'masa-ara', 'Son başlıklar'));
+    for (const h of f.heads || []) if (h && h.t) k.append(baslikSatir(h));
+    const konu = coins.map(([c, x]) => x.topic && x.topic.t ? x.topic : null).filter(Boolean);
+    if (konu.length) {
+        k.append(el('p', 'masa-ara', 'Resmî forumlarda son konular'));
+        for (const h of konu) k.append(baslikSatir(h));
+    }
+}
+
+function baslikSatir(h, cls) {
+    const d = el('div', 'masa-baslik' + (cls ? ' ' + cls : ''));
+    d.dataset.m = h.m > 0 ? '+' : h.m < 0 ? '-' : '';
+    let t;
+    if (guvenli(h.u)) {
+        t = el('a', '', h.t);
+        t.href = h.u;
+        t.target = '_blank';
+        t.rel = 'noopener noreferrer';
+    } else t = el('span', '', h.t);
+    d.append(t, el('small', '', (h.s || '') + (h.ts ? ' · ' + once(h.ts) : '') + (h.c && h.c.length ? ' · ' + h.c.join(', ') : '')));
+    return d;
+}
+
+function tazele() {
+    const c = council();
+    if (!c || !D.bolum) return;
+    const l = Array.isArray(c.ledger) ? c.ledger : [];
+    const d = l.length ? l[0].id + ':' + l[0].t + ':' + l.length : '0';
+    if (d !== imzaDefter) {
+        imzaDefter = d;
+        defterCiz(l);
+    }
+    const f = c.feed || {};
+    if ((f.ts || 0) !== imzaHaber) {
+        imzaHaber = f.ts || 0;
+        haberCiz(f);
+    }
+    panolar(c);
+}
+
+// ---------------------------------------------------------------- calistir
+try {
+    addEventListener('hashchange', sekme);
+    addEventListener('scroll', () => { if (!masaAcik()) panelY = scrollY; }, { passive: true });
+    document.addEventListener('visibilitychange', () => { if (S) S.calistir(gorunur()); });
+    window.__masa = {                                           // tarayici testleri icin (yalniz okur; hiz: oynatma hizi)
+        hiz: x => { hiz = Math.max(.25, Math.min(20, +x || 1)); },
+        yer: id => S && S.nerede(id),
+        resim: () => S && S.resim ? S.resim() : null,
+        durum: () => ({
+            kuruldu, hazir: !!S, duz, acildi, durdu, konusan, simdi, kare: kareSay, balon: D.balonYazi ? D.balonYazi.textContent : '',
+            bilgi: S && S.bilgi ? S.bilgi() : null
+        })
+    };
+    sekme();
+} catch (e) {
+    console.warn('[masa] başlatılamadı', e);
+}

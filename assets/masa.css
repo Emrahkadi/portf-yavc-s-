@@ -1,0 +1,239 @@
+/* Yuvarlak Masa (2. sayfa) ve alttaki sekme cubugu.
+   1. sayfanin hicbir ogesinin yerini degistirmez: masa acikken 1. sayfa yalniz gizlenir
+   (boyutu korunur, grafik yeniden cizilmez), sekme cubugu sabit konumludur. */
+html.masa-acik body > .grid { height: 0; margin: 0; padding: 0; border: 0; overflow: hidden; visibility: hidden; }
+html:not(.masa-acik) #yuvarlak-masa { display: none; }
+html:not(.masa-acik) body { padding-bottom: 84px; }      /* son kart sekme cubugunun altinda kalmasin */
+
+/* ---------------------------------------------------------------- sekme cubugu */
+.sekmeler {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 900;
+    display: flex; align-items: center; gap: 3px; padding: 5px; max-width: calc(100vw - 16px);
+    border-radius: 999px; background: rgba(13, 16, 30, .9); border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.sekmeler a, .sekmeler button {
+    display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 999px;
+    border: 0; background: transparent; color: #dfe9f2; font: 600 13px/1 'Segoe UI', system-ui, sans-serif;
+    text-decoration: none; white-space: nowrap; cursor: pointer; transition: background .15s, color .15s;
+}
+.sekmeler a:hover, .sekmeler button:hover { background: rgba(255, 255, 255, .08); }
+.sekmeler a:focus-visible, .sekmeler button:focus-visible, .masa-gundem button:focus-visible, .masa-sekme button:focus-visible {
+    outline: 2px solid var(--neon, #4dff9e); outline-offset: 2px;
+}
+.sekmeler a.secili { background: rgba(77, 255, 158, .16); color: var(--neon, #4dff9e); }
+.masa-dugmeler { display: none; align-items: center; gap: 2px; padding-left: 4px; margin-left: 2px; border-left: 1px solid rgba(255, 255, 255, .12); }
+html.masa-acik .masa-dugmeler { display: inline-flex; }
+.masa-dugmeler button { padding: 0 11px; font-size: 14px; }
+.masa-dugmeler button[aria-pressed="true"] { background: rgba(255, 255, 255, .14); color: #fff; }
+.masa-dugmeler button span { font-size: 12px; }
+
+/* ---------------------------------------------------------------- sayfa duzeni */
+#yuvarlak-masa {
+    display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 14px;
+    height: var(--masa-boy, 720px); color: var(--text, #e8fff4);
+}
+.masa-yukleniyor { padding: 40px; color: var(--muted, #8496ab); }
+.masa-sahne {
+    position: relative; min-height: 0; overflow: hidden; border-radius: 18px; background: #234248;
+    border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); user-select: none;
+}
+.masa-sahne canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; display: block;
+    touch-action: pan-y; cursor: grab;
+}
+.masa-sahne canvas:active { cursor: grabbing; }
+.masa-yan {
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-radius: 16px;
+    background: var(--card, rgba(14, 19, 40, .78)); border: 1px solid var(--border, rgba(77, 255, 158, .14));
+}
+
+/* ---------------------------------------------------------------- isim etiketleri */
+.masa-etiketler { position: absolute; inset: 0; pointer-events: none; }
+.masa-etiket {
+    position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 4px 12px 5px; border-radius: 12px; background: rgba(23, 24, 36, .9); color: #fff; white-space: nowrap;
+    border-bottom: 2px solid var(--renk); box-shadow: 0 4px 14px rgba(0, 0, 0, .35); will-change: transform;
+    transition: box-shadow .25s, background .25s;
+}
+.masa-etiket b { font: 700 14px/1.1 Georgia, 'Times New Roman', serif; letter-spacing: .2px; }
+.masa-etiket small { font: 500 10px/1.15 'Segoe UI', system-ui, sans-serif; color: #c7d1dc; }
+.masa-etiket.konusuyor { background: rgba(14, 15, 24, .96); box-shadow: 0 0 0 2px var(--renk), 0 6px 18px rgba(0, 0, 0, .45); }
+.masa-etiket i {
+    position: absolute; top: -5px; right: -5px; width: 13px; height: 13px; border-radius: 50%; display: none;
+    border: 2px solid #171824;
+}
+.masa-etiket[data-oy] i { display: block; }
+.masa-etiket[data-oy="1"] i { background: #35d07f; box-shadow: 0 0 8px #35d07f; }
+.masa-etiket[data-oy="-1"] i { background: #ff5a4d; box-shadow: 0 0 8px #ff5a4d; }
+.masa-etiket[data-oy="0"] i { background: #e8dcc0; }
+.masa-sahne.dar .masa-etiket { padding: 3px 9px 4px; }
+.masa-sahne.dar .masa-etiket b { font-size: 12px; }
+.masa-sahne.dar .masa-etiket small { display: none; }
+
+/* ---------------------------------------------------------------- konusma balonu */
+.masa-balon {
+    position: absolute; left: 0; top: 0; width: max-content; max-width: min(370px, 74%); padding: 9px 14px 11px;
+    border-radius: 14px; background: #fbf8f1; color: #1c1f2c; border-left: 4px solid var(--renk, #ccc);
+    font: 500 14px/1.45 'Segoe UI', system-ui, sans-serif; box-shadow: 0 12px 30px rgba(0, 0, 0, .38);
+    opacity: 0; pointer-events: none; transition: opacity .2s; will-change: transform;
+}
+.masa-balon.acik { opacity: 1; }
+.masa-balon::after {
+    content: ''; position: absolute; left: var(--kuyruk, 50%); bottom: -7px; width: 14px; height: 14px;
+    background: #fbf8f1; transform: translateX(-50%) rotate(45deg); border-radius: 2px;
+}
+.masa-balon .ust { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+.masa-balon .kim { font: 700 13px/1.2 Georgia, serif; color: #1c1f2c; }
+.masa-balon .rol { font-size: 11px; color: #6b7280; }
+.masa-balon .ton { margin-left: auto; font: 700 10px/1 'Segoe UI', sans-serif; letter-spacing: .5px; text-transform: uppercase; font-style: normal; padding: 3px 6px; border-radius: 6px; }
+.masa-balon .ton:empty { display: none; }
+.masa-balon[data-ton="+"] .ton { background: #d9f6e6; color: #127a45; }
+.masa-balon[data-ton="-"] .ton { background: #ffe1dd; color: #b42318; }
+.masa-balon[data-ton="!"] { background: #fff7e0; }
+.masa-balon[data-ton="!"]::after { background: #fff7e0; }
+.masa-balon[data-ton="!"] .ton { background: #f6dc8a; color: #6b4a00; }
+.masa-balon .govde { position: relative; display: block; }
+.masa-balon .tam { visibility: hidden; }
+.masa-balon .yazilan { position: absolute; inset: 0; }
+.masa-balon.altyazi { left: 10px; right: 10px; top: auto; bottom: 74px; width: auto; max-width: none; transform: none !important; }
+.masa-balon.altyazi::after { display: none; }
+
+/* ---------------------------------------------------------------- karar muhru */
+.masa-muhur {
+    position: absolute; left: 50%; top: 40%; z-index: 3; padding: 12px 28px 14px; text-align: center; opacity: 0;
+    transform: translate(-50%, -50%) rotate(-6deg); pointer-events: none; border: 5px solid var(--renk, #fff);
+    border-radius: 16px; background: rgba(9, 12, 26, .74); color: var(--renk, #fff);
+    box-shadow: 0 0 40px rgba(0, 0, 0, .5), inset 0 0 0 2px rgba(255, 255, 255, .06);
+}
+.masa-muhur b { display: block; font: 900 clamp(26px, 4.4vw, 54px)/1 'Segoe UI Black', 'Arial Black', sans-serif; letter-spacing: 3px; }
+.masa-muhur small { display: block; margin-top: 8px; color: #fff; font: 700 clamp(12px, 1.5vw, 17px)/1.25 'Segoe UI', sans-serif; letter-spacing: 1px; }
+.masa-muhur.goster { animation: masa-muhur 3.2s ease forwards; }
+@keyframes masa-muhur {
+    0% { opacity: 0; transform: translate(-50%, -50%) rotate(-6deg) scale(1.8); }
+    10% { opacity: 1; transform: translate(-50%, -50%) rotate(-6deg) scale(.94); }
+    16% { transform: translate(-50%, -50%) rotate(-6deg) scale(1); }
+    85% { opacity: 1; transform: translate(-50%, -50%) rotate(-6deg) scale(1); }
+    100% { opacity: 0; transform: translate(-50%, -50%) rotate(-6deg) scale(1.03); }
+}
+
+/* ---------------------------------------------------------------- gundem, bilgi notu */
+.masa-gundem {
+    position: absolute; left: 12px; right: 12px; top: 12px; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px;
+    align-items: flex-start; pointer-events: none;
+}
+.masa-gundem button {
+    pointer-events: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 62px;
+    padding: 5px 10px 6px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .14); cursor: pointer;
+    background: rgba(13, 17, 32, .8); color: #fff; font: 700 12px/1.1 'Segoe UI', system-ui, sans-serif;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); transition: border-color .2s, background .2s;
+}
+.masa-gundem button span { font-size: 10px; font-weight: 700; letter-spacing: .4px; color: var(--k, #aab); }
+.masa-gundem button.simdi { border-color: var(--k); background: rgba(13, 17, 32, .94); box-shadow: inset 0 0 0 1px var(--k); }
+.masa-tur {
+    margin-left: auto; padding: 6px 11px; border-radius: 10px; background: rgba(13, 17, 32, .8); color: #dfe9f2;
+    font: 600 12px/1.2 'Segoe UI', sans-serif; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.masa-tur:empty { display: none; }
+.masa-not {
+    position: absolute; left: 50%; bottom: 84px; z-index: 2; width: min(540px, calc(100% - 24px)); transform: translateX(-50%);
+    padding: 14px 18px; border-radius: 14px; background: rgba(12, 15, 30, .9); border: 1px solid rgba(255, 255, 255, .14);
+    color: #e8eef5; font: 500 14px/1.5 'Segoe UI', sans-serif; text-align: center;
+}
+.masa-not[hidden] { display: none; }
+.masa-canli { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- yan panel */
+.masa-sekme { display: flex; gap: 4px; padding: 6px; border-bottom: 1px solid rgba(255, 255, 255, .07); }
+.masa-sekme button {
+    flex: 1; padding: 8px 6px; border: 0; border-radius: 10px; background: transparent; color: var(--muted, #8496ab);
+    font: 700 12px/1 'Segoe UI', sans-serif; letter-spacing: .3px; cursor: pointer;
+}
+.masa-sekme button[aria-selected="true"] { background: rgba(77, 255, 158, .12); color: var(--neon, #4dff9e); }
+.masa-icerik { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 14px 12px; scrollbar-width: thin; }
+.masa-bolum { list-style: none; margin: 0; padding: 0; }
+.masa-bolum[hidden] { display: none; }
+.masa-bos { padding: 14px 0; color: var(--muted, #8496ab); font-size: 13px; line-height: 1.5; }
+.masa-bilgi { margin: 0; padding: 10px 14px 12px; border-top: 1px solid rgba(255, 255, 255, .07); color: var(--muted, #8496ab); font-size: 11px; line-height: 1.5; }
+.masa-bilgi b { color: #c9d6e2; font-weight: 600; }
+
+.masa-tutanak li { padding: 8px 0 9px; border-bottom: 1px solid rgba(255, 255, 255, .05); font-size: 13px; line-height: 1.45; }
+.masa-tutanak li .kim { font: 700 13px/1.2 Georgia, serif; color: var(--renk); }
+.masa-tutanak li .rol { margin-left: 6px; font-size: 10.5px; color: var(--muted, #8496ab); }
+.masa-tutanak li .ton { margin-left: 6px; font-size: 10px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; }
+.masa-tutanak li[data-ton="+"] .ton { color: #4ade80; }
+.masa-tutanak li[data-ton="-"] .ton { color: #ff7b6e; }
+.masa-tutanak li p { margin: 3px 0 0; color: #dbe5ee; }
+.masa-tutanak li.karar { margin: 4px -8px; padding: 9px 8px; border: 0; border-radius: 10px; background: rgba(255, 207, 92, .08); }
+.masa-tutanak li.karar p { color: #fff; font-weight: 600; }
+.masa-tutanak li.oturum {
+    margin-top: 10px; padding: 7px 0 5px; border: 0; color: #fff; font: 800 11px/1 'Segoe UI', sans-serif;
+    letter-spacing: 1.2px; text-transform: uppercase; display: flex; align-items: center; gap: 8px;
+}
+.masa-tutanak li.oturum::after { content: ''; flex: 1; height: 1px; background: rgba(255, 255, 255, .1); }
+
+.masa-defter li { display: grid; grid-template-columns: 46px 1fr; gap: 2px 10px; padding: 9px 0; border-bottom: 1px solid rgba(255, 255, 255, .05); font-size: 12.5px; line-height: 1.4; }
+.masa-defter li time { grid-row: span 2; color: var(--muted, #8496ab); font-size: 11px; padding-top: 2px; }
+.masa-defter li b { color: #fff; }
+.masa-defter li small { color: var(--muted, #8496ab); font-size: 11.5px; }
+.masa-defter li[data-k="gir"] b { color: #4ade80; }
+.masa-defter li[data-k="girme"] b, .masa-defter li[data-k="dolmadi"] b { color: #ffb4aa; }
+.masa-defter li[data-k="ek"] b { color: #ffd479; }
+.masa-defter li .art { color: #4ade80; } .masa-defter li .eks { color: #ff7b6e; }
+
+.masa-olcu { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 10px 0 8px; }
+.masa-olcu div { padding: 7px 9px; border-radius: 10px; background: rgba(255, 255, 255, .04); }
+.masa-olcu small { display: block; color: var(--muted, #8496ab); font-size: 10.5px; }
+.masa-olcu b { font-size: 13px; color: #fff; }
+.masa-coinler { width: 100%; margin: 4px 0 8px; border-collapse: collapse; font-size: 11.5px; }
+.masa-coinler th { padding: 5px 4px; text-align: left; color: var(--muted, #8496ab); font-weight: 600; font-size: 10.5px; }
+.masa-coinler td { padding: 5px 4px; border-top: 1px solid rgba(255, 255, 255, .05); color: #dbe5ee; }
+.masa-coinler td:first-child { font-weight: 700; color: #fff; }
+.masa-baslik { padding: 8px 0 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, .05); position: relative; font-size: 12.5px; line-height: 1.4; }
+.masa-baslik::before { content: ''; position: absolute; left: 0; top: 13px; width: 6px; height: 6px; border-radius: 50%; background: #64748b; }
+.masa-baslik[data-m="+"]::before { background: #4ade80; }
+.masa-baslik[data-m="-"]::before { background: #ff7b6e; }
+.masa-baslik a, .masa-baslik span { color: #e5edf5; text-decoration: none; }
+.masa-baslik a:hover { color: var(--neon, #4dff9e); text-decoration: underline; }
+.masa-baslik small { display: block; margin-top: 2px; color: var(--muted, #8496ab); font-size: 10.5px; }
+.masa-baslik.uyari { margin: 6px -8px; padding: 9px 8px 9px 20px; border: 0; border-radius: 10px; background: rgba(255, 90, 77, .1); }
+.masa-baslik.uyari::before { left: 8px; top: 14px; background: #ff5a4d; }
+.masa-ara { margin: 12px 0 2px; color: var(--muted, #8496ab); font: 700 10.5px/1 'Segoe UI', sans-serif; letter-spacing: 1px; text-transform: uppercase; }
+
+/* ---------------------------------------------------------------- 3B cizilemezse duz gorunum */
+.masa-sahne.duz { background: radial-gradient(ellipse at 50% 55%, #3b6a6e 0%, #1d363c 70%); }
+.duz-masa {
+    position: absolute; left: 50%; top: 54%; width: min(46%, 360px); aspect-ratio: 1.6; transform: translate(-50%, -50%);
+    border-radius: 50%; background: radial-gradient(ellipse, #8a6147 0%, #6b452f 100%); border: 4px solid #cfa14a;
+    display: flex; align-items: center; justify-content: center;
+}
+.duz-ekran { padding: 8px 14px; border-radius: 10px; background: rgba(10, 14, 32, .86); border: 2px solid var(--k, #7ee7ff); color: #fff; font: 700 16px/1.3 'Segoe UI', sans-serif; text-align: center; }
+.duz-koltuk {
+    position: absolute; left: 0; top: 0; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; background: var(--renk); color: #1b1b24;
+    font: 800 18px/1 Georgia, serif; box-shadow: 0 4px 12px rgba(0, 0, 0, .4); transition: box-shadow .2s;
+}
+.duz-koltuk.konusuyor { box-shadow: 0 0 0 4px #fff, 0 0 22px var(--renk); }
+
+/* ---------------------------------------------------------------- dar ekranlar */
+@media (max-width: 1100px) {
+    #yuvarlak-masa { grid-template-columns: 1fr; height: auto; }
+    .masa-sahne { height: min(74vh, 640px); min-height: 380px; }
+    .masa-yan { height: 560px; margin-bottom: 70px; }
+}
+@media (max-width: 640px) {
+    .sekmeler { bottom: 10px; }
+    .sekmeler a, .sekmeler button { height: 34px; padding: 0 11px; }
+    html.masa-acik .sekmeler .sekme-ad { display: none; }
+    .masa-dugmeler button span { display: none; }
+    .masa-sahne { height: min(68vh, 560px); border-radius: 14px; }
+    .masa-gundem { left: 8px; right: 8px; top: 8px; gap: 4px; }
+    .masa-gundem button { min-width: 0; padding: 4px 7px 5px; font-size: 11px; }
+    .masa-gundem button span { font-size: 9px; }
+    .masa-tur { display: none; }
+    .masa-muhur { padding: 10px 16px 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .masa-muhur.goster { animation: none; opacity: 1; }
+    .masa-balon, .masa-etiket { transition: none; }
+}

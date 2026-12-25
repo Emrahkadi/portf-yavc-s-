@@ -10,6 +10,9 @@
 <link rel="icon" href="/assets/conqueror.svg">
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/lightweight-charts.js"></script>
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261225b" defer></script>
+<link rel="stylesheet" href="/assets/masa.css?v=20261225m">
+<script nonce="<?= auth_csp_nonce() ?>" src="/assets/masa-ilk.js?v=20261225m"></script>
+<script type="module" nonce="<?= auth_csp_nonce() ?>" src="/assets/masa.js?v=20261225m"></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -652,6 +655,15 @@
     </div>
 </div>
 
+<!-- 2. sayfa: yuvarlak masa (assets/masa.js). Adres #masa; #panel yukaridaki panel. -->
+<nav class="sekmeler" aria-label="Sayfalar">
+    <a href="#panel" data-sayfa="panel"><span aria-hidden="true">📊</span><span class="sekme-ad">Panel</span></a>
+    <a href="#masa" data-sayfa="masa"><span aria-hidden="true">🏛</span><span class="sekme-ad">Yuvarlak Masa</span></a>
+    <span class="masa-dugmeler" id="masaDugmeler"></span>
+</nav>
+<main id="yuvarlak-masa" aria-label="Yuvarlak masa">
+    <p class="masa-yukleniyor">Yuvarlak masa yükleniyor…</p>
+</main>
 
 </body>
 </html>

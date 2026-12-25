@@ -87,13 +87,19 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(len(seen), 5)
 
     def test_specialists_share_the_list(self):
-        self.assertEqual([expert_of(SIX, s) for s in SIX], ['kerem', 'kerem', 'elif', 'elif', 'baran', 'baran'])
-        self.assertEqual([expert_of(SIX[:3], s) for s in SIX[:3]], ['kerem', 'elif', 'baran'])
+        self.assertEqual([expert_of(SIX, s) for s in SIX], ['tugra', 'zubeyde', 'sude', 'zubeyde', 'sude', 'tugra'])
+        self.assertEqual([expert_of(SIX[:3], s) for s in SIX[:3]], ['tugra', 'zubeyde', 'sude'])
+        three = ['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT']
+        self.assertEqual([expert_of(three, s) for s in three], ['zubeyde', 'sude', 'tugra'])
+        self.assertEqual([expert_of(three[::-1], s) for s in three[::-1]], ['tugra', 'sude', 'zubeyde'])
+        self.assertEqual(expert_of(three + ['BNB/USDT:USDT'], 'BNB/USDT:USDT'), 'zubeyde')
         for n in range(1, 13):
             syms = ['C{0}/USDT:USDT'.format(i) for i in range(n)]
             who = [expert_of(syms, s) for s in syms]
-            self.assertEqual(sorted(who, key=C.EXPERTS.index), who)
-            self.assertEqual(len(set(who)), min(n, 3))
+            self.assertEqual(who, [C.EXPERTS[i % 3] for i in range(n)])
+            for extra in (['SOL/USDT:USDT'], three):
+                load = [(expert_of(syms + extra, s)) for s in syms + extra]
+                self.assertLessEqual(max(load.count(e) for e in C.EXPERTS) - min(load.count(e) for e in C.EXPERTS), 1)
 
 
 class TestText(unittest.TestCase):
@@ -124,7 +130,7 @@ class TestTalk(unittest.TestCase):
         act, lines, votes = talk(f)
         self.assertIn(act, ('gir', 'girme', 'tut', 'kapat'))
         self.assertTrue(5 <= len(lines) <= 9, lines)
-        self.assertEqual((lines[0][0], lines[-1][0], lines[-1][2]), ('hasan', 'hasan', '!'))
+        self.assertEqual((lines[0][0], lines[-1][0], lines[-1][2]), ('emrah', 'emrah', '!'))
         self.assertTrue(lines[-1][1].startswith('Karar: '))
         self.assertEqual(set(votes), set(C.NAME))
         self.assertTrue(set(votes.values()) <= {-1, 0, 1})
@@ -148,7 +154,7 @@ class TestTalk(unittest.TestCase):
                 n += 1
             if d and (rsi < 35 and d > 0 or rsi > 65 and d < 0):
                 act, lines, votes = self.check(facts(sym, d, rsi, 'long' if d > 0 else 'short', True, slot=slot, news=fd))
-                self.assertEqual((act, votes['hasan'], votes[expert_of(SIX, sym)]), ('gir', 1, 1))
+                self.assertEqual((act, votes['emrah'], votes[expert_of(SIX, sym)]), ('gir', 1, 1))
                 self.assertIn('GİRİLECEK. {0} {1}'.format(sym.split('/')[0], C.SIDE[d]), lines[-1][1])
                 for why in whys:
                     act, lines, _ = self.check(facts(sym, d, rsi, slot=slot, news=fd, why=why))
@@ -170,24 +176,24 @@ class TestTalk(unittest.TestCase):
 
     def test_objections_are_written_down(self):
         act, lines, votes = talk(facts(rsi=20.0, deal='long', opened=True, news=FEEDS['uyari']))
-        self.assertEqual((act, votes['duru'], votes['mert']), ('gir', -1, -1))       # riskli haber, BTC asagi
-        self.assertRegex(lines[-1][1], r'Duru ve Mert temkinli|Baran, Duru ve Mert temkinli')
+        self.assertEqual((act, votes['gul'], votes['ismail']), ('gir', -1, -1))       # riskli haber, BTC asagi
+        self.assertRegex(lines[-1][1], r'(Zübeyde, |Sude, )?Gül ve İsmail temkinli')
 
     def test_an_opinion_comes_with_its_reason(self):
         for name, want in (('dolu', 1), ('olumsuz', -1)):
             for slot in range(4):
                 lines, votes = talk(facts(rsi=50.0, slot=slot, news=FEEDS[name]))[1:]
-                duru, mert = [next(x for x in lines if x[0] == k) for k in ('duru', 'mert')]
-                self.assertEqual((votes['duru'], duru[2]), (want, '+' if want > 0 else '-'))
-                self.assertIn('Hava olumlu, LONG için destek' if want > 0 else 'Hava olumsuz, LONG için ters', duru[1])
-                self.assertEqual((votes['mert'], mert[2]), (-1, '-'))                 # BTC asagi, coin yukari
-                self.assertIn('BTC aşağı (puan −3): LONG için rüzgâr karşıdan', mert[1])
+                gul, ismail = [next(x for x in lines if x[0] == k) for k in ('gul', 'ismail')]
+                self.assertEqual((votes['gul'], gul[2]), (want, '+' if want > 0 else '-'))
+                self.assertIn('Hava olumlu, LONG için destek' if want > 0 else 'Hava olumsuz, LONG için ters', gul[1])
+                self.assertEqual((votes['ismail'], ismail[2]), (-1, '-'))             # BTC asagi, coin yukari
+                self.assertIn('BTC aşağı (puan −3): LONG için rüzgâr karşıdan', ismail[1])
 
     def test_objection_gets_an_answer(self):
         f = facts(rsi=50.0, slot=1)
         f['dirs'] = dict.fromkeys(SIX, -1)
         who = [(x[0], x[2]) for x in talk(f)[1]]
-        self.assertEqual(who[:4], [('hasan', ''), ('kerem', '-'), ('baran', '-'), ('kerem', '')])
+        self.assertEqual(who[:4], [('emrah', ''), ('tugra', '-'), ('sude', '-'), ('tugra', '')])
 
     def test_same_sentences_are_not_repeated_in_one_round(self):
         for slot in range(12):
@@ -210,9 +216,9 @@ class TestRecords(unittest.TestCase):
         c.save()
         st = Council(SIX, self.db, Feed(feed())).status()
         self.assertEqual(st, c.status())
-        self.assertEqual([(s['s'], s['by'], s['act']) for s in st['sessions']], [('SOL', 'kerem', 'gir'), ('BNB', 'kerem', 'girme')])
+        self.assertEqual([(s['s'], s['by'], s['act']) for s in st['sessions']], [('SOL', 'tugra', 'gir'), ('BNB', 'zubeyde', 'girme')])
         self.assertEqual([(x['k'], x['s'], x['id']) for x in st['ledger']], [('kapandi', 'SOL', 2), ('gir', 'SOL', 1)])
-        self.assertEqual([a['coins'] for a in st['agents']], [[], ['SOL', 'BNB'], ['XRP', 'DOGE'], ['ADA', 'AVAX'], [], []])
+        self.assertEqual([a['coins'] for a in st['agents']], [[], ['BNB', 'DOGE'], ['XRP', 'ADA'], ['SOL', 'AVAX'], [], []])
         self.log.error.assert_not_called()
 
     def test_result_is_written_next_to_the_advice(self):
@@ -222,7 +228,7 @@ class TestRecords(unittest.TestCase):
         c.event('kapandi', SIX[0], NOW + 9, 1, c=2, n=-0.4, p=99.0, x='trend döndü')
         c.event('kapandi', SIX[0], NOW + 10, 1, c=1, n=5.0, p=99.0, x='ikinci kez yazılmamalı')
         rows = self.db.get_model_state(C.HISTORY_KEY)
-        self.assertEqual([(r['s'], r.get('kz'), r.get('emir'), r['oy']['duru']) for r in rows],
+        self.assertEqual([(r['s'], r.get('kz'), r.get('emir'), r['oy']['gul']) for r in rows],
                          [('SOL', -0.4, 2, -1), ('BNB', None, None, -1)])
 
     def test_same_refusal_is_one_row(self):

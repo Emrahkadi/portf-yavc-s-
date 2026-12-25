@@ -35,7 +35,7 @@ html.masa-acik .masa-dugmeler { display: inline-flex; }
 }
 .masa-yukleniyor { padding: 40px; color: var(--muted, #8496ab); }
 .masa-sahne {
-    position: relative; min-height: 0; overflow: hidden; border-radius: 18px; background: #234248;
+    position: relative; min-height: 0; overflow: hidden; border-radius: 18px; background: #131927;
     border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 14px 40px rgba(0, 0, 0, .45); user-select: none;
 }
 .masa-sahne canvas {
@@ -96,7 +96,7 @@ html.masa-acik .masa-dugmeler { display: inline-flex; }
 .masa-balon .govde { position: relative; display: block; }
 .masa-balon .tam { visibility: hidden; }
 .masa-balon .yazilan { position: absolute; inset: 0; }
-.masa-balon.altyazi { left: 10px; right: 10px; top: auto; bottom: 74px; width: auto; max-width: none; transform: none !important; }
+.masa-balon.altyazi { left: 10px; right: 10px; top: auto; bottom: 134px; width: auto; max-width: none; transform: none !important; }
 .masa-balon.altyazi::after { display: none; }
 
 /* ---------------------------------------------------------------- karar muhru */
@@ -136,7 +136,7 @@ html.masa-acik .masa-dugmeler { display: inline-flex; }
 }
 .masa-tur:empty { display: none; }
 .masa-not {
-    position: absolute; left: 50%; bottom: 84px; z-index: 2; width: min(540px, calc(100% - 24px)); transform: translateX(-50%);
+    position: absolute; left: 50%; bottom: 150px; z-index: 2; width: min(540px, calc(100% - 24px)); transform: translateX(-50%);
     padding: 14px 18px; border-radius: 14px; background: rgba(12, 15, 30, .9); border: 1px solid rgba(255, 255, 255, .14);
     color: #e8eef5; font: 500 14px/1.5 'Segoe UI', sans-serif; text-align: center;
 }
@@ -198,6 +198,51 @@ html.masa-acik .masa-dugmeler { display: inline-flex; }
 .masa-baslik small { display: block; margin-top: 2px; color: var(--muted, #8496ab); font-size: 10.5px; }
 .masa-baslik.uyari { margin: 6px -8px; padding: 9px 8px 9px 20px; border: 0; border-radius: 10px; background: rgba(255, 90, 77, .1); }
 .masa-baslik.uyari::before { left: 8px; top: 14px; background: #ff5a4d; }
+.masa-olcu b.art, .masa-kasa-tablo td.art { color: #4ade80; }
+.masa-olcu b.eks, .masa-kasa-tablo td.eks { color: #ff7b6e; }
+.masa-kasa-tablo th, .masa-kasa-tablo td { text-align: right; white-space: nowrap; }
+.masa-kasa-tablo th:first-child, .masa-kasa-tablo td:first-child { text-align: left; }
+.masa-dip { margin: 2px 0 8px; color: var(--muted, #8496ab); font-size: 10.5px; line-height: 1.4; }
+.masa-tutanak li.sen { margin: 8px -8px 2px; padding: 8px; border: 0; border-radius: 10px; background: rgba(255, 255, 255, .07); }
+.masa-tutanak li.sen .kim { color: #fff; }
+.masa-tutanak li.not { color: #ffb4aa; font-size: 12px; }
+
+/* ---------------------------------------------------------------- soru cubugu (sahnenin altinda, sekme cubugunun ustunde) */
+.masa-sor {
+    position: absolute; left: 50%; bottom: 74px; z-index: 4; width: min(660px, calc(100% - 24px)); transform: translateX(-50%);
+    display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
+}
+.masa-sor-durum {
+    margin: 0; max-width: 100%; padding: 5px 13px; border-radius: 12px; background: rgba(12, 15, 30, .9); color: #dfe9f2;
+    font: 600 12px/1.4 'Segoe UI', system-ui, sans-serif; text-align: center; pointer-events: auto;
+}
+.masa-sor-durum:empty { display: none; }
+.masa-sor-durum[data-tur="bekle"] { color: #ffe08a; }
+.masa-sor-durum[data-tur="hata"] { color: #ffc2ba; box-shadow: inset 0 0 0 1px rgba(255, 107, 94, .45); }
+.masa-sor-satir {
+    display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px; border-radius: 999px; pointer-events: auto;
+    background: rgba(12, 15, 30, .9); border: 1px solid rgba(255, 255, 255, .16); box-shadow: 0 10px 28px rgba(0, 0, 0, .45);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.masa-sor-satir input {
+    flex: 1; min-width: 0; height: 38px; padding: 0 14px; border: 0; border-radius: 999px; outline: none;
+    background: rgba(255, 255, 255, .07); color: #fff; font: 500 14px/1 'Segoe UI', system-ui, sans-serif;
+}
+.masa-sor-satir input::placeholder { color: #8f9bb0; }
+.masa-sor-satir input:focus-visible { box-shadow: inset 0 0 0 1.5px var(--neon, #4dff9e); }
+.masa-sor-satir button {
+    flex: none; height: 38px; min-width: 38px; padding: 0 10px; border: 0; border-radius: 999px; cursor: pointer;
+    background: rgba(255, 255, 255, .08); color: #fff; font: 700 14px/1 'Segoe UI', system-ui, sans-serif;
+}
+.masa-sor-satir button:hover { background: rgba(255, 255, 255, .16); }
+.masa-sor-satir button:focus-visible { outline: 2px solid var(--neon, #4dff9e); outline-offset: 2px; }
+.masa-sor-satir button[hidden] { display: none; }
+.masa-sor-satir .gonder { padding: 0 20px; background: var(--neon, #4dff9e); color: #05210f; }
+.masa-sor-satir .gonder:hover { background: #7dffb9; }
+.masa-sor-satir .gonder:disabled { opacity: .55; cursor: progress; }
+.masa-sor-satir .mik[aria-pressed="true"] { background: #ff5a4d; animation: masa-nabiz 1.2s ease-in-out infinite; }
+@keyframes masa-nabiz { 50% { box-shadow: 0 0 0 6px rgba(255, 90, 77, .28); } }
+
 .masa-ara { margin: 12px 0 2px; color: var(--muted, #8496ab); font: 700 10.5px/1 'Segoe UI', sans-serif; letter-spacing: 1px; text-transform: uppercase; }
 
 /* ---------------------------------------------------------------- 3B cizilemezse duz gorunum */
@@ -232,8 +277,13 @@ html.masa-acik .masa-dugmeler { display: inline-flex; }
     .masa-gundem button span { font-size: 9px; }
     .masa-tur { display: none; }
     .masa-muhur { padding: 10px 16px 12px; }
+    .masa-sor { bottom: 62px; width: calc(100% - 16px); }
+    .masa-sor-satir input { font-size: 16px; }          /* iPhone yaziya girince sayfayi buyutmesin */
+    .masa-balon.altyazi { bottom: 120px; }
+    .masa-not { bottom: 134px; }
 }
 @media (prefers-reduced-motion: reduce) {
     .masa-muhur.goster { animation: none; opacity: 1; }
     .masa-balon, .masa-etiket { transition: none; }
+    .masa-sor-satir .mik[aria-pressed="true"] { animation: none; }
 }

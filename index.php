@@ -1247,6 +1247,36 @@ if ($path === '/api/klines') {
     exit;
 }
 
+// --- /api/masa/piyasa (GET) - Yuvarlak Masa: BTC, ETH, SOL ozet piyasa verisi (60 sn onbellek) ---
+if ($path === '/api/masa/piyasa') {
+    require_once __DIR__ . '/inc/masa.php';
+    json_out(masa_piyasa(dirname(CMD_FILE) . '/cache'));
+}
+
+// --- /api/masa/sor (POST) - Yuvarlak Masa'ya soru: 6 ajan Claude ile cevaplar (yalniz gorus, islem yapmaz) ---
+// Anahtar: .env ANTHROPIC_API_KEY. Istege bagli: MASA_MODEL (varsayilan claude-haiku-5-5), MASA_GUNLUK (gunluk soru siniri, 300).
+if ($path === '/api/masa/sor') {
+    if ($method !== 'POST') {
+        json_out(['ok' => false, 'hata' => 'yontem'], 405);
+    }
+    require_once __DIR__ . '/inc/masa.php';
+    $in = json_decode((string)file_get_contents('php://input', false, null, 0, 65536), true);
+    $simdi = microtime(true);                    // oturum basina iki soru arasi en az 3 sn
+    if ($simdi - (float)($_SESSION['masa_sor_t'] ?? 0) < 3) {
+        json_out(['ok' => false, 'hata' => 'hizli'], 429);
+    }
+    $_SESSION['masa_sor_t'] = $simdi;
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();                   // cevap beklenirken oturum kilidi panelin diger isteklerini durdurmasin
+    }
+    @set_time_limit(70);
+    $model = trim((string)env_value('MASA_MODEL', 'claude-haiku-5-5'));
+    list($cevap, $kod) = masa_sor(is_array($in) ? $in : [], dirname(CMD_FILE) . '/cache', read_state(),
+        trim((string)env_value('ANTHROPIC_API_KEY', '')), $model !== '' ? $model : 'claude-haiku-5-5',
+        max(1, (int)env_value('MASA_GUNLUK', '300')));
+    json_out($cevap, $kod);
+}
+
 // --- /api/train (POST) - gecmis grafikten egitimi simdi baslat ---
 if ($path === '/api/train') {
     if ($method !== 'POST') {

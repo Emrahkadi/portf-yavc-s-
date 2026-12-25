@@ -3,8 +3,9 @@
  *
  * Kararlari bot verir (app/bot/council.py): her 15 dakikalik mumda alti ajanin sozleri,
  * oylari ve karar panel verisiyle gelir (/api/status -> dca.council). Bu sayfa o kaydi
- * sahneye koyar. Kendi sunucu istegi yoktur: veriyi app.js'in her 5 sn yeniledigi
- * window.__lastState'ten okur. Buradaki bir hata 1. sayfayi etkilemez.
+ * sahneye koyar; veriyi app.js'in her 5 sn yeniledigi window.__lastState'ten okur.
+ * Masaya soru da sorulur (/api/masa/sor): cevabi dil modeli yazar, yalniz konusur;
+ * hicbir ajan emir veremez. Buradaki bir hata 1. sayfayi etkilemez.
  * Disaridan gelen her metin textContent ile yazilir; baglanti yalniz https olur.
  */
 const SURUM = new URL(import.meta.url).searchParams.get('v') || '1';
@@ -12,16 +13,19 @@ const KOK = document.documentElement;
 const SAKIN = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const M15 = 15 * 60 * 1000;
 const AJAN = {
-    hasan: { ad: 'Hasan', renk: '#e9d39b', rol: 'Karar mercii' },
-    kerem: { ad: 'Kerem', renk: '#f08a54', rol: 'Coin uzmanı' },
-    elif: { ad: 'Elif', renk: '#f2b33d', rol: 'Coin uzmanı' },
-    baran: { ad: 'Baran', renk: '#ef6b75', rol: 'Coin uzmanı' },
-    duru: { ad: 'Duru', renk: '#cf95e6', rol: 'Haber ve forum' },
-    mert: { ad: 'Mert', renk: '#4fd1bd', rol: 'Finans' }
+    emrah: { ad: 'Emrah', renk: '#e9d39b', rol: 'Karar mercii' },
+    zubeyde: { ad: 'Zübeyde', renk: '#f7931a', rol: 'BTC uzmanı', coin: 'BTC' },
+    sude: { ad: 'Sude', renk: '#9d8cff', rol: 'ETH uzmanı', coin: 'ETH' },
+    tugra: { ad: 'Tuğra', renk: '#3fe0a5', rol: 'SOL uzmanı', coin: 'SOL' },
+    gul: { ad: 'Gül', renk: '#f28bb0', rol: 'Haber ve forum' },
+    ismail: { ad: 'İsmail', renk: '#6fb3ff', rol: 'Finans' }
 };
-const SIRA = ['hasan', 'kerem', 'elif', 'baran', 'duru', 'mert'];
-const UZMAN = ['kerem', 'elif', 'baran'];
-const COIN_RENK = { SOL: '#a77bff', BNB: '#f3ba2f', XRP: '#8fb8ff', DOGE: '#d8b04a', ADA: '#5b8dff', AVAX: '#ff5a5c', BTC: '#f7931a', ETH: '#9a9cff' };
+const SIRA = ['emrah', 'zubeyde', 'sude', 'tugra', 'gul', 'ismail'];
+const UZMAN = ['zubeyde', 'sude', 'tugra'];
+/** Sunucudaki bot yeni surumu yukleyene kadar kayitlar eski adlarla gelir. */
+const ESKI = { hasan: 'emrah', kerem: 'tugra', elif: 'sude', baran: 'zubeyde', duru: 'gul', mert: 'ismail' };
+const ESKI_AD = [[/\bHasan\b/g, 'Emrah'], [/\bKerem\b/g, 'Tuğra'], [/\bElif\b/g, 'Sude'], [/\bBaran\b/g, 'Zübeyde'], [/\bDuru\b/g, 'Gül'], [/\bMert\b/g, 'İsmail']];
+const COIN_RENK = { BTC: '#f7931a', ETH: '#8c8cf0', SOL: '#3fe0a5', BNB: '#f3ba2f', XRP: '#8fb8ff', DOGE: '#d8b04a', ADA: '#5b8dff', AVAX: '#ff5a5c' };
 const KARAR = {
     gir: { ad: 'GİRİLECEK', kisa: 'GİR', renk: '#35d07f' },
     girme: { ad: 'GİRİLMEYECEK', kisa: 'GİRME', renk: '#ff6b5e' },
@@ -29,11 +33,16 @@ const KARAR = {
     kapat: { ad: 'KAPATILACAK', kisa: 'KAPAT', renk: '#ff9f43' }
 };
 const TON_AD = { '+': 'destek', '-': 'itiraz', '!': 'karar' };
+/** Sesli okumada her ajanin perdesi ve hizi */
+const PERDE = { emrah: [.85, .98], zubeyde: [1.12, 1.04], sude: [1.25, 1.07], tugra: [1.02, 1.12], gul: [1.18, 1], ismail: [.72, .94] };
+const SES_ANAHTAR = 'masa-ses';
 
-let S = null, araclar = null, duz = false, kuruldu = false, acildi = false;
+let S = null, araclar = null, duz = false, kuruldu = false, acildi = false, isiklar = null;
 let hiz = 1, durdu = false, nesil = 0, hedef = null, konusan = null, simdi = null, panelY = 0, kareSay = 0;
 let W = 1, H = 1, balonW = 0, balonH = 0, altyazi = false;
-let imzaDefter = '', imzaHaber = -1, imzaPano = '';
+let imzaDefter = '', imzaHaber = -1, imzaPano = '', imzaKasa = '';
+let piyasa = null, piyasaT = -1e9, sohbet = false, sorIs = false, sesAcik = true, sesler = [];
+const gecmis = [];
 const D = {};
 
 // ---------------------------------------------------------------- yardimcilar
@@ -51,6 +60,7 @@ function fiyat(v) {
 }
 const isaret = v => String(v).replace('-', '−');
 const yuzde = v => (v < 0 ? '−' : '+') + '%' + sayi(Math.abs(v), 1);
+const dolar = v => (+v < 0 ? '−' : '+') + sayi(Math.abs(+v || 0)) + '$';
 const saat = ms => new Date(ms).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
 function zamanYaz(ms) {
     const d = new Date(ms);
@@ -61,19 +71,35 @@ function once(ms) {
     const dk = Math.round((Date.now() - ms) / 60000);
     return dk < 1 ? 'şimdi' : dk < 60 ? dk + ' dk önce' : dk < 1440 ? Math.round(dk / 60) + ' sa önce' : Math.round(dk / 1440) + ' gün önce';
 }
-const ad = id => (AJAN[id] || {}).ad || String(id || '');
+const ad = id => id === 'sen' ? 'Sen' : (AJAN[id] || {}).ad || String(id || '');
 const yon = v => v === null || v === undefined ? 'bilinmiyor'
     : (v >= 2 ? 'yukarı' : v <= -2 ? 'aşağı' : 'yönsüz') + ' (' + (v > 0 ? '+' : '') + isaret(v) + ')';
 const korku = v => v <= 24 ? 'aşırı korku' : v <= 44 ? 'korku' : v <= 55 ? 'dengeli' : v <= 74 ? 'açgözlülük' : 'aşırı açgözlülük';
 const yonAd = s => s > 0 ? 'LONG' : s < 0 ? 'SHORT' : '';
 const guvenli = u => typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u);
+const uyu = ms => new Promise(r => setTimeout(r, ms));
 
 function council() {
     const d = window.__lastState, c = d && d.dca && d.dca.council;
     return c && Array.isArray(c.sessions) ? c : null;
 }
+/** Eski adli kaydi yeni adlara cevirir (bir kez; ayni kayit hep ayni nesneyi verir). */
+const NORMAL = new WeakMap();
+function normal(s) {
+    let n = NORMAL.get(s);
+    if (n) return n;
+    const eski = s.lines.some(l => Array.isArray(l) && l[0] in ESKI), v = {};
+    for (const [k, x] of Object.entries(s.votes || {})) v[ESKI[k] || k] = x;
+    n = Object.assign({}, s, {
+        by: ESKI[s.by] || s.by, votes: v,
+        lines: s.lines.filter(Array.isArray).map(([kim, metin, ton]) =>
+            [ESKI[kim] || kim, eski && typeof metin === 'string' ? ESKI_AD.reduce((a, [r, y]) => a.replace(r, y), metin) : metin, ton])
+    });
+    NORMAL.set(s, n);
+    return n;
+}
 function oturumlar(c) {
-    return c.sessions.filter(s => s && typeof s.sym === 'string' && Array.isArray(s.lines) && s.lines.length);
+    return c.sessions.filter(s => s && typeof s.sym === 'string' && Array.isArray(s.lines) && s.lines.length).map(normal);
 }
 function turSaati(c) {
     const ss = c ? oturumlar(c) : [];
@@ -87,6 +113,11 @@ function canliFiyat(sym) {
 function kisaKarar(s) {
     const k = KARAR[s.act] || KARAR.girme;
     return k.kisa + ((s.act === 'gir' || s.act === 'tut') && s.side ? ' · ' + yonAd(s.side) : '');
+}
+/** Uzmanin bu donem baktigi coinler (kendi coini disinda). */
+function digerleri(id) {
+    const a = ((council() || {}).agents || []).find(x => x && (ESKI[x.id] || x.id) === id);
+    return a && Array.isArray(a.coins) ? a.coins.filter(c => c !== AJAN[id].coin) : [];
 }
 const masaAcik = () => KOK.classList.contains('masa-acik');
 const gorunur = () => document.visibilityState !== 'hidden' && masaAcik();
@@ -146,7 +177,7 @@ function kur() {
     D.not.hidden = true;
     D.canli = el('p', 'masa-canli');
     D.canli.setAttribute('aria-live', 'polite');
-    sahne.append(D.tuval, D.etiketler, D.gundem, D.balon, D.muhur, D.not, D.canli);
+    sahne.append(D.tuval, D.etiketler, D.gundem, D.balon, D.muhur, D.not, D.canli, sorKur());
 
     const yan = el('aside', 'masa-yan');
     const sek = el('div', 'masa-sekme');
@@ -154,7 +185,7 @@ function kur() {
     D.sekme = {};
     D.bolum = {};
     D.icerik = el('div', 'masa-icerik');
-    for (const [k, baslik] of [['tutanak', 'Tutanak'], ['defter', 'Karar defteri'], ['haber', 'Haberler']]) {
+    for (const [k, baslik] of [['tutanak', 'Tutanak'], ['defter', 'Defter'], ['kasa', 'Gelir-Gider'], ['haber', 'Haberler']]) {
         const b = el('button', '', baslik);
         b.type = 'button';
         b.id = 'masa-sekme-' + k;
@@ -162,7 +193,7 @@ function kur() {
         b.addEventListener('click', () => bolumAc(k));
         sek.append(b);
         D.sekme[k] = b;
-        const g = el(k === 'haber' ? 'div' : 'ol', 'masa-bolum masa-' + k);
+        const g = el(k === 'haber' || k === 'kasa' ? 'div' : 'ol', 'masa-bolum masa-' + k);
         g.setAttribute('role', 'tabpanel');
         g.setAttribute('aria-labelledby', b.id);
         D.bolum[k] = g;
@@ -170,14 +201,70 @@ function kur() {
     }
     D.bolum.tutanak.append(el('li', 'masa-bos', 'Konuşmalar burada yazıya dökülür.'));
     D.bolum.defter.append(el('li', 'masa-bos', 'Kayıt bekleniyor.'));
+    D.bolum.kasa.append(el('p', 'masa-bos', 'Kasa verisi bekleniyor.'));
     D.bolum.haber.append(el('p', 'masa-bos', 'Haberler bekleniyor.'));
     const bilgi = el('p', 'masa-bilgi');
-    bilgi.append('Ajanlar gerçek verilerle (Binance mumları, haber siteleri, forumlar) kurala göre konuşur; dil modeli bağlı değil. ',
-        el('b', '', 'Onayı şart:'), ' coinin uzmanı (yön ve zamanlama) ve Mert (kasa). ',
-        el('b', '', 'Danışman:'), ' Duru, Mert\'in piyasa yorumu ve diğer uzmanlar. Oyları kaydedilir, kararı değiştirmez.');
+    bilgi.append('Her 15 dakikada masa gerçek verilerle (Binance mumları, haber siteleri, forumlar) kurala göre tartışır; bu tartışma ücretsizdir. ',
+        el('b', '', 'Onayı şart:'), ' coinin uzmanı (yön ve zamanlama) ve İsmail (kasa). ',
+        el('b', '', 'Danışman:'), ' Gül ve diğer uzmanlar; oyları kaydedilir, kararı değiştirmez. ',
+        el('b', '', 'Soru:'), ' cevabı yapay zekâ (Claude) yazar; ajanlar konuşur ama işlem açamaz.');
     yan.append(sek, D.icerik, bilgi);
     kok.append(sahne, yan);
     bolumAc('tutanak');
+}
+
+/** Sahnenin altindaki soru cubugu: yaz ya da mikrofonla sor; cevaplar istenirse sesli okunur. */
+function sorKur() {
+    const f = D.sor = el('form', 'masa-sor');
+    f.setAttribute('aria-label', 'Masaya soru sor');
+    D.sorDurum = el('p', 'masa-sor-durum');
+    D.sorDurum.setAttribute('aria-live', 'polite');
+    const satir = el('div', 'masa-sor-satir');
+    D.mik = el('button', 'mik', '🎤');
+    D.mik.type = 'button';
+    D.mik.title = 'Sesle sor (konuş, bitince kendiliğinden gönderilir)';
+    D.mik.setAttribute('aria-label', 'Sesle sor');
+    D.mik.setAttribute('aria-pressed', 'false');
+    D.mik.hidden = !(window.SpeechRecognition || window.webkitSpeechRecognition);
+    D.mik.addEventListener('click', dinlemeAc);
+    D.soru = el('input');
+    D.soru.type = 'text';
+    D.soru.maxLength = 400;
+    D.soru.autocomplete = 'off';
+    D.soru.placeholder = 'Masaya sor… örn. “Zübeyde, BTC için ne düşünüyorsun?”';
+    D.soru.setAttribute('aria-label', 'Masaya sorulacak soru');
+    try { sesAcik = localStorage.getItem(SES_ANAHTAR) !== '0'; } catch (e) { /* gizli sekme */ }
+    D.ses = el('button', 'ses');
+    D.ses.type = 'button';
+    D.ses.hidden = !('speechSynthesis' in window);
+    D.ses.addEventListener('click', () => sesDegis(!sesAcik));
+    sesDegis(sesAcik, true);
+    D.gonder = el('button', 'gonder', 'Sor');
+    D.gonder.type = 'submit';
+    satir.append(D.mik, D.soru, D.ses, D.gonder);
+    f.append(D.sorDurum, satir);
+    f.addEventListener('submit', e => { e.preventDefault(); sor(D.soru.value); });
+    if ('speechSynthesis' in window) {
+        const al = () => {
+            const tr = speechSynthesis.getVoices().filter(v => /^tr([-_]|$)/i.test(v.lang || ''));
+            const iyi = tr.filter(v => /natural|online|neural|google/i.test(v.name));
+            sesler = iyi.length ? iyi : tr;
+        };
+        al();
+        speechSynthesis.addEventListener('voiceschanged', al);
+    }
+    return f;
+}
+
+function sesDegis(acik, ilk) {
+    sesAcik = acik;
+    D.ses.textContent = acik ? '🔊' : '🔇';
+    D.ses.title = acik ? 'Cevaplar sesli okunuyor (kapatmak için tıkla)' : 'Cevaplar sesli okunmuyor (açmak için tıkla)';
+    D.ses.setAttribute('aria-label', 'Cevapları sesli oku');
+    D.ses.setAttribute('aria-pressed', String(acik));
+    if (ilk) return;
+    try { localStorage.setItem(SES_ANAHTAR, acik ? '1' : '0'); } catch (e) { /* gizli sekme */ }
+    if (!acik && window.speechSynthesis) speechSynthesis.cancel();
 }
 
 function bolumAc(k) {
@@ -221,6 +308,7 @@ function oynatDegis(dur) {
     D.oynat.lastChild.textContent = dur ? 'Oynat' : 'Durdur';
     D.oynat.title = dur ? 'Konuşmayı sürdür' : 'Konuşmayı durdur';
     D.oynat.setAttribute('aria-label', D.oynat.title);
+    if (window.speechSynthesis) { if (dur) speechSynthesis.pause(); else speechSynthesis.resume(); }
 }
 
 function sekme() {
@@ -236,6 +324,7 @@ function sekme() {
         boyAyarla();
     } else {
         scrollTo(0, panelY);
+        if (window.speechSynthesis) speechSynthesis.cancel();
     }
     if (S) S.calistir(gorunur());
 }
@@ -244,7 +333,7 @@ function boyAyarla() {
     const kok = document.getElementById('yuvarlak-masa');
     if (!kok || !masaAcik()) return;
     const ust = kok.getBoundingClientRect().top + scrollY;
-    kok.style.setProperty('--masa-boy', Math.max(540, Math.round(innerHeight - ust - 14)) + 'px');
+    kok.style.setProperty('--masa-boy', Math.max(560, Math.round(innerHeight - ust - 14)) + 'px');
 }
 
 function olcu() {
@@ -277,7 +366,7 @@ function yerlestir() {
     const p = S.nerede(konusan);
     if (!p) return;
     const x = Math.max(8, Math.min(W - balonW - 8, p.x - balonW / 2));
-    const y = Math.max(60, Math.min(H - balonH - 76, p.y - 50 - balonH));
+    const y = Math.max(60, Math.min(H - balonH - 150, p.y - 50 - balonH));
     D.balon.style.transform = 'translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)';
     D.balon.style.setProperty('--kuyruk', Math.max(18, Math.min(balonW - 18, p.x - x)).toFixed(1) + 'px');
 }
@@ -313,18 +402,18 @@ function duzSahne(kap) {
     const masa = el('div', 'duz-masa'), ekran = el('div', 'duz-ekran', 'Yuvarlak masa');
     masa.append(ekran);
     kap.insertBefore(masa, D.etiketler);
-    const ACI = { elif: 0, baran: 60, duru: 120, hasan: 180, mert: 240, kerem: 300 }, koltuk = {};
+    const ACI = { sude: 0, tugra: 60, ismail: 120, emrah: 180, gul: 240, zubeyde: 300 }, koltuk = {};
     for (const id of SIRA) {
         koltuk[id] = el('div', 'duz-koltuk', AJAN[id].ad[0]);
         koltuk[id].style.setProperty('--renk', AJAN[id].renk);
         kap.insertBefore(koltuk[id], D.etiketler);
     }
     const yer = id => {
-        const a = ACI[id] * Math.PI / 180, r = Math.min(W * .36, H * .5);
-        return { x: W / 2 + Math.sin(a) * r, y: H * .56 + Math.cos(a) * r * .62 };
+        const a = ACI[id] * Math.PI / 180, r = Math.min(W * .36, H * .42);
+        return { x: W / 2 + Math.sin(a) * r, y: H * .5 + Math.cos(a) * r * .62 };
     };
     return {
-        ac: () => Promise.resolve(), calistir() {}, ekran() {}, panoCiz() {}, yakinlas() {}, don() {}, cevir() {}, oy() {},
+        ac: () => Promise.resolve(), calistir() {}, ekran() {}, panoCiz() {}, yakinlas() {}, don() {}, cevir() {}, oy() {}, dinle() {},
         boyutla() {
             for (const id of SIRA) {
                 const p = yer(id);
@@ -366,6 +455,7 @@ async function baslat() {
     S.calistir(gorunur());
     if (duz) setInterval(() => { if (gorunur()) yerlestir(); }, 200);
     S.coin({ ad: 'MASA', renk: '#7ee7ff', fiyat: '', alt: 'Veri bekleniyor', closes: [] });
+    isiklar = S.ac();                                           // oda isiklari yanar
     tazele();
     setInterval(tazele, 2000);
     akis();
@@ -374,6 +464,7 @@ async function baslat() {
 // ---------------------------------------------------------------- konusma akisi
 async function akis() {
     for (;;) {
+        while (sohbet) await uyu(250);                          // soruya cevap verilirken masa bekler
         const n = nesil;
         try {
             const c = council(), ss = c ? oturumlar(c) : [];
@@ -417,6 +508,7 @@ function kes() {
     D.muhur.classList.remove('goster');
     for (const id of SIRA) D.etiket[id].kap.classList.remove('konusuyor');
     oylariSil();
+    if (window.speechSynthesis) speechSynthesis.cancel();
 }
 
 function sonraki() {
@@ -429,10 +521,10 @@ function sonraki() {
 }
 
 async function acilis(ss, slot) {
-    await Promise.race([S.ac(), bekle(6500)]);
+    await Promise.race([isiklar || Promise.resolve(), bekle(6500)]);
     tutanakBaslik('Açılış · saat ' + saat(slot) + ' mumu');
     const eski = Date.now() - slot > 40 * 60 * 1000;
-    await soyle('hasan', null, 'Masa toplandı. Gündemde ' + ss.length + ' coin var: ' + ss.map(s => s.s).join(', ') + '. ' +
+    await soyle('emrah', null, 'Masa toplandı. Gündemde ' + ss.length + ' coin var: ' + ss.map(s => s.s).join(', ') + '. ' +
         (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir.'
             : 'Saat ' + saat(slot) + ' mumunun kayıtlarını tek tek okuyoruz.'), '');
 }
@@ -450,11 +542,11 @@ async function oturum(s, i, ss, slot) {
     for (const [kim, metin, ton] of s.lines) {
         if (!AJAN[kim] || typeof metin !== 'string') continue;
         if (ton === '!') {                                          // susanlar da oyunu gosterir
-            for (const id of SIRA) if (id !== 'hasan' && !konustu.has(id)) oyGoster(id, s.votes);
+            for (const id of SIRA) if (id !== 'emrah' && !konustu.has(id)) oyGoster(id, s.votes);
         }
-        const kime = kim === 'hasan' ? (ton === '!' ? null : s.by) : UZMAN.includes(kim) && kim !== s.by ? s.by : 'hasan';
+        const kime = kim === 'emrah' ? (ton === '!' ? null : s.by) : UZMAN.includes(kim) && kim !== s.by ? s.by : 'emrah';
         if (!(await soyle(kim, kime, metin, ton))) return false;
-        if (!konustu.has(kim) && (kim !== 'hasan' || ton === '!')) {
+        if (!konustu.has(kim) && (kim !== 'emrah' || ton === '!')) {
             konustu.add(kim);
             oyGoster(kim, s.votes);
         }
@@ -487,7 +579,7 @@ async function turSonu(slot) {
     const metin = eski ? 'Tur bitti. Yeni kayıt gelmedi (son kayıt saat ' + saat(slot) + '). Bot çalışınca masa her 15 dakikada yeniden toplanır.'
         : 'Tur bitti. Sıradaki değerlendirme saat ' + saat(sonra) + ' mumu kapanınca; o zamana kadar kayıtları yeniden okuyoruz.';
     tutanakBaslik('Ara');
-    if (!(await soyle('hasan', null, metin, ''))) return;
+    if (!(await soyle('emrah', null, metin, ''))) return;
     D.balon.classList.remove('acik');
     konusan = null;
     for (let k = 0; k < 12; k++) {
@@ -496,20 +588,22 @@ async function turSonu(slot) {
     }
 }
 
-async function soyle(kim, kime, metin, ton) {
+/** Ajan konusur: balon, yazilan metin, tutanak. sesli: cevap ayrica sesli okunur. */
+async function soyle(kim, kime, metin, ton, sesli) {
     konusan = kim;
     S.konus(kim, kime);
     for (const id of SIRA) D.etiket[id].kap.classList.toggle('konusuyor', id === kim);
     D.balon.style.setProperty('--renk', AJAN[kim].renk);
     D.balon.dataset.ton = ton || '';
     D.balonKim.textContent = ad(kim);
-    D.balonRol.textContent = D.etiket[kim].rol.textContent;
+    D.balonRol.textContent = AJAN[kim].rol;
     D.balonTon.textContent = TON_AD[ton] || '';
     D.balonTam.textContent = metin;
     D.balonYazi.textContent = '';
     balonOlc();
     D.balon.classList.add('acik');
     yerlestir();
+    const ses = sesli ? seslendir(kim, metin) : null;
     let tamam = true;
     if (SAKIN) D.balonYazi.textContent = metin;
     else {
@@ -519,10 +613,25 @@ async function soyle(kim, kime, metin, ton) {
         }
         if (tamam) D.balonYazi.textContent = metin;
     }
-    S.sus();
-    if (!tamam) return false;
+    if (!tamam) {
+        S.sus();
+        if (ses) speechSynthesis.cancel();
+        return false;
+    }
     tutanakSatir(kim, metin, ton);
-    const ok = await bekle((SAKIN ? 2200 : 1000) + metin.length * 17);
+    let ok;
+    if (ses) {
+        let bitti = false;
+        ses.then(() => { bitti = true; });
+        ok = true;
+        while (!bitti && ok) ok = await bekle(150);
+        S.sus();
+        if (!ok) speechSynthesis.cancel();
+        else ok = await bekle(500);
+    } else {
+        S.sus();
+        ok = await bekle((SAKIN ? 2200 : 1000) + metin.length * 17);
+    }
     D.etiket[kim].kap.classList.remove('konusuyor');
     return ok;
 }
@@ -547,8 +656,133 @@ function bosGoster() {
     if (!d) m = 'Bot verisi bekleniyor…';
     else if (!d.dca || d.dca.enabled === false) m = 'DCA botu kapalı olduğu için masa toplanmıyor. Masa, DCA botunun giriş kararlarını verir.';
     else if (!d.dca.council) m = 'Masa verisi henüz gelmedi. Sunucudaki bot yeni sürümü en geç 1 saat içinde yükler; ilk tur ondan sonraki 15 dakikalık mumda başlar.';
-    D.not.textContent = m;
+    D.not.textContent = m + ' Bu arada masaya soru sorabilirsin.';
     D.not.hidden = false;
+}
+
+// ---------------------------------------------------------------- masaya soru
+async function gonder(url, govde) {
+    let tok = '';
+    try { tok = ((await (await fetch('/api/csrf', { credentials: 'same-origin' })).json()) || {}).token || ''; } catch (e) { /* asagida hata doner */ }
+    const r = await fetch(url, {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': tok },
+        body: JSON.stringify(govde)
+    });
+    let j = null;
+    try { j = await r.json(); } catch (e) { /* JSON degil */ }
+    if (!j || typeof j !== 'object') j = { ok: false, hata: 'http', mesaj: 'Sunucu cevabı okunamadı (HTTP ' + r.status + ').' };
+    if (!r.ok && j.ok !== false) j = { ok: false, hata: 'http', mesaj: j.error || ('HTTP ' + r.status) };
+    return j;
+}
+
+function sorDurumYaz(metin, tur) {
+    D.sorDurum.textContent = metin || '';
+    D.sorDurum.dataset.tur = tur || '';
+}
+
+function hataMetni(j) {
+    const h = (j && j.hata) || '';
+    if (h === 'anahtar_yok') return 'Sohbet için Anthropic API anahtarı gerekiyor: sunucudaki .env dosyasına ANTHROPIC_API_KEY=... satırı eklenince masa cevap verir.';
+    if (h === 'gunluk') return 'Bugünkü soru sınırı doldu (' + (j.sinir || '') + ' soru). Yarın yeniden açılır.';
+    if (h === 'hizli') return 'Biraz bekle: iki soru arasında birkaç saniye olmalı.';
+    if (h === 'red') return 'Bu soruya cevap verilemedi. Başka türlü sormayı dene.';
+    return (j && j.mesaj) || 'Cevap alınamadı, biraz sonra yeniden dene.';
+}
+
+function seslendir(kim, metin) {
+    if (!sesAcik || !('speechSynthesis' in window)) return null;
+    const u = new SpeechSynthesisUtterance(metin);
+    u.lang = 'tr-TR';
+    if (sesler.length) u.voice = sesler[0];
+    [u.pitch, u.rate] = PERDE[kim] || [1, 1];
+    return new Promise(r => {
+        const bit = () => r();
+        u.onend = bit;
+        u.onerror = bit;
+        setTimeout(bit, 5000 + metin.length * 120);             // ses motoru takilirsa akis durmasin
+        speechSynthesis.speak(u);
+    });
+}
+
+function dinlemeAc() {
+    const Tani = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Tani) return;
+    if (D.dinleyen) { D.dinleyen.stop(); return; }
+    const r = D.dinleyen = new Tani();
+    r.lang = 'tr-TR';
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    let duyulan = '', hata = false;
+    D.mik.setAttribute('aria-pressed', 'true');
+    sorDurumYaz('Dinliyorum… konuş, bitince kendiliğinden gönderilir.', 'bekle');
+    r.onresult = e => {
+        duyulan = Array.from(e.results).map(x => x[0].transcript).join(' ');
+        D.soru.value = duyulan;
+    };
+    r.onerror = e => {
+        hata = true;
+        sorDurumYaz(e.error === 'not-allowed' || e.error === 'service-not-allowed'
+            ? 'Mikrofon izni yok. Adres çubuğundaki kilit simgesinden bu siteye mikrofon izni verebilirsin.'
+            : e.error === 'no-speech' ? 'Ses duyulmadı, yeniden dene.' : 'Ses anlaşılamadı, yeniden dene ya da yaz.', 'hata');
+    };
+    r.onend = () => {
+        D.dinleyen = null;
+        D.mik.setAttribute('aria-pressed', 'false');
+        if (duyulan.trim()) sor(duyulan);
+        else if (!hata) sorDurumYaz('', '');
+    };
+    try { r.start(); } catch (e) { D.dinleyen = null; D.mik.setAttribute('aria-pressed', 'false'); }
+}
+
+async function sor(metin) {
+    metin = String(metin || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+    if (!metin || sorIs === 'istek' || !S) return;
+    sorIs = 'istek';
+    sohbet = true;
+    D.soru.value = '';
+    D.gonder.disabled = true;
+    if (simdi) hedef = simdi;                                   // cevaptan sonra masa ayni coinden surer
+    kes();
+    if (durdu) oynatDegis(false);
+    const n = nesil;
+    S.dinle(true);
+    tutanakBaslik('Soru · ' + saat(Date.now()));
+    tutanakSatir('sen', metin, '');
+    bolumAc('tutanak');
+    sorDurumYaz('Masa düşünüyor…', 'bekle');
+    const t0 = performance.now();
+    let j;
+    try { j = await gonder('/api/masa/sor', { soru: metin, gecmis: gecmis.slice(-8) }); } catch (e) { j = { ok: false, hata: 'ag', mesaj: 'Sunucuya ulaşılamadı.' }; }
+    S.dinle(false);
+    gecmis.push({ kim: 'sen', metin });
+    if (n === nesil) {
+        if (!j.ok || !Array.isArray(j.satirlar) || !j.satirlar.length) {
+            sorDurumYaz(hataMetni(j), 'hata');
+            tutanakNot(hataMetni(j));
+        } else {
+            const m = j.maliyet || {}, g = j.gun || {};
+            sorDurumYaz('Cevap ' + sayi((performance.now() - t0) / 1000, 1) + ' sn' + (m.usd !== undefined ? ' · bu soru ≈' + sayi(m.usd, 4) + '$' : '') +
+                (g.n ? ' · bugün ' + g.n + ' soru' + (g.usd !== undefined ? ', ≈' + sayi(g.usd, 3) + '$' : '') : ''), '');
+            sorIs = 'oyna';
+            for (const x of j.satirlar) {
+                const kim = AJAN[x && x.kim] ? x.kim : 'emrah', s = String((x && x.metin) || '').trim().slice(0, 700);
+                if (!s) continue;
+                gecmis.push({ kim, metin: s });
+                if (!(await soyle(kim, 'sen', s, '', true))) break;
+            }
+        }
+    }
+    while (gecmis.length > 16) gecmis.shift();
+    if (n === nesil) {
+        konusan = null;
+        S.sus();
+        D.balon.classList.remove('acik');
+        await bekle(900);
+    }
+    D.gonder.disabled = false;
+    sorIs = false;
+    if (n === nesil) kes();                                     // masa kaldigi coinden yeniden baslar
+    sohbet = false;
 }
 
 // ---------------------------------------------------------------- sahnedeki ekranlar
@@ -562,24 +796,30 @@ function coinGoster(s, cerceve) {
     });
 }
 
+/** Uzmanin kendi coini: once masadaki oturum (bot o coinle islem yapiyorsa), yoksa piyasa verisi. */
+function kendiCoini(id, ss) {
+    const c = AJAN[id].coin, s = ss.find(x => x.s === c), p = piyasa && piyasa.coins && piyasa.coins[c];
+    if (s) return { c, px: canliFiyat(s.sym) || s.px, closes: (s.closes || []).map(Number), rsi: s.rsi, karar: kisaKarar(s), renk: (KARAR[s.act] || KARAR.girme).renk };
+    if (p) return { c, px: p.px, closes: (p.closes || []).map(Number), rsi: p.rsi, ch: p.ch24, yon: p.yon };
+    return { c, closes: [] };
+}
+
 function ekranlar(s, ss) {
     if (!araclar) return;
-    const { grafikCiz, yuvar } = araclar, sec = {};
-    for (const x of ss) if (!sec[x.by] || x.sym === s.sym) sec[x.by] = x;
+    const { grafikCiz, yuvar } = araclar;
     for (const id of UZMAN) {
-        const x = sec[id];
+        const x = s.by === id ? { c: s.s, closes: (s.closes || []).map(Number) } : kendiCoini(id, ss);
         S.ekran(id, (c, w, h) => {
             c.fillStyle = '#0b1024';
             c.fillRect(0, 0, w, h);
-            if (!x) return;
-            const r = COIN_RENK[x.s] || '#4dff9e';
+            const r = COIN_RENK[x.c] || '#4dff9e';
             c.fillStyle = r;
             c.font = '800 34px "Segoe UI", sans-serif';
-            c.fillText(x.s, 14, 40);
-            grafikCiz(c, (x.closes || []).map(Number), 14, 56, w - 28, h - 70, r, 5);
+            c.fillText(x.c, 14, 40);
+            grafikCiz(c, x.closes, 14, 56, w - 28, h - 70, r, 5);
         });
     }
-    S.ekran('hasan', (c, w, h) => {
+    S.ekran('emrah', (c, w, h) => {
         c.fillStyle = '#f4efe4';
         c.fillRect(0, 0, w, h);
         ss.slice(0, 6).forEach((x, i) => {
@@ -592,29 +832,32 @@ function ekranlar(s, ss) {
             c.fill();
         });
     });
-    const st = window.__lastState || {}, dca = st.dca || {}, cap = +dca.cap_usd || 0, top = +dca.total_notional || 0;
-    S.ekran('mert', (c, w, h) => {
-        c.fillStyle = '#0f2a28';
+    const dca = (window.__lastState || {}).dca || {}, cap = +dca.cap_usd || 0, top = +dca.total_notional || 0;
+    S.ekran('ismail', (c, w, h) => {
+        c.fillStyle = '#0f1d33';
         c.fillRect(0, 0, w, h);
-        c.fillStyle = '#4fd1bd';
+        c.fillStyle = AJAN.ismail.renk;
         c.font = '800 30px "Segoe UI", sans-serif';
         c.fillText(sayi(dca.equity || 0, 0) + '$', 16, 44);
         c.fillStyle = 'rgba(255,255,255,.15)';
         yuvar(c, 16, 70, w - 32, 26, 12);
         c.fill();
-        c.fillStyle = top > cap * .8 ? '#ff9f43' : '#4fd1bd';
+        c.fillStyle = top > cap * .8 ? '#ff9f43' : AJAN.ismail.renk;
         yuvar(c, 16, 70, Math.max(14, (w - 32) * Math.min(1, cap ? top / cap : 0)), 26, 12);
         c.fill();
+        c.fillStyle = (+dca.day_pnl || 0) < 0 ? '#ff8a80' : '#6ee7a5';
+        c.font = '700 24px "Segoe UI", sans-serif';
+        c.fillText('bugün ' + dolar(dca.day_pnl), 16, 136);
     });
     const f = (council() || {}).feed || {};
-    S.ekran('duru', (c, w, h) => {
-        c.fillStyle = '#f7f1fa';
+    S.ekran('gul', (c, w, h) => {
+        c.fillStyle = '#fbf1f5';
         c.fillRect(0, 0, w, h);
         (f.heads || []).slice(0, 6).forEach((x, i) => {
-            c.fillStyle = x.m > 0 ? '#2f9e66' : x.m < 0 ? '#d4483b' : '#9a8fa3';
+            c.fillStyle = x.m > 0 ? '#2f9e66' : x.m < 0 ? '#d4483b' : '#a58f9b';
             yuvar(c, 14, 16 + i * 23, 12, 12, 6);
             c.fill();
-            c.fillStyle = '#5b4d63';
+            c.fillStyle = '#6b4d5b';
             yuvar(c, 34, 18 + i * 23, (w - 52) * (.45 + ((x.t || '').length % 7) / 12), 8, 4);
             c.fill();
         });
@@ -624,64 +867,103 @@ function ekranlar(s, ss) {
 function panolar(c) {
     if (!araclar) return;
     const st = window.__lastState || {}, dca = st.dca || {}, f = c.feed || {}, ss = oturumlar(c);
-    const imza = turSaati(c) + ':' + (f.ts || 0) + ':' + Math.round(+dca.equity || 0) + ':' + Math.round(+dca.total_notional || 0);
+    const imza = turSaati(c) + ':' + (f.ts || 0) + ':' + Math.round(+dca.equity || 0) + ':' + Math.round(+dca.total_notional || 0) + ':' +
+        (+dca.day_pnl || 0).toFixed(2) + ':' + (+dca.open_pnl || 0).toFixed(1) + ':' + (piyasa ? piyasa.ts : 0);
     if (imza === imzaPano) return;
     imzaPano = imza;
-    const { grafikCiz, yuvar } = araclar;
-    const zemin = (k, w, h, baslik, renk) => {
-        k.fillStyle = '#121729';
+    const { grafikCiz, yuvar, sarmala } = araclar;
+    const zemin = (k, w, h, baslik, renk, alt) => {
+        k.fillStyle = '#111627';
         k.fillRect(0, 0, w, h);
         k.fillStyle = renk;
-        k.fillRect(0, 0, w, 8);
+        k.fillRect(0, 0, w, Math.round(h * .025));
         k.fillStyle = '#fff';
-        k.font = '700 40px Georgia, serif';
-        k.fillText(baslik, 26, 62);
-    };
-    S.panoCiz('duru', (k, w, h) => {
-        zemin(k, w, h, 'HABERLER', AJAN.duru.renk);
-        if (f.fng !== null && f.fng !== undefined) {
-            k.font = '800 92px "Segoe UI", sans-serif';
-            k.fillStyle = f.fng <= 44 ? '#ff8a7a' : f.fng >= 56 ? '#6ee7a5' : '#ffe08a';
-            k.fillText(String(f.fng), 26, 178);
-            k.font = '600 30px "Segoe UI", sans-serif';
-            k.fillStyle = '#cfd8e3';
-            k.fillText('korku endeksi', 170, 136);
-            k.fillText(korku(f.fng), 170, 174);
+        k.font = '700 ' + Math.round(h * .12) + 'px Georgia, serif';
+        k.textBaseline = 'alphabetic';
+        k.fillText(baslik, w * .04, h * .17);
+        if (alt) {
+            k.font = '600 ' + Math.round(h * .062) + 'px "Segoe UI", sans-serif';
+            k.fillStyle = renk;
+            k.textAlign = 'right';
+            k.fillText(alt, w * .96, h * .16);
+            k.textAlign = 'left';
         }
-        k.font = '500 26px "Segoe UI", sans-serif';
+    };
+    S.panoCiz('gul', (k, w, h) => {
+        zemin(k, w, h, 'HABERLER', AJAN.gul.renk, 'Gül · haber ve forum');
+        if (f.fng !== null && f.fng !== undefined) {
+            k.font = '800 ' + Math.round(h * .19) + 'px "Segoe UI", sans-serif';
+            k.fillStyle = f.fng <= 44 ? '#ff8a7a' : f.fng >= 56 ? '#6ee7a5' : '#ffe08a';
+            k.fillText(String(f.fng), w * .04, h * .42);
+            k.font = '600 ' + Math.round(h * .055) + 'px "Segoe UI", sans-serif';
+            k.fillStyle = '#cfd8e3';
+            k.fillText('korku endeksi', w * .2, h * .31);
+            k.fillText(korku(f.fng), w * .2, h * .4);
+        }
+        k.font = '500 ' + Math.round(h * .048) + 'px "Segoe UI", sans-serif';
+        let y = h * .53;
+        for (const x of (f.heads || []).filter(x => x && x.t).slice(0, 4)) {
+            k.fillStyle = x.m > 0 ? '#6ee7a5' : x.m < 0 ? '#ff8a7a' : '#9aa8b8';
+            k.beginPath();
+            k.arc(w * .05, y - h * .016, h * .012, 0, Math.PI * 2);
+            k.fill();
+            k.fillStyle = '#e6edf5';
+            k.fillText(sarmala(k, x.t, w * .86, 1)[0] || '', w * .075, y);
+            y += h * .085;
+        }
+        k.font = '500 ' + Math.round(h * .045) + 'px "Segoe UI", sans-serif';
         k.fillStyle = '#9aa8b8';
-        k.fillText(f.ts ? (f.ok + '/' + f.all + ' kaynak · ' + saat(f.ts)) : 'kaynaklar bekleniyor', 26, h - 34);
+        k.fillText(f.ts ? (f.ok + '/' + f.all + ' kaynak · ' + saat(f.ts)) : 'kaynaklar bekleniyor', w * .04, h * .94);
     });
-    S.panoCiz('mert', (k, w, h) => {
-        zemin(k, w, h, 'KASA', AJAN.mert.renk);
-        k.font = '800 70px "Segoe UI", sans-serif';
+    S.panoCiz('ismail', (k, w, h) => {
+        zemin(k, w, h, 'GELİR-GİDER', AJAN.ismail.renk, 'İsmail · finans');
+        k.font = '800 ' + Math.round(h * .15) + 'px "Segoe UI", sans-serif';
         k.fillStyle = '#fff';
-        k.fillText(sayi(dca.equity || 0, 2) + '$', 26, 150);
+        k.fillText(sayi(dca.equity || 0, 2) + '$', w * .04, h * .38);
+        k.font = '600 ' + Math.round(h * .05) + 'px "Segoe UI", sans-serif';
+        k.fillStyle = '#9aa8b8';
+        k.fillText('bakiye', w * .04, h * .46);
+        const satir = (etiket, v, y) => {
+            k.font = '600 ' + Math.round(h * .058) + 'px "Segoe UI", sans-serif';
+            k.fillStyle = '#cfd8e3';
+            k.fillText(etiket, w * .5, y);
+            k.textAlign = 'right';
+            k.fillStyle = (+v || 0) < 0 ? '#ff8a7a' : '#6ee7a5';
+            k.fillText(dolar(v), w * .96, y);
+            k.textAlign = 'left';
+        };
+        satir('Bugün (kesin)', dca.day_pnl, h * .3);
+        satir('Toplam (kesin)', dca.pnl_total, h * .4);
+        satir('Açık işlemler', dca.open_pnl, h * .5);
         const cap = +dca.cap_usd || 0, top = +dca.total_notional || 0;
         k.fillStyle = 'rgba(255,255,255,.12)';
-        yuvar(k, 26, 186, w - 52, 30, 15);
+        yuvar(k, w * .04, h * .62, w * .92, h * .07, h * .035);
         k.fill();
-        k.fillStyle = top > cap * .8 ? '#ff9f43' : AJAN.mert.renk;
-        yuvar(k, 26, 186, Math.max(30, (w - 52) * Math.min(1, cap ? top / cap : 0)), 30, 15);
+        k.fillStyle = top > cap * .8 ? '#ff9f43' : AJAN.ismail.renk;
+        yuvar(k, w * .04, h * .62, Math.max(h * .07, w * .92 * Math.min(1, cap ? top / cap : 0)), h * .07, h * .035);
         k.fill();
-        k.font = '500 26px "Segoe UI", sans-serif';
+        k.font = '500 ' + Math.round(h * .05) + 'px "Segoe UI", sans-serif';
         k.fillStyle = '#9aa8b8';
-        k.fillText('pozisyon ' + sayi(top, 0) + '$ / sınır ' + sayi(cap, 0) + '$', 26, h - 34);
+        k.fillText('pozisyon ' + sayi(top, 0) + '$ / sınır ' + sayi(cap, 0) + '$', w * .04, h * .79);
+        k.fillText((dca.closed_total || 0) + ' işlem kapandı · ' + (dca.won_total || 0) + ' kazançlı', w * .04, h * .9);
     });
-    for (const id of ['kerem', 'baran']) {
-        const benim = ss.filter(x => x.by === id).slice(0, 2);
+    for (const id of UZMAN) {
+        const x = kendiCoini(id, ss), r = COIN_RENK[x.c] || '#7ee7ff', diger = digerleri(id);
         S.panoCiz(id, (k, w, h) => {
-            zemin(k, w, h, ad(id).toUpperCase(), AJAN[id].renk);
-            benim.forEach((x, i) => {
-                const y = 92 + i * 108, r = COIN_RENK[x.s] || '#7ee7ff', kr = KARAR[x.act] || KARAR.girme;
-                k.font = '800 30px "Segoe UI", sans-serif';
-                k.fillStyle = r;
-                k.fillText(x.s, 26, y + 34);
-                k.fillStyle = kr.renk;
-                k.font = '700 20px "Segoe UI", sans-serif';
-                k.fillText(kisaKarar(x), 26, y + 64);
-                grafikCiz(k, (x.closes || []).map(Number), 170, y + 6, w - 200, 76, r, 5);
-            });
+            zemin(k, w, h, x.c, r, ad(id));
+            k.font = '800 ' + Math.round(h * .15) + 'px "Segoe UI", sans-serif';
+            k.fillStyle = '#fff';
+            k.fillText(x.px ? fiyat(x.px) + '$' : 'fiyat bekleniyor', w * .05, h * .4);
+            k.font = '700 ' + Math.round(h * .072) + 'px "Segoe UI", sans-serif';
+            if (x.karar) { k.fillStyle = x.renk; k.fillText('Masa: ' + x.karar, w * .05, h * .53); }
+            else if (x.ch !== undefined && x.ch !== null) {
+                k.fillStyle = x.ch < 0 ? '#ff8a7a' : '#6ee7a5';
+                k.fillText('24 saat ' + yuzde(x.ch) + (x.rsi ? ' · RSI ' + sayi(x.rsi, 0) : ''), w * .05, h * .53);
+            }
+            grafikCiz(k, x.closes, w * .05, h * .6, w * .9, h * .22, r, 4);
+            k.font = '500 ' + Math.round(h * .06) + 'px "Segoe UI", sans-serif';
+            k.fillStyle = '#9aa8b8';
+            k.fillText(diger.length ? 'Bu dönem bakıyor: ' + diger.join(', ') : x.karar ? 'Bot bu coinle işlem yapıyor' : 'Bot bu coinle henüz işlem yapmıyor', w * .05, h * .94);
         });
     }
 }
@@ -738,13 +1020,17 @@ function tutanakBaslik(metin) {
 }
 
 function tutanakSatir(kim, metin, ton) {
-    const li = el('li', ton === '!' ? 'karar' : '');
-    li.style.setProperty('--renk', AJAN[kim].renk);
+    const sen = kim === 'sen', li = el('li', ton === '!' ? 'karar' : sen ? 'sen' : '');
+    li.style.setProperty('--renk', sen ? '#dfe9f2' : AJAN[kim].renk);
     li.dataset.ton = ton || '';
-    li.append(el('span', 'kim', ad(kim)), el('span', 'rol', D.etiket[kim].rol.textContent));
+    li.append(el('span', 'kim', ad(kim)), el('span', 'rol', sen ? 'soru' : AJAN[kim].rol));
     if (TON_AD[ton] && ton !== '!') li.append(el('span', 'ton', TON_AD[ton]));
     li.append(el('p', '', metin));
     tutanakEkle(li);
+}
+
+function tutanakNot(metin) {
+    tutanakEkle(el('li', 'not', metin));
 }
 
 function defterCiz(ledger) {
@@ -778,6 +1064,73 @@ function defterCiz(ledger) {
         }
         li.append(el('time', '', zamanYaz(x.t)), b, alt);
         k.append(li);
+    }
+}
+
+/** Ismail'in gelir-gider tablosu: kasa ozeti, gun gun kapanan islemler, acik islemler. */
+function kasaCiz(c) {
+    const dca = (window.__lastState || {}).dca || {}, ledger = Array.isArray(c.ledger) ? c.ledger : [];
+    const acik = (dca.coins || []).filter(x => x && x.deal);
+    const imza = [dca.equity, dca.day_pnl, dca.pnl_total, dca.open_pnl, dca.closed_total, dca.total_notional, ledger.length && ledger[0].id,
+        acik.map(x => x.symbol + x.deal.orders + x.deal.pnl).join()].join(':');
+    if (imza === imzaKasa) return;
+    imzaKasa = imza;
+    const k = D.bolum.kasa;
+    k.textContent = '';
+    if (dca.equity === undefined) {
+        k.append(el('p', 'masa-bos', 'Kasa verisi bekleniyor.'));
+        return;
+    }
+    const olc = el('div', 'masa-olcu');
+    const kutu = (b, v, renk) => {
+        const d = el('div'), x = el('b', '', v);
+        if (renk !== undefined) x.className = renk < 0 ? 'eks' : 'art';
+        d.append(el('small', '', b), x);
+        olc.append(d);
+    };
+    kutu('Bakiye', sayi(dca.equity) + '$');
+    kutu('Pozisyon / sınır', sayi(dca.total_notional, 0) + '$ / ' + sayi(dca.cap_usd, 0) + '$');
+    kutu('Bugün kesinleşen', dolar(dca.day_pnl) + ' · ' + (dca.day_closed || 0) + ' işlem', +dca.day_pnl || 0);
+    kutu('Toplam kesinleşen', dolar(dca.pnl_total) + ' · ' + (dca.closed_total || 0) + ' işlem', +dca.pnl_total || 0);
+    kutu('Açık işlemler (kesin değil)', dolar(dca.open_pnl), +dca.open_pnl || 0);
+    kutu('Kazançlı kapanan', dca.closed_total ? '%' + sayi(100 * (dca.won_total || 0) / dca.closed_total, 0) + ' · ' + (dca.won_total || 0) + '/' + dca.closed_total : '-');
+    k.append(olc);
+    const gun = {};
+    for (const x of ledger) {
+        if (x.k !== 'kapandi') continue;
+        const d = new Date(x.t), g = d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' }), n = +x.n || 0;
+        const r = gun[g] || (gun[g] = { g, t: x.t, n: 0, kar: 0, zarar: 0 });
+        r.n++;
+        if (n >= 0) r.kar += n; else r.zarar += n;
+    }
+    const rows = Object.values(gun).sort((a, b) => b.t - a.t);
+    k.append(el('p', 'masa-ara', 'Gün gün kapanan işlemler'));
+    if (!rows.length) k.append(el('p', 'masa-bos', 'Karar defterinde henüz kapanan işlem yok.'));
+    else {
+        const t = el('table', 'masa-coinler masa-kasa-tablo'), ust = el('tr');
+        for (const h of ['Gün', 'İşlem', 'Gelir', 'Gider', 'Net']) ust.append(el('th', '', h));
+        t.append(ust);
+        for (const r of rows) {
+            const tr = el('tr'), net = r.kar + r.zarar;
+            tr.append(el('td', '', r.g), el('td', '', r.n), el('td', 'art', '+' + sayi(r.kar)), el('td', 'eks', '−' + sayi(Math.abs(r.zarar))),
+                el('td', net < 0 ? 'eks' : 'art', dolar(net)));
+            t.append(tr);
+        }
+        k.append(t, el('p', 'masa-dip', 'Karar defterinin son kayıtlarından; işlem ücreti dahil net sonuçlar.'));
+    }
+    k.append(el('p', 'masa-ara', 'Açık işlemler'));
+    if (!acik.length) k.append(el('p', 'masa-bos', 'Şu an açık işlem yok.'));
+    else {
+        const t = el('table', 'masa-coinler masa-kasa-tablo'), ust = el('tr');
+        for (const h of ['Coin', 'Yön', 'Tutar', 'Emir', 'K/Z']) ust.append(el('th', '', h));
+        t.append(ust);
+        for (const x of acik) {
+            const tr = el('tr'), p = +x.deal.pnl || 0;
+            tr.append(el('td', '', x.symbol.split('/')[0]), el('td', '', x.deal.side === 'long' ? 'LONG' : 'SHORT'), el('td', '', sayi(x.deal.usd, 0) + '$'),
+                el('td', '', (x.deal.orders || 1) + '/' + (x.deal.max_orders || 6)), el('td', p < 0 ? 'eks' : 'art', dolar(p)));
+            t.append(tr);
+        }
+        k.append(t);
     }
 }
 
@@ -833,9 +1186,25 @@ function baslikSatir(h, cls) {
     return d;
 }
 
+/** BTC, ETH, SOL fiyatlari: uzmanlarin panolari icin (dakikada bir, yalniz masa acikken). */
+async function piyasaAl() {
+    if (Date.now() - piyasaT < 60000 || !gorunur()) return;
+    piyasaT = Date.now();
+    try {
+        const r = await fetch('/api/masa/piyasa', { credentials: 'same-origin' });
+        const j = r.ok ? await r.json() : null;
+        if (j && j.coins && typeof j.coins === 'object') piyasa = j;
+    } catch (e) { /* panolar masadaki veriyle cizilir */ }
+}
+
 function tazele() {
+    piyasaAl();
     const c = council();
-    if (!c || !D.bolum) return;
+    if (!D.bolum) return;
+    if (!c) {
+        if (window.__lastState) kasaCiz({});
+        return;
+    }
     const l = Array.isArray(c.ledger) ? c.ledger : [];
     const d = l.length ? l[0].id + ':' + l[0].t + ':' + l.length : '0';
     if (d !== imzaDefter) {
@@ -847,6 +1216,7 @@ function tazele() {
         imzaHaber = f.ts || 0;
         haberCiz(f);
     }
+    kasaCiz(c);
     panolar(c);
 }
 
@@ -855,13 +1225,14 @@ try {
     addEventListener('hashchange', sekme);
     addEventListener('scroll', () => { if (!masaAcik()) panelY = scrollY; }, { passive: true });
     document.addEventListener('visibilitychange', () => { if (S) S.calistir(gorunur()); });
-    window.__masa = {                                           // tarayici testleri icin (yalniz okur; hiz: oynatma hizi)
+    window.__masa = {                                           // tarayici testleri icin (hiz: oynatma hizi, sor: soru gonder)
         hiz: x => { hiz = Math.max(.25, Math.min(20, +x || 1)); },
         yer: id => S && S.nerede(id),
         resim: () => S && S.resim ? S.resim() : null,
+        sor: m => sor(m),
         durum: () => ({
             kuruldu, hazir: !!S, duz, acildi, durdu, konusan, simdi, kare: kareSay, balon: D.balonYazi ? D.balonYazi.textContent : '',
-            bilgi: S && S.bilgi ? S.bilgi() : null
+            sohbet, soru: sorIs, sorDurum: D.sorDurum ? D.sorDurum.textContent : '', bilgi: S && S.bilgi ? S.bilgi() : null
         })
     };
     sekme();

@@ -110,7 +110,7 @@ function auth_send_security_headers(): void
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: strict-origin-when-cross-origin');
-    header('Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=(), encrypted-media=()');
+    header('Permissions-Policy: geolocation=(), microphone=(self), camera=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=(), encrypted-media=()');
     header('Cross-Origin-Opener-Policy: same-origin');
     header('Cross-Origin-Resource-Policy: same-origin');
     header_remove('X-Powered-By');
@@ -127,7 +127,7 @@ function auth_send_security_headers(): void
     header('Permissions-Policy: accelerometer=(), autoplay=(), camera=(), '
          . 'cross-origin-isolated=(), display-capture=(), encrypted-media=(), '
          . 'fullscreen=(self), geolocation=(), gyroscope=(), keyboard-map=(), '
-         . 'magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), '
+         . 'magnetometer=(), microphone=(self), midi=(), payment=(), picture-in-picture=(), '
          . 'publickey-credentials-get=(), screen-wake-lock=(), sync-xhr=(self), '
          . 'usb=(), web-share=(), xr-spatial-tracking=()');
 }

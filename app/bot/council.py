@@ -1,8 +1,8 @@
 """
 Yuvarlak masa: DCA botunun giris kararini veren alti ajan.
 
-  3 coin uzmani   Listedeki coinleri paylasir (6 coin: ikiser, 3 coin: birer). Yon (trend
-                  puani) ve zamanlama (RSI) onun sozudur.                      ONAYI SART
+  3 coin uzmani   Zubeyde BTC, Sude ETH, Tugra SOL uzmanidir. Listedeki diger coinler en az
+                  isi olana verilir. Yon (trend puani) ve zamanlama (RSI) onun sozudur. ONAYI SART
   Finans          Kasayi korur: guvenlik molasi, en az bakiye, toplam pozisyon siniri
                   (ONAYI SART). Ayrica piyasanin gidisini yorumlar (danisman).
   Haber ve forum  bot/market_feed.py'nin topladigi basliklari ve forum havasini aktarir
@@ -23,9 +23,10 @@ STATE_KEY = 'dca_council'
 HISTORY_KEY = 'dca_council_history'    # girilen her islem: danisman oylari + sonuc (ileride olculebilsin)
 HISTORY_MAX = 1000
 M15 = 15 * 60 * 1000
-EXPERTS = ('kerem', 'elif', 'baran')
-AGENTS = (('hasan', 'Hasan', 'Karar mercii'), ('kerem', 'Kerem', 'Coin uzmanı'), ('elif', 'Elif', 'Coin uzmanı'),
-          ('baran', 'Baran', 'Coin uzmanı'), ('duru', 'Duru', 'Haber ve forum'), ('mert', 'Mert', 'Finans'))
+EXPERTS = ('zubeyde', 'sude', 'tugra')
+HOME = {'BTC': 'zubeyde', 'ETH': 'sude', 'SOL': 'tugra'}       # her uzmanin kendi coini
+AGENTS = (('emrah', 'Emrah', 'Karar mercii'), ('zubeyde', 'Zübeyde', 'BTC uzmanı'), ('sude', 'Sude', 'ETH uzmanı'),
+          ('tugra', 'Tuğra', 'SOL uzmanı'), ('gul', 'Gül', 'Haber ve forum'), ('ismail', 'İsmail', 'Finans'))
 NAME = {a[0]: a[1] for a in AGENTS}
 LEDGER_MAX = 30
 FEED_STALE = 3 * 3600 * 1000           # bundan eski haberle yorum yapilmaz
@@ -56,9 +57,19 @@ def decide(rsi, direction, low, high, taken=False, fresh=True, block=None):
 
 
 def expert_of(symbols, sym):
-    """Coinin uzmani: liste sirasiyla uce bolunur."""
-    n = len(symbols)
-    return EXPERTS[symbols.index(sym) * 3 // n] if n >= 3 else EXPERTS[symbols.index(sym)]
+    """Coinin uzmani: BTC, ETH ve SOL kendi uzmaninda; diger coinler sirayla en az isi olana."""
+    load = dict.fromkeys(EXPERTS, 0)
+    for s in symbols:
+        if base(s) in HOME:
+            load[HOME[base(s)]] += 1
+    for s in symbols:
+        who = HOME.get(base(s))
+        if who is None:
+            who = min(EXPERTS, key=lambda e: (load[e], EXPERTS.index(e)))
+            load[who] += 1
+        if s == sym:
+            return who
+    raise ValueError(sym)
 
 
 # ----------------------------------------------------------------------
@@ -293,9 +304,9 @@ def talk(f):
         lines.append([who, text, tone])
 
     if holding:
-        say('hasan', '{0} açık bir {1} işlemimiz var. {2}, tutuyor muyuz?'.format(at(s), SIDE[want], NAME[me]))
+        say('emrah', '{0} açık bir {1} işlemimiz var. {2}, tutuyor muyuz?'.format(at(s), SIDE[want], NAME[me]))
     else:
-        say('hasan', _pick(f, ('Sırada {0} var, fiyat {1}$. {2}, ne görüyorsun?',
+        say('emrah', _pick(f, ('Sırada {0} var, fiyat {1}$. {2}, ne görüyorsun?',
                                '{2}, {0} için durum nedir? Fiyat {1}$.',
                                '{0} dosyasını açıyorum, fiyat {1}$. Söz sende {2}.')).format(s, price(f['px']), NAME[me]))
     text, tone = _owner(f)
@@ -326,12 +337,12 @@ def talk(f):
         say(peers[-1], 'Ters giderse {0}. parça {1}$ seviyesinde. {2} hakkın {3} kullanıldı.'.format(
             f['deal']['n'] + 1, price(f['deal']['next']), f['extra'] + 1, count_of(f['deal']['n'])))
 
-    text, tone, votes['duru'] = _news(f, want)
-    say('duru', text, tone)
-    text, tone, votes['mert'] = _finance(f, want)
-    say('mert', text, tone)
+    text, tone, votes['gul'] = _news(f, want)
+    say('gul', text, tone)
+    text, tone, votes['ismail'] = _finance(f, want)
+    say('ismail', text, tone)
 
-    against = [NAME[k] for k in ('kerem', 'elif', 'baran', 'duru', 'mert') if k != me and votes[k] < 0]
+    against = [NAME[k] for k in EXPERTS + ('gul', 'ismail') if k != me and votes[k] < 0]
     if holding:
         act, x = 'tut', f['deal']
         if d == -want:
@@ -356,8 +367,8 @@ def talk(f):
         else:
             end = _pick(f, ('Yön var, doğru an gelmedi.', 'Acele yok, {0} doğru fiyatı bekliyor.'.format(NAME[me])))
         end = 'Karar: GİRİLMEYECEK. ' + end
-    say('hasan', end, '!')
-    votes['hasan'] = 1 if act in ('gir', 'tut') else -1
+    say('emrah', end, '!')
+    votes['emrah'] = 1 if act in ('gir', 'tut') else -1
     return act, lines, votes
 
 

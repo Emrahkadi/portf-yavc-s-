@@ -1183,10 +1183,12 @@ if ($path === '/api/klines') {
     $end = isset($_GET['end']) ? max(0, (int)$_GET['end']) : 0;
     $st = read_state();
     $sym = (string)($st['symbol'] ?? '');
-    // Coin sepeti: grafikte sepetteki diger coinler de secilebilir (sadece onlar)
+    // Grafikte botun islem yaptigi diger coinler de secilebilir (sadece onlar)
     $want = (string)($_GET['symbol'] ?? '');
     if ($want !== '' && $want !== $sym) {
-        foreach ((array)($st['trend']['extras'] ?? []) as $x) {
+        $basket = array_merge((array)($st['trend']['extras'] ?? []),
+            (array)($st['dca']['coins'] ?? []), (array)($st['dca']['old'] ?? []));
+        foreach ($basket as $x) {
             if (is_array($x) && (string)($x['symbol'] ?? '') === $want) {
                 $sym = $want;
                 break;

@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#050519">
 <link rel="icon" href="/assets/conqueror.svg">
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/lightweight-charts.js"></script>
-<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261219b" defer></script>
+<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261225a" defer></script>
 <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -75,6 +75,7 @@
     .grid { display: grid; gap: 14px; }
     .cards { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); margin-bottom: 14px; }
     .cols { grid-template-columns: 2fr 1fr; }
+    .cols > *, .cols .card { min-width: 0; }   /* genis tablo/dugmeler sayfayi tasirmasin */
     @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
     .card {
         background: var(--card); border: 1px solid var(--border); border-radius: 14px;
@@ -108,7 +109,7 @@
     .chart-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 4;
         font-size: 12px; color: var(--muted); background: rgba(5,8,20,.85); padding: 8px 14px; border-radius: 8px; }
     .chart-status[hidden] { display: none; }
-    .tf-group { display: flex; gap: 2px; background: rgba(255,255,255,.04); border: 1px solid var(--border);
+    .tf-group { display: flex; flex-wrap: wrap; gap: 2px; background: rgba(255,255,255,.04); border: 1px solid var(--border);
         border-radius: 8px; padding: 2px; }
     .tf-btn { padding: 3px 9px; font-size: 11px; font-weight: 600; border: 0; border-radius: 6px; cursor: pointer;
         background: transparent; color: var(--muted); transition: background .15s, color .15s; }
@@ -222,6 +223,7 @@
         box-shadow: 0 8px 26px rgba(0,0,0,.5);
         border: 1px solid rgba(255,255,255,.1);
         max-width: 340px;
+        pointer-events: none;   /* altindaki dugmeler (ACIL DURDUR) her an tiklanabilsin */
     }
     .toast.show { opacity: 1; transform: translateX(0); }
     .toast-success { background: linear-gradient(135deg, #2ea043, #238636); }
@@ -319,7 +321,7 @@
         .btn { padding: 6px 10px; font-size: 10.5px; margin-left: 2px; }
         .tool-btn { padding: 3px 7px; font-size: 10px; }
         table { font-size: 11px; }
-        th, td { padding: 5px 6px; }
+        th, td { padding: 5px 3px; }
         .log-item { font-size: 10px; gap: 6px; }
         .toast { font-size: 11px; padding: 8px 12px; }
     }
@@ -449,7 +451,7 @@
             <div id="gridBox" class="muted">Yükleniyor...</div>
         </div>
         <div class="card">
-            <h3>📈 Trend Modu</h3>
+            <h3 id="trendTitle">📈 Trend Modu</h3>
             <div id="trendBox" class="muted">Yükleniyor...</div>
         </div>
         <div class="card">

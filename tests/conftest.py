@@ -21,3 +21,6 @@ _TMP = tempfile.mkdtemp(prefix='btcbot-tests-')
 os.environ['BOT_STATE_FILE'] = os.path.join(_TMP, 'bot_state.json')
 os.environ['BOT_DB_FILE'] = os.path.join(_TMP, 'bot.db')
 os.environ['BOT_LOG_DIR'] = os.path.join(_TMP, 'logs')
+# Eski testler grid ve 1 saatlik trend modunu dener; DCA modu acikken bunlar islem
+# acmaz. DCA'nin ana programa baglantisi: test_dca_glue.py (modu kendisi acar).
+os.environ['DCA_ENABLED'] = 'false'

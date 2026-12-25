@@ -673,7 +673,12 @@ class FuturesExchange:
             log.warning("[STOP] Acik stop emirleri okunamadi: {0}".format(e))
             orders = []
         out = list(algo)
+        # ccxt 4.5+: trigger=True da Algo API'yi okur. Ayni stop iki kez listelenirse
+        # ikincisi "fazla" sanilip GERCEK stop iptal edilirdi -> numaradan ayikla.
+        seen = {str(a['id']) for a in algo}
         for o in orders or []:
+            if str(o.get('id')) in seen:
+                continue
             info = o.get('info') or {}
             otype = str(o.get('type') or info.get('orderType') or
                         info.get('type') or '').lower()

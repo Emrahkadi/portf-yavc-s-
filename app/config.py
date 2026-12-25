@@ -230,6 +230,29 @@ class Config:
     # yeni pozisyon yok. 0 = kapali (kullanici istegi: zarardan sonra durmasin).
     # Buyuk dusus korumasi (TREND_MAX_DRAWDOWN_PCT) acik kalir.
     TREND_DAILY_LOSS_PCT = float(os.getenv("TREND_DAILY_LOSS_PCT", "0"))
+    # --- DCA BOTU (bot/dca_mode.py) ---
+    # Grafik trendinin yonunde kisa geri cekilmede alir, fiyat ters gittikce esit
+    # ekler, ortalamanin %2 ilerisinde hepsini kapatir. Acikken TRADING_STRATEGY'ye
+    # BAKILMAZ: 1 saatlik trend kurali yeni islem acmaz, ondan kalan pozisyonlar
+    # kendi stopuyla kapanana kadar yonetilir. Eski kurala donus: DCA_ENABLED=false
+    DCA_ENABLED = os.getenv("DCA_ENABLED", "true").strip().lower() == "true"
+    DCA_SYMBOLS = [normalize_futures_symbol(s) for s in
+                   os.getenv("DCA_SYMBOLS", "SOL,BNB,XRP,DOGE,ADA,AVAX").split(",") if s.strip()]
+    DCA_RSI_LOW = float(os.getenv("DCA_RSI_LOW", "35"))
+    DCA_RSI_HIGH = float(os.getenv("DCA_RSI_HIGH", "65"))
+    DCA_EXTRA_ORDERS = int(os.getenv("DCA_EXTRA_ORDERS", "5"))
+    DCA_STEP_PCT = float(os.getenv("DCA_STEP_PCT", "4"))
+    DCA_TAKE_PROFIT_PCT = float(os.getenv("DCA_TAKE_PROFIT_PCT", "2"))
+    # Bir emrin tutari = bakiye / DCA_DIVISOR (Binance'in en kucuk emrinden kucuk olmaz)
+    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "18"))
+    # Tum pozisyonlarin toplami bakiyenin bu katini asacaksa yeni emir verilmez
+    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "1.0"))
+    # Acil stop ilk fiyattan bu kadar uzakta borsada durur (bot/sunucu olurse diye).
+    # Testte %25-40 sonucu belirgin kotulestirdi, %50 degistirmedi.
+    DCA_STOP_PCT = float(os.getenv("DCA_STOP_PCT", "50"))
+    DCA_MIN_EQUITY = float(os.getenv("DCA_MIN_EQUITY", "15"))
+    # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez.
+    DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "3"))
     # Komisyon: Binance USDⓈ-M normal hesap taker %0.05. BNB ile odeme
     # acikken ve futures cuzdaninda BNB varken %10 indirimli (%0.045).
     FUTURES_TAKER_FEE = float(os.getenv("FUTURES_TAKER_FEE", "0.0005"))

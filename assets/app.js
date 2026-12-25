@@ -38,6 +38,7 @@ const C_BUY = '#3fb950';
 const C_SELL = '#f85149';
 const C_AMBER = '#f7931a';
 const C_MUTED = '#8b98a9';
+const C_BLUE = '#58a6ff';
 
 function rgba(hex, a) {
     const h = hex.replace('#', '');
@@ -111,10 +112,20 @@ function openTradeMatcher(positions) {
     };
 }
 
-// "Short açılış", "Long kapanış" ...
+// "Short açılış", "Long kapanış", "Long ek emir" ...
 function tradeKind(t) {
     const pos = isBuySide(t.side) ? 'Long' : 'Short';
-    return pos + (isCloseTrade(t) ? ' kapanış' : ' açılış');
+    return pos + (isCloseTrade(t) ? ' kapanış' : (/^DCA_EK/.test(t.reason || '') ? ' ek emir' : ' açılış'));
+}
+
+const REASON_TR = {
+    DCA_ILK: 'ilk emir', DCA_KAR: 'kâr hedefi', DCA_TREND: 'trend döndü', DCA_ELLE: 'elle kapatıldı',
+    DCA_ACIL_STOP: 'acil stop', DCA_DISARIDAN: 'borsada kapanmış', EMERGENCY: 'acil durdurma'
+};
+
+function reasonText(r) {
+    const m = /^DCA_EK(\d+)$/.exec(r || '');
+    return m ? m[1] + '. ek emir' : (REASON_TR[r] || r || '');
 }
 
 // =====================================================================
@@ -244,6 +255,7 @@ function applyBars(mode, shiftBy) {
         ts.setVisibleLogicalRange({ from: prevRange.from + shiftBy, to: prevRange.to + shiftBy });
     }
     refreshMarkers(window.__lastState || {});
+    refreshPriceLines(window.__lastState || {});
     updateLegend(null);
 }
 
@@ -261,11 +273,14 @@ async function fetchKlines(params) {
 async function loadKlines(reset) {
     if (!proChart || klinesLoading) return;
     klinesLoading = true;
+    const pick = chartPick, tf = chartTf;
     if (reset) setChartStatus('Grafik yükleniyor...');
     try {
-        const j = await fetchKlines('interval=' + chartTf + '&limit=500');
+        const j = await fetchKlines('interval=' + tf + '&limit=500');
         const bars = j.candles.map(toBar);
-        if (reset || j.symbol !== chartSymbol || !chartCandles.length) {
+        if (pick !== chartPick || tf !== chartTf) {
+            // Yuklenirken coin / zaman dilimi degisti: bu mumlar artik istenen degil
+        } else if (reset || j.symbol !== chartSymbol || !chartCandles.length) {
             chartCandles = bars;
             noOlder = false;
             chartSymbol = j.symbol;
@@ -282,14 +297,17 @@ async function loadKlines(reset) {
     } finally {
         klinesLoading = false;
     }
+    if (pick !== chartPick || tf !== chartTf) await loadKlines(true);
 }
 
 async function loadOlder() {
     if (olderLoading || noOlder || !chartCandles.length) return;
     olderLoading = true;
+    const pick = chartPick, tf = chartTf;
     try {
         const end = (chartCandles[0].time - LOCAL_SHIFT) * 1000 - 1;
-        const j = await fetchKlines('interval=' + chartTf + '&limit=500&end=' + end);
+        const j = await fetchKlines('interval=' + tf + '&limit=500&end=' + end);
+        if (pick !== chartPick || tf !== chartTf || j.symbol !== chartSymbol) return;
         const first = chartCandles[0].time;
         const older = j.candles.map(toBar).filter(function (b) { return b.time < first; });
         if (!older.length) {
@@ -374,7 +392,8 @@ function refreshMarkers(state) {
             const p = Number(t.profit || 0);
             text = (p >= 0 ? '+' : '') + p.toFixed(2) + '$';
         } else {
-            text = posBuy ? 'Long' : 'Short';
+            const ek = /^DCA_EK(\d+)$/.exec(t.reason || '');
+            text = ek ? 'Ek ' + ek[1] : (posBuy ? 'Long' : 'Short');
         }
         markers.push({
             time: bar ? bar.time : time,
@@ -393,13 +412,81 @@ function refreshMarkers(state) {
         hint.textContent = (markers.length
             ? markers.length + ' işlem gösteriliyor · ▲ alış, ▼ satış — oka tıklayınca detay açılır · sola kaydırınca eski veriler yüklenir'
             : 'Bu aralıkta işlem yok · sola kaydırınca eski veriler yüklenir · tekerlekle yakınlaştır') +
-            (trendOn(state) ? ' · kesikli yeşil/kırmızı çizgi: saatlik mum bunun üstünde/altında kapanırsa LONG/SHORT açılır' : '');
+            (trendOn(state) ? ' · kesikli yeşil/kırmızı çizgi: saatlik mum bunun üstünde/altında kapanırsa LONG/SHORT açılır' : '') +
+            (dcaDeals(state).some(function (c) { return c.symbol === chartPick; })
+                ? ' · turuncu: ortalama maliyet, yeşil: kâr hedefi, mavi: sıradaki ek emir' : '');
     }
 }
 
 // Trend modu acik mi? Bu modda grid seviyeleri/sinyali islem ACMAZ.
 function trendOn(state) {
     return !!(state && state.trend && state.trend.enabled);
+}
+
+// =====================================================================
+//  DCA BOTU (bot/dca_mode.py): trend yonunde kisa geri cekilmede girer,
+//  fiyat ters gittikce esit ekler, ortalama maliyetin %2 ilerisinde hepsini
+//  kapatir. Acikken grid ve 1 saatlik trend kurali yeni islem ACMAZ.
+// =====================================================================
+function dcaOn(state) {
+    return !!(state && state.dca && state.dca.enabled);
+}
+
+function coinBase(sym) {
+    return String(sym || '').split('/')[0];
+}
+
+function dcaDeals(state) {
+    return dcaOn(state) ? (state.dca.coins || []).filter(function (c) { return c && c.deal; }) : [];
+}
+
+// 1 saatlik kuraldan kalan, kendi stopuyla kapanacak pozisyonlar
+function dcaOldPositions(state) {
+    return dcaOn(state) ? (state.dca.old || []).filter(function (o) { return o && o.symbol && Number(o.entry) > 0; }) : [];
+}
+
+// Bu emir hala acik olan DCA islemine mi ait?
+function dcaTradeOpen(state, t) {
+    return dcaDeals(state).some(function (c) {
+        return c.symbol === t.symbol && (c.deal.side === 'long') === isBuySide(t.side) &&
+            Number(t.ts) >= Number(c.deal.opened_ts) - 1000;
+    });
+}
+
+// Kar hedefinde yaklasik net sonuc ($): %2'den komisyonlar dusulur
+function dcaGoalUsd(state, deal) {
+    const tp = Number(((state.dca || {}).rule || {}).tp_pct) || 2;
+    return Number(deal.usd) * (tp / 100 - 0.0007);
+}
+
+function dcaPriceLines(state, add, LS) {
+    const d = state.dcaCoin && state.dcaCoin.deal;
+    const o = state.dcaOld;
+    if (d) {
+        add({ price: Number(d.entry), color: C_AMBER, lineWidth: 2, lineStyle: LS.Solid, axisLabelVisible: true,
+            title: (d.side === 'long' ? 'LONG' : 'SHORT') + ' ort. maliyet ' + usdTxt(d.pnl) });
+        if (gridVisible) {
+            add({ price: Number(d.tp), color: C_BUY, lineWidth: 2, lineStyle: LS.Dashed, axisLabelVisible: true,
+                title: 'HEDEF ' + usdTxt(dcaGoalUsd(state, d)) });
+            if (d.next_add) {
+                add({ price: Number(d.next_add), color: C_BLUE, lineWidth: 1, lineStyle: LS.Dashed,
+                    axisLabelVisible: true, title: d.orders + '. ek emir' });
+            }
+        }
+    }
+    if (o) {
+        const long = o.side === 'long';
+        add({ price: Number(o.entry), color: C_AMBER, lineWidth: 2, lineStyle: LS.Solid, axisLabelVisible: true,
+            title: 'Eski kural ' + (long ? 'LONG' : 'SHORT') + ' giriş' });
+        if (Number(o.stop) > 0) {
+            add({ price: Number(o.stop), color: C_SELL, lineWidth: 2, lineStyle: LS.Dashed, axisLabelVisible: true,
+                title: 'KAPANIŞ (stop)' });
+        }
+        if (Number(o.tp_price) > 0) {
+            add({ price: Number(o.tp_price), color: C_BUY, lineWidth: 2, lineStyle: LS.Dashed,
+                axisLabelVisible: true, title: 'HEDEF' });
+        }
+    }
 }
 
 // --- Grid / trend tetik / giris / hedef / stop cizgileri ---
@@ -413,6 +500,10 @@ function refreshPriceLines(state) {
     const LS = LightweightCharts.LineStyle;
     const grid = (state && (state.grid_levels || (state.grid_engine && state.grid_engine.levels))) || [];
     const add = function (o) { chartPriceLines.push(candleSeries.createPriceLine(o)); };
+    if (dcaOn(state)) {
+        dcaPriceLines(state, add, LS);
+        return;
+    }
     const trend = trendOn(state) ? state.trend : null;
     if (trend) {
         // Trend modu: botun gercekten islem acacagi seviyeler
@@ -521,14 +612,14 @@ function renderTradeDetail() {
         ['İşlem', '<span class="' + col + '">' + (execBuy ? '▲ AL' : '▼ SAT') + '</span> · ' + escHtml(tradeKind(t))],
         ['Fiyat', '$' + escHtml(fmtPrice(t.price))],
         ['Miktar', escHtml(t.amount !== undefined && t.amount !== null ? Math.abs(Number(t.amount)) : '-')],
-        ['Sebep', escHtml(t.reason || '-')]
+        ['Sebep', escHtml(reasonText(t.reason) || '-')]
     ];
     if (close) {
         const p = Number(t.profit || 0);
         rows.push(['Net Kâr', '<span class="' + (p >= 0 ? 'profit' : 'loss') + '">' +
             (p >= 0 ? '+' : '') + escHtml(p.toFixed(2)) + ' $</span>']);
     } else {
-        rows.push(['Durum', 'Pozisyon açıldı']);
+        rows.push(['Durum', /^DCA_EK/.test(t.reason || '') ? 'Pozisyona eklendi' : 'Pozisyon açıldı']);
     }
     box.innerHTML = rows.map(function (r) {
         return '<div><span class="muted">' + r[0] + '</span><b>' + r[1] + '</b></div>';
@@ -551,17 +642,33 @@ function basketExtras(state) {
     return (t && t.enabled && Array.isArray(t.extras)) ? t.extras.filter(function (x) { return x && x.symbol; }) : [];
 }
 
-// Coin secim dugmeleri (sadece sepette birden fazla coin varken)
+// Grafikte secilebilen coinler: DCA modunda botun islem yaptigi coinler (+ eski
+// kuraldan pozisyonu kalanlar), digerinde ana coin + sepetteki ek coinler
+function chartCoins(state) {
+    if (dcaOn(state)) {
+        const out = (state.dca.coins || []).map(function (c) { return c.symbol; });
+        dcaOldPositions(state).forEach(function (o) { if (out.indexOf(o.symbol) < 0) out.push(o.symbol); });
+        return out;
+    }
+    return [String((state && state.symbol) || '')].concat(
+        basketExtras(state).map(function (x) { return x.symbol; }));
+}
+
+// Coin secim dugmeleri (sadece birden fazla coin varken)
 function renderCoinButtons(state) {
     const box = document.getElementById('coinButtons');
     if (!box) return;
     const main = String((state && state.symbol) || '');
-    const xs = basketExtras(state);
-    // Secilen coin artik sepette degilse ana coine don
-    if (chartPick && state && state.trend && !xs.some(function (x) { return x.symbol === chartPick; })) {
-        chartPick = '';
+    const coins = chartCoins(state);
+    if (dcaOn(state)) {
+        // Secim yoksa ya da coin listeden ciktiysa: islemi acik olan, o da yoksa ilk coin
+        if (coins.length && coins.indexOf(chartPick) < 0) {
+            const open = dcaDeals(state)[0];
+            chartPick = open ? open.symbol : coins[0];
+        }
+    } else if (chartPick && state && state.trend && coins.indexOf(chartPick) < 0) {
+        chartPick = '';       // secilen coin artik sepette degilse ana coine don
     }
-    const coins = [main].concat(xs.map(function (x) { return x.symbol; }));
     const key = coins.join(',') + '|' + chartPick;
     if (key === coinBtnKey) return;
     coinBtnKey = key;
@@ -582,14 +689,14 @@ function renderPriceCard(d) {
     el.textContent = px > 0 ? '$' + (px >= 100 ? fmt(px, 2) : fmtPrice(px)) : '-';
     const title = document.getElementById('priceTitle');
     if (title) {
-        const multi = basketExtras(d || {}).length > 0;
-        title.textContent = multi ? 'Fiyat · ' + String(cs.symbol || '').split('/')[0] : 'Fiyat';
+        const multi = chartCoins(d || {}).length > 1;
+        title.textContent = multi ? 'Fiyat · ' + coinBase(cs.symbol) : 'Fiyat';
     }
 }
 
 function setChartCoin(sym) {
     const st = window.__lastState || {};
-    const pick = (sym && sym !== String(st.symbol || '')) ? sym : '';
+    const pick = (sym && (dcaOn(st) || sym !== String(st.symbol || ''))) ? sym : '';
     if (pick === chartPick) return;
     chartPick = pick;
     try { localStorage.setItem('chartPick', pick); } catch (e) { /* yoksay */ }
@@ -604,6 +711,13 @@ function setChartCoin(sym) {
 // Grafik icin durum: secilen ek coinin fiyati, trend seviyeleri ve pozisyonu
 function chartState(state) {
     if (!chartPick) return state;
+    if (dcaOn(state)) {
+        const c = (state.dca.coins || []).filter(function (e) { return e.symbol === chartPick; })[0] || null;
+        const o = dcaOldPositions(state).filter(function (e) { return e.symbol === chartPick; })[0] || null;
+        if (!c && !o) return state;
+        return Object.assign({}, state, { symbol: chartPick, price: (c && c.price) || (o && o.price) || 0,
+            dcaCoin: c, dcaOld: o, grid_levels: [], grid_engine: null, futures: null });
+    }
     const x = basketExtras(state).filter(function (e) { return e.symbol === chartPick; })[0];
     if (!x) return state;
     const tr = Object.assign({}, x, { enabled: true, fees: (state.trend || {}).fees });
@@ -675,7 +789,8 @@ function toggleGridLevels() {
     const btn = document.getElementById('btnGrid');
     if (btn) btn.classList.toggle('active', gridVisible);
     refreshPriceLines(window.__lastState || {});
-    const what = trendOn(window.__lastState) ? 'Trend tetik seviyeleri' : 'Grid seviyeleri';
+    const what = dcaOn(window.__lastState) ? 'Hedef ve ek emir çizgileri'
+        : (trendOn(window.__lastState) ? 'Trend tetik seviyeleri' : 'Grid seviyeleri');
     showToast(what + (gridVisible ? ' gösteriliyor' : ' gizlendi'));
 }
 
@@ -869,9 +984,125 @@ function riskText(c) {
     return t;
 }
 
+// Komisyon satirinin metni (BNB indirimi)
+function feeText(f) {
+    if (f.error) return '<span class="warn">BNB ayarı okunamadı</span>';
+    if (f.fee_burn && Number(f.bnb) > 0) {
+        return '<span class="profit">BNB ile · %' + fmt(f.taker_rate * 100, 3) + '</span> · ' +
+            fmt(f.bnb, 4) + ' BNB' + (f.bnb_usdt ? ' (~$' + fmt(f.bnb_usdt, 2) + ')' : '');
+    }
+    if (f.fee_burn) return '<span class="warn">BNB ile açık ama vadeli cüzdanda BNB yok</span>';
+    return '<span class="muted">USDT ile · %' + fmt(f.taker_rate * 100, 3) + '</span>';
+}
+
+function dcaCoinHtml(c, rule) {
+    const p = c.deal;
+    let v, sub = '';
+    if (p) {
+        const long = p.side === 'long';
+        v = '<span class="' + (long ? 'profit' : 'loss') + '" style="font-weight:600">' + (long ? 'LONG' : 'SHORT') +
+            '</span> $' + fmtPrice(p.entry) + ' · ' + signUsd(p.pnl) + ' (' + signPct(p.pnl_pct) + ')';
+        sub = p.orders + '/' + p.max_orders + ' emir, $' + fmt(p.usd, 2) + ' · hedef $' + fmtPrice(p.tp) +
+            (p.next_add ? ' · ' + p.orders + '. ek emir $' + fmtPrice(p.next_add) + (p.add_live ? '' : ' (henüz verilmedi)')
+                : ' · ek emir hakkı doldu');
+    } else if (c.busy) {
+        v = '<span class="warn">eski kuralın pozisyonu kapanınca başlar</span>';
+    } else if (c.foreign) {
+        v = '<span class="warn">botun açmadığı pozisyon var, dokunmuyor</span>';
+    } else if (c.note) {
+        v = '<span class="warn">' + escHtml(c.note) + '</span>';
+    } else if (c.dir === null || c.dir === undefined) {
+        v = '<span class="muted">trend verisi bekleniyor</span>';
+    } else if (c.dir === 0) {
+        v = '<span class="muted">yön belirsiz, işlem açmaz</span>';
+    } else {
+        v = '<span class="muted">' + (c.dir > 0 ? 'kısa düşüş bekliyor' : 'kısa yükseliş bekliyor') +
+            (c.rsi !== null && c.rsi !== undefined ? ' · RSI ' + fmt(c.rsi, 0) + (c.dir > 0
+                ? ' (' + fmt(rule.rsi_low, 0) + ' altında alır)' : ' (' + fmt(rule.rsi_high, 0) + ' üstünde satar)') : '') + '</span>';
+    }
+    const arrow = c.dir > 0 ? ' <span class="profit" title="trend yukarı">▲</span>'
+        : (c.dir < 0 ? ' <span class="loss" title="trend aşağı">▼</span>' : '');
+    return '<div class="learn-row"><span><b>' + escHtml(coinBase(c.symbol)) + '</b>' + arrow + '</span>' +
+        '<span style="text-align:right">' + v +
+        (sub ? '<div class="muted" style="font-size:11px">' + sub + '</div>' : '') + '</span></div>';
+}
+
+function renderDca(d, box) {
+    const dca = d.dca, rule = dca.rule || {};
+    const row = function (k, v) {
+        return '<div class="learn-row"><span>' + k + '</span><span style="text-align:right">' + v + '</span></div>';
+    };
+    const head = function (t) {
+        return '<div class="muted" style="font-size:11px;margin:10px 0 4px;letter-spacing:.04em">' + t + '</div>';
+    };
+    let html = '<div class="train-note">Trend yukarıyken kısa düşüşte alır, aşağıyken kısa yükselişte satar (short). ' +
+        'Fiyat ters giderse her %' + fmt(rule.step_pct, 0) + "'te aynı tutarı ekler (en fazla " + fmt(rule.extra, 0) +
+        ' kez). Ortalama maliyetin %' + fmt(rule.tp_pct, 0) + ' ilerisinde hepsini kapatır. Trend dönerse de kapatır.</div>';
+    if (dca.blocked) html += row('Yeni işlem', '<span class="warn">güvenlik molası, açık işlemler yönetiliyor</span>');
+    html += row('Toplam pozisyon', '$' + fmt(dca.total_notional, 2) +
+        ' <span class="muted">/ en fazla $' + fmt(dca.cap_usd, 2) + '</span>');
+    html += row('Açık kâr/zarar', signUsd(dca.open_pnl));
+    html += row('Kapanan işlemler', dca.closed_total
+        ? dca.closed_total + ' <span class="muted">(' + dca.won_total + ' kârlı)</span> · ' + signUsd(dca.pnl_total)
+        : '<span class="muted">henüz yok</span>');
+    html += row('Bugün', (dca.day_orders || 0) + ' emir, ' + (dca.day_closed || 0) + ' kapanan · ' + signUsd(dca.day_pnl));
+    html += head('COİNLER');
+    (dca.coins || []).forEach(function (c) { html += dcaCoinHtml(c, rule); });
+    const old = dcaOldPositions(d);
+    if (old.length) {
+        html += head('1 SAATLİK KURALDAN KALAN (kendi stopuyla kapanacak)');
+        old.forEach(function (o) {
+            const long = o.side === 'long', pc = Number(o.pnl_pct);
+            html += row('<b>' + escHtml(coinBase(o.symbol)) + '</b>', '<span class="' + (long ? 'profit' : 'loss') +
+                '" style="font-weight:600">' + (long ? 'LONG' : 'SHORT') + '</span> $' + fmtPrice(o.entry) +
+                (isFinite(pc) ? ' · ' + signPct(pc) : '') + ' <span class="muted">· stop $' + fmtPrice(o.stop) + '</span>');
+        });
+    }
+    if ((dca.fees || {}).checked_at) html += row('Komisyon', feeText(dca.fees));
+    if (dca.last_event) {
+        html += '<div class="muted" style="font-size:11px;margin-top:6px">' + escHtml(dca.last_event) + '</div>';
+    }
+    box.innerHTML = html;
+}
+
+// Sinyal karti: bot ne yapiyor, hangi coinde hangi yon
+function dcaSignal(d) {
+    const dca = d.dca, n = dcaDeals(d).length;
+    const dirs = (dca.coins || []).map(function (c) {
+        return coinBase(c.symbol) + (c.dir > 0 ? ' ▲' : (c.dir < 0 ? ' ▼' : ' –'));
+    }).join(' · ');
+    if (dca.blocked) {
+        return { text: 'MOLA', cls: 'value loss', why: 'Güvenlik molası: yeni işlem açılmıyor. Trend: ' + dirs };
+    }
+    return { text: n ? n + ' İŞLEM' : 'BEKLE', cls: 'value ' + (n ? 'signal-buy' : 'muted'),
+        why: 'Trend: ' + dirs + ' (▲ kısa düşüşte alır, ▼ kısa yükselişte satar)' };
+}
+
+// Risk karti: DCA modunda gecerli olan sinirlar
+function dcaRiskHtml(d) {
+    const dca = d.dca, rule = dca.rule || {};
+    const used = dca.cap_usd > 0 ? Math.min(100, dca.total_notional / dca.cap_usd * 100) : 0;
+    return '<div style="display:flex;justify-content:space-between;font-size:12px"><span>Toplam Pozisyon</span>' +
+        '<span>$' + fmt(dca.total_notional, 2) + ' / $' + fmt(dca.cap_usd, 2) + '</span></div>' +
+        '<div class="progress ' + (used > 90 ? 'danger' : (used > 60 ? 'warn' : '')) + '"><div style="width:' + used +
+        '%"></div></div>' +
+        '<div class="muted" style="margin-top:8px">Durum: ' + (dca.blocked
+            ? '<span class="loss">Güvenlik molası, yeni işlem yok</span>'
+            : '<span class="profit">İşlem yapabilir (DCA botu)</span>') +
+        '<div style="font-size:11px;margin-top:4px">Toplam pozisyon bakiyeni geçecekse yeni emir verilmez. Yakın bir zarar ' +
+        'stopu yoktur: işlem kâr hedefinde ya da trend dönünce kapanır. Acil stop, ilk fiyattan %' +
+        fmt(rule.stop_pct, 0) + ' uzakta borsada durur.</div></div>';
+}
+
 function renderTrend(d) {
     const box = document.getElementById('trendBox');
     if (!box) return;
+    const tt = document.getElementById('trendTitle');
+    if (tt) tt.textContent = dcaOn(d) ? '🤖 DCA Botu' : '📈 Trend Modu';
+    if (dcaOn(d)) {
+        renderDca(d, box);
+        return;
+    }
     const t = d.trend || {};
     if (!t.enabled) {
         box.innerHTML = '<div class="muted" style="font-size:12px">Trend modu kapalı (strateji: ' +
@@ -979,20 +1210,7 @@ function renderTrend(d) {
     if (t.atr) html += row('ATR (1s)', '$' + fmt(t.atr, 2));
     html += renderTrendExtras(t);
     const f = t.fees || {};
-    if (f.checked_at) {
-        let ft;
-        if (f.error) {
-            ft = '<span class="warn">BNB ayarı okunamadı</span>';
-        } else if (f.fee_burn && Number(f.bnb) > 0) {
-            ft = '<span class="profit">BNB ile · %' + fmt(f.taker_rate * 100, 3) + '</span> · ' +
-                fmt(f.bnb, 4) + ' BNB' + (f.bnb_usdt ? ' (~$' + fmt(f.bnb_usdt, 2) + ')' : '');
-        } else if (f.fee_burn) {
-            ft = '<span class="warn">BNB ile açık ama vadeli cüzdanda BNB yok</span>';
-        } else {
-            ft = '<span class="muted">USDT ile · %' + fmt(f.taker_rate * 100, 3) + '</span>';
-        }
-        html += row('Komisyon', ft);
-    }
+    if (f.checked_at) html += row('Komisyon', feeText(f));
     if (t.last_event) {
         html += '<div class="muted" style="font-size:11px;margin-top:6px">' +
             escHtml(String(t.last_event).replace('[TREND] ', '')) + '</div>';
@@ -1402,7 +1620,11 @@ async function update() {
         st.className = 'badge' + (d.running && !d.paused ? '' : ' stopped');
 
         // Fiyat (grafikte secilen coinin)
+        const dcaSt = dcaOn(d) ? d.dca : null;
+        renderCoinButtons(d);
         renderPriceCard(d);
+        const gridBtn = document.getElementById('btnGrid');
+        if (gridBtn) gridBtn.textContent = dcaSt ? 'Seviyeler' : 'Grid';
         const updDate = srvDate(d.updated_at);
         const updated = updDate ? ['', updDate.toLocaleTimeString('tr-TR')] : (d.updated_at || '').split('T');
         document.getElementById('priceTime').textContent =
@@ -1416,11 +1638,13 @@ async function update() {
 
         // Kar
         const p = document.getElementById('profit');
-        const profit = d.profit || 0;
+        // DCA modunda: kapanan islemler + hesaptaki acik pozisyonlar
+        const profit = dcaSt ? Number(dcaSt.pnl_total || 0) + Number(dcaSt.open_pnl || 0) : (d.profit || 0);
         p.textContent = (profit >= 0 ? '+$' : '-$') + fmt(Math.abs(profit), 2);
         p.className = 'value ' + (profit >= 0 ? 'profit' : 'loss');
-        document.getElementById('profitPct').textContent =
-            (profit >= 0 ? '+' : '') + fmt(d.profit_pct || 0, 2) + '%';
+        document.getElementById('profitPct').textContent = dcaSt
+            ? 'Bugün kapanan ' + usdTxt(dcaSt.day_pnl) + ' · şu an açık ' + usdTxt(dcaSt.open_pnl)
+            : (profit >= 0 ? '+' : '') + fmt(d.profit_pct || 0, 2) + '%';
 
         // Win rate
         const risk = d.risk || {};
@@ -1430,11 +1654,23 @@ async function update() {
         wr.className = 'value ' + (winRate >= 50 ? 'profit' : 'loss');
         document.getElementById('tradesCount').textContent =
             (risk.daily_trades || 0) + ' bugun / ' + (risk.max_daily_trades || 0) + ' max';
+        if (dcaSt) {
+            const wp = dcaSt.closed_total ? dcaSt.won_total / dcaSt.closed_total * 100 : null;
+            wr.textContent = wp === null ? '-' : fmt(wp, 0) + '%';
+            wr.className = 'value ' + (wp === null ? 'muted' : (wp >= 50 ? 'profit' : 'loss'));
+            document.getElementById('tradesCount').textContent = 'Bugün ' + (dcaSt.day_orders || 0) + ' emir, ' +
+                (dcaSt.day_closed || 0) + ' işlem kapandı · toplam ' + (dcaSt.closed_total || 0);
+        }
 
         // Sinyal
         const sig = document.getElementById('signal');
         const trendSt = trendOn(d) ? d.trend : null;
-        if (trendSt) {
+        if (dcaSt) {
+            const ds = dcaSignal(d);
+            sig.textContent = ds.text;
+            sig.className = ds.cls;
+            document.getElementById('signalReason').textContent = ds.why;
+        } else if (trendSt) {
             // Trend modunda grid sinyali (AL/SAT) islem acmaz: trend durumunu goster
             let sv = 'BEKLE', sc = 'value muted', why = 'Kırılım bekleniyor';
             const tp = trendSt.position;
@@ -1481,7 +1717,18 @@ async function update() {
         }
 
         // Pozisyon
-        if (d.position) {
+        if (dcaSt) {
+            const rows = openPositionRows(d);
+            const longs = rows.filter(function (r) { return r.side === 'long'; }).length;
+            const pos = document.getElementById('position');
+            pos.textContent = rows.length ? [longs ? longs + ' LONG' : '', rows.length - longs
+                ? (rows.length - longs) + ' SHORT' : ''].filter(Boolean).join(' · ') : 'Yok';
+            pos.className = 'value ' + (!rows.length ? 'muted' : (longs === rows.length ? 'profit' : (longs ? '' : 'loss')));
+            document.getElementById('positionDetail').textContent = rows.length
+                ? 'Toplam $' + fmt(dcaSt.total_notional, 2) + ' / en fazla $' + fmt(dcaSt.cap_usd, 2) +
+                  ' · ' + usdTxt(dcaSt.open_pnl)
+                : 'Pozisyon yok';
+        } else if (d.position) {
             const pos = document.getElementById('position');
             pos.textContent = String(d.position.side || '').toUpperCase();
             pos.className = 'value ' + (d.position.side === 'buy' ? 'profit' : 'loss');
@@ -1533,7 +1780,7 @@ async function update() {
         }
 
         // Acik pozisyon listesi (futures) - kapatma butonu ile
-        renderOpenPositions(d.futures);
+        renderOpenPositions(openPositionRows(d));
 
         // Risk kutusu
         const lossLimit = risk.daily_loss_limit || 1;
@@ -1542,7 +1789,7 @@ async function update() {
         const consecLimit = risk.max_consecutive_losses || 3;
         const consecPct = Math.min(100, ((risk.consecutive_losses || 0) / consecLimit) * 100);
 
-        document.getElementById('riskBox').innerHTML = [
+        document.getElementById('riskBox').innerHTML = (dcaSt ? [dcaRiskHtml(d)] : [
             // Trend modunda grid limitleri kullanilmiyor: soluk goster
             trendSt ? '<div style="opacity:.45">' : '<div>',
             '<div style="margin-bottom:10px">',
@@ -1581,17 +1828,22 @@ async function update() {
                 : (risk.can_trade
                     ? '<span class="profit">Islem yapabilir</span>'
                     : '<span class="loss">Duraklatildi</span>')) +
-            '</div>' +
+            '</div>'
+        ]).concat([
             (d.permission_error
                 ? '<div class="loss" style="margin-top:8px">&#9888; Binance yetki hatasi (-2015): ' +
                   'bakiye okunuyor ama emir gonderilemiyor. Binance panelinde ' +
                   '<b>Enable Spot &amp; Margin Trading</b> acik olmali.</div>'
                 : '')
-        ].join('');
+        ]).join('');
 
         // Grid kutusu
         const g = d.grid || {};
-        if (trendSt) {
+        if (dcaSt) {
+            document.getElementById('gridBox').innerHTML =
+                '<div style="font-size:12px;line-height:1.9"><span class="warn">Grid kapalı</span>, DCA botu çalışıyor.<br>' +
+                'Hedefler ve ek emirler: <b>🤖 DCA Botu</b> kartı ve grafikteki çizgiler.</div>';
+        } else if (trendSt) {
             document.getElementById('gridBox').innerHTML =
                 '<div style="font-size:12px;line-height:1.9">' +
                 '<span class="warn">Grid kapalı</span> — trend modu çalışıyor.<br>' +
@@ -1623,7 +1875,7 @@ async function update() {
             const ml = d.learning || {};
             const params = ad.parameters || {};
             // Trend modunda grid sinyal guveni islem kararina girmiyor
-            const conf = (!trendSt && d.signal) ? d.signal.confidence : null;
+            const conf = (!trendSt && !dcaSt && d.signal) ? d.signal.confidence : null;
 
             let confHtml = '<div class="muted" style="font-size:12px;margin-bottom:6px">Sinyal Güveni</div>';
             if (conf !== undefined && conf !== null) {
@@ -1632,7 +1884,8 @@ async function update() {
                 confHtml += '<div class="muted" style="font-size:11px;margin-bottom:10px">' + fmt(conf, 1) + '%</div>';
             } else {
                 confHtml += '<div class="muted" style="font-size:11px;margin-bottom:10px">' +
-                    (trendSt ? 'Trend modunda kullanılmıyor (karar: kırılım + ATR stop)' : 'Öğreniliyor...') + '</div>';
+                    (dcaSt ? 'DCA botunda kullanılmıyor (karar: trend yönü + RSI)'
+                        : (trendSt ? 'Trend modunda kullanılmıyor (karar: kırılım + ATR stop)' : 'Öğreniliyor...')) + '</div>';
             }
 
             const lbRows = (ad.leaderboard || []).map(function (s) {
@@ -1740,7 +1993,7 @@ async function update() {
                 '<div class="learn-row" style="margin-top:6px"><span>Spread</span><span>' +
                 fmt(sl.last_spread_pct, 3) + '% / ' + fmt(sl.max_spread_pct, 2) + '%</span></div>' +
                 '<div class="learn-row"><span>Engellenen Emir</span><span>' + (sl.blocked_count || 0) + '</span></div>';
-            if (r.drawdown_paused) {
+            if (r.drawdown_paused && !dcaSt) {
                 guardHtml += '<div class="loss" style="margin-top:8px;font-size:12px">⛔ Drawdown duraklatması aktif</div>';
             }
             if (r.circuit_open) {
@@ -1835,7 +2088,9 @@ async function update() {
                 const liq = fu.liquidation || {};
                 const fund = fu.funding || {};
                 const oi = fu.open_interest || {};
-                const bal = fu.balance || {};
+                // balance eskiden nesneydi, artik duz sayi: ikisi de olur
+                const bal = (fu.balance && typeof fu.balance === 'object') ? fu.balance
+                    : { equity: fu.equity || fu.balance };
                 const liqCls = liq.is_dangerous ? 'loss' : 'profit';
                 const bias = fu.funding_bias || 0;
                 const biasTxt = bias > 0.15 ? 'Long bias'
@@ -1843,15 +2098,17 @@ async function update() {
                 const biasCls = bias > 0.15 ? 'loss' : (bias < -0.15 ? 'profit' : '');
                 lastFuturesBalance = bal;
                 const trd = d.trend || {};
-                const levTxt = (trd.enabled && trd.exposure)
-                    ? 'bakiye × ' + Number(trd.exposure) + ' <span class="muted">(Binance ' + fmt(fu.leverage, 0) + 'x)</span>'
-                    : fmt(fu.leverage, 0) + 'x';
+                const levTxt = dcaSt
+                    ? 'en fazla bakiye × ' + Number(dcaSt.cap)
+                    : ((trd.enabled && trd.exposure)
+                        ? 'bakiye × ' + Number(trd.exposure) + ' <span class="muted">(Binance ' + fmt(fu.leverage, 0) + 'x)</span>'
+                        : fmt(fu.leverage, 0) + 'x');
                 fBox.innerHTML =
                     '<div class="learn-row"><span>Kaldıraç</span><span>' + levTxt + '</span></div>' +
                     '<div class="learn-row"><span>Margin</span><span>' + (fu.margin_mode || '-') + '</span></div>' +
                     '<div class="learn-row"><span>Equity</span><span>$' + fmt(bal.equity, 2) + '</span></div>' +
                     '<div class="learn-row"><span>Açık Pozisyon</span><span>' +
-                    ((fu.positions && fu.positions.length) ? fu.positions.length : 0) + '</span></div>' +
+                    openPositionRows(d).length + '</span></div>' +
                     '<div class="learn-row" style="margin-top:6px"><span>Funding Rate</span><span class="' +
                     (fund.current_pct > 0 ? 'loss' : (fund.current_pct < 0 ? 'profit' : '')) + '">' +
                     fmt(fund.current_pct, 4) + '%</span></div>' +
@@ -1929,17 +2186,17 @@ async function update() {
         // Islem gecmisi
         const tb = document.getElementById('tradesBody');
         if (d.trades && d.trades.length) {
-            const stillOpen = openTradeMatcher(d.positions);
+            const stillOpen = openTradeMatcher((d.positions || []).filter(function (x) { return x.mode !== 'dca'; }));
             tb.innerHTML = d.trades.map(function (t) {
                 const p = t.profit || 0;
                 const cls = p >= 0 ? 'profit' : 'loss';
                 // Borsada gercekte yapilan islem: short kapanisi = ALIS
                 const execBuy = isCloseTrade(t) ? !isBuySide(t.side) : isBuySide(t.side);
                 const sideCls = execBuy ? 'profit' : 'loss';
-                const sign = p >= 0 ? '+' : '';
                 // Sonuc rozeti: acik pozisyon mu, kapali mi?
-                const isEntry = /GRID_L|WATCH_L|OPEN/.test(t.reason || '') && !t.closed;
-                const isOpen = isEntry && stillOpen(t);
+                const isDca = /^DCA_/.test(t.reason || '');
+                const isEntry = (isDca || /GRID_L|WATCH_L|OPEN/.test(t.reason || '')) && !t.closed;
+                const isOpen = isEntry && (isDca ? dcaTradeOpen(d, t) : stillOpen(t));
                 const result = t.closed === true
                     ? '<span class="' + cls + '">KAPANDI</span>'
                     : (isOpen
@@ -1947,18 +2204,19 @@ async function update() {
                         : (isEntry ? '<span class="muted">giriş</span>' : '<span class="muted">-</span>'));
                 // Miktar ve tutar sutunu
                 const amount = t.amount !== undefined && t.amount !== null
-                    ? '<td class="muted">' + Number(t.amount).toFixed(6) + '</td>' : '';
+                    ? '<td class="muted">' + Number(Number(t.amount).toFixed(6)) + '</td>' : '';
                 return '<tr>' +
                     '<td class="muted">' + tradeTime(t) + '</td>' +
                     '<td class="' + sideCls + '" title="' + escapeAttr(tradeKind(t)) + '">' +
                         (execBuy ? '▲ AL' : '▼ SAT') +
                         '<div class="muted" style="font-size:10px">' +
                         escHtml((t.symbol ? String(t.symbol).split('/')[0] + ' · ' : '') + tradeKind(t)) + '</div></td>' +
-                    '<td>$' + fmt(t.price, 2) + '</td>' +
+                    '<td>$' + fmtPrice(t.price) + '</td>' +
                     amount +
                     '<td>' + result + '</td>' +
-                    '<td class="muted" style="font-size:11px">' + (t.reason || '') + '</td>' +
-                    '<td class="' + cls + '">' + sign + '$' + fmt(p, 2) + '</td>' +
+                    '<td class="muted" style="font-size:11px">' + escHtml(reasonText(t.reason)) + '</td>' +
+                    (isDca && isEntry ? '<td class="muted">-</td>'
+                        : '<td class="' + cls + '">' + usdTxt(p) + '</td>') +
                     '</tr>';
             }).join('');
         } else {
@@ -2084,12 +2342,27 @@ document.addEventListener('click', function (ev) {
  * Acik futures pozisyonlarini listele ve kapatma butonu ekle.
  * Her pozisyon icin ayri kapatma butonu + tumunu kapat butonu.
  */
-function renderOpenPositions(futures) {
+function openPositionRows(d) {
+    if (dcaOn(d)) {
+        return dcaDeals(d).map(function (c) {
+            return { symbol: c.symbol, side: c.deal.side, amount: c.deal.qty, entry: c.deal.entry, pnl: c.deal.pnl,
+                note: c.deal.orders + '/' + c.deal.max_orders + ' emir' };
+        }).concat(dcaOldPositions(d).map(function (o) {
+            return { symbol: o.symbol, side: o.side, amount: o.amount, entry: o.entry, note: 'eski kural' };
+        }));
+    }
+    const fu = d.futures || {};
+    return (fu.positions || []).map(function (p) {
+        return { symbol: fu.symbol || '', side: p.side || 'long', amount: p.contracts || p.amount,
+            entry: p.entry_price || p.entryPrice, liq: p.liquidation_price };
+    });
+}
+
+function renderOpenPositions(positions) {
     const listEl = document.getElementById('openPositionsList');
     const itemsEl = document.getElementById('openPositionsItems');
     if (!listEl || !itemsEl) return;
 
-    const positions = (futures && futures.positions) || [];
     if (!positions.length) {
         listEl.style.display = 'none';
         itemsEl.innerHTML = '';
@@ -2098,19 +2371,19 @@ function renderOpenPositions(futures) {
 
     listEl.style.display = 'block';
     itemsEl.innerHTML = '';
-    positions.forEach(function (p, idx) {
-        const side = p.side || 'long';
-        const amt = Math.abs(parseFloat(p.contracts || p.amount || 0));
-        const entry = parseFloat(p.entry_price || p.entryPrice || 0);
-        const liq = parseFloat(p.liquidation_price || 0);
-        const fullSym = futures.symbol || '';
+    positions.forEach(function (p) {
+        const side = p.side;
+        const amt = Math.abs(parseFloat(p.amount || 0));
+        const entry = parseFloat(p.entry || 0);
+        const liq = parseFloat(p.liq || 0);
+        const fullSym = p.symbol;
         const sym = fullSym.split(':')[0] || 'COIN';
         const div = document.createElement('div');
         div.style.cssText = 'background:rgba(255,255,255,0.04);padding:6px 8px;margin-bottom:4px;border-radius:4px;font-size:11px;';
         div.innerHTML =
             '<div style="display:flex;justify-content:space-between;align-items:center;">' +
                 '<span style="color:' + (side === 'short' ? '#f85149' : '#4dff9e') + '">' +
-                    side.toUpperCase() + ' ' + amt.toFixed(4) + ' ' + sym +
+                    side.toUpperCase() + ' ' + Number(amt.toFixed(4)) + ' ' + sym +
                 '</span>' +
                 '<button data-action="closePosition" data-arg="' + escapeAttr(fullSym || sym) + '" ' +
                     'style="background:#f85149;color:#fff;border:none;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:10px;">' +
@@ -2118,8 +2391,9 @@ function renderOpenPositions(futures) {
                 '</button>' +
             '</div>' +
             '<div style="color:#8b98a9;margin-top:2px;">' +
-                'Entry: $' + entry.toFixed(2) +
-                (liq > 0 ? ' | Liq: $' + liq.toFixed(2) : '') +
+                'Giriş: $' + fmtPrice(entry) +
+                (p.pnl !== undefined ? ' | ' + usdTxt(p.pnl) : '') + (p.note ? ' | ' + p.note : '') +
+                (liq > 0 ? ' | Likidasyon: $' + fmtPrice(liq) : '') +
             '</div>';
         itemsEl.appendChild(div);
     });
@@ -2128,9 +2402,16 @@ function renderOpenPositions(futures) {
 /**
  * Tek bir pozisyonu kapat (sembol bazli).
  */
+// Elle kapatma sorusunun sonu: DCA botu calisiyorsa ayni coinde yeniden islem acabilir
+function reopenNote() {
+    return dcaOn(window.__lastState)
+        ? '\n\nBot çalışmaya devam eder: sonraki sinyalde yeniden işlem açabilir. ' +
+          'İstemiyorsan önce Duraklat\'a bas.' : '';
+}
+
 async function closePosition(symbol) {
-    if (!confirm(symbol + ' pozisyonunu kapatmak istediginize emin misiniz?\n\n' +
-                 'Bot bir sonraki tick\'te market emriyle kapatacak.')) {
+    if (!confirm(symbol + ' pozisyonunu kapatmak istediğine emin misin?\n\n' +
+                 'Piyasa fiyatından hemen kapatılır.' + reopenNote())) {
         return;
     }
     try {
@@ -2154,8 +2435,8 @@ async function closePosition(symbol) {
  * Tum acik pozisyonlari kapat.
  */
 async function closeAllPositions() {
-    if (!confirm('TUM acik pozisyonlari kapatmak istediginize emin misiniz?\n\n' +
-                 'Bu islem geri alinamaz. Bot bir sonraki tick\'te market emriyle kapatacak.')) {
+    if (!confirm('TÜM açık pozisyonları kapatmak istediğine emin misin?\n\n' +
+                 'Hepsi piyasa fiyatından hemen kapatılır, geri alınamaz.' + reopenNote())) {
         return;
     }
     try {
@@ -2197,7 +2478,8 @@ async function control(action, btn) {
 }
 
 async function emergency() {
-    if (!confirm('ACIL DURDURMA\n\nTum acik emirler iptal edilecek ve bot durdurulacak.\nDevam edilsin mi?')) {
+    if (!confirm('ACİL DURDURMA\n\nTüm pozisyonlar piyasa fiyatından kapatılacak, tüm emirler iptal edilecek ' +
+                 've bot durdurulacak.\nDevam edilsin mi?')) {
         return;
     }
     const btn = document.querySelector('.btn-emergency');
@@ -2370,6 +2652,10 @@ async function loadFuturesSymbols() {
                 ? 'Bakiye: ' + fmt(bal, 2) + ' USDT · ' + lev + 'x kaldıraç · ' +
                   aff + '/' + visible.length + ' coin uygun'
                 : visible.length + ' coin listelendi';
+            if (dcaOn(window.__lastState)) {
+                msg.textContent = 'DCA botu çalışırken bu coin ve kaldıraç seçimi kullanılmaz: 6 coinde işlem yapar, ' +
+                    'toplam pozisyon en fazla bakiyen kadar olur.';
+            }
             msg.style.color = '#8b98a9';
         }
     } catch (e) {
@@ -2411,7 +2697,10 @@ async function applyFuturesConfig(btn) {
     const tr = lastTrendState || {};
     const equity = Number((lastFuturesBalance && lastFuturesBalance.equity) || 0);
     let riskTxt = '';
-    if (tr.enabled) {
+    if (dcaOn(window.__lastState)) {
+        riskTxt = '• DCA botu çalışırken coin ve kaldıraç seçimi KULLANILMAZ\n' +
+            '  (toplam pozisyon en fazla bakiyen kadar olur)\n\n';
+    } else if (tr.enabled) {
         riskTxt = '• Pozisyon: bakiye × ' + exposure +
             (equity > 0 ? ' ≈ $' + fmt(equity * exposure, 0) : '') + '\n' +
             '• Binance kaldıracı bot tarafından gerektiği kadar ayarlanır\n\n' +

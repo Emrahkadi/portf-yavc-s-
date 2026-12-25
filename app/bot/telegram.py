@@ -21,6 +21,18 @@ def fmt_num(value, decimals=2):
         return str(value)
 
 
+def _price(v):
+    """Fiyat metni: 100 ve ustu 2 hane, altinda 6 anlamli basamak (DOGE 0.05078)."""
+    v = float(v or 0)
+    return '{0:,.2f}'.format(v) if v >= 100 else '{0:.6g}'.format(v)
+
+
+def _coin(row):
+    """'SOL ' (sembolu olmayan eski kayitlarda bos)."""
+    base = str(row.get('symbol') or '').split('/')[0]
+    return base + ' ' if base else ''
+
+
 class TelegramNotifier:
     """Telegram bildirim gonderici"""
 
@@ -337,6 +349,18 @@ class TelegramCommandListener:
             return
 
         d = state.data
+        dca = d.get('dca') or {}
+        if dca.get('enabled'):
+            self.notifier.send(
+                "<b>KAR / ZARAR</b> (DCA botu)\n\n"
+                "Bugun kapanan: <b>{0:+.2f}$</b> ({1} islem)\n"
+                "Toplam kapanan: {2:+.2f}$ ({3} islem, {4} karli)\n"
+                "Su an acik: {5:+.2f}$\n"
+                "Bakiye: {6:.2f}$".format(
+                    dca.get('day_pnl', 0), dca.get('day_closed', 0), dca.get('pnl_total', 0),
+                    dca.get('closed_total', 0), dca.get('won_total', 0), dca.get('open_pnl', 0),
+                    d.get('balance', 0)))
+            return
         profit = d.get('profit', 0)
         balance = d.get('balance', 0)
         initial = d.get('initial_balance', 10000)
@@ -365,20 +389,21 @@ class TelegramCommandListener:
             self.notifier.send("Bot henuz hazir degil")
             return
 
-        trades = state.data.get('trades', [])[-10:]
+        trades = state.data.get('trades', [])[:10]      # en yeni once
         if not trades:
             self.notifier.send("Henuz islem yok")
             return
 
         lines = ["<b>SON ISLEMLER</b>\n"]
         total_profit = 0
-        for t in reversed(trades):
+        for t in trades:
             # ONEMLI: Eski kayitlarda price/time None olabilir (market
             # emirlerde order['price'] None geliyordu). ".format" None
             # uzerinde cagrilinca hata veriyordu ve komut komple
             # basarisiz oluyordu.
             try:
-                side = "ALIS" if t.get('side') == 'buy' else "SATIS"
+                # side = pozisyonun yonu: kapanista borsadaki emir bunun tersidir
+                side = "ALIS" if (t.get('side') == 'buy') != bool(t.get('closed')) else "SATIS"
                 profit = float(t.get('profit') or 0)
                 total_profit += profit
                 emoji = "+" if profit >= 0 else ""
@@ -388,15 +413,9 @@ class TelegramCommandListener:
                 t_time = str(t.get('time') or '')
                 t_time = t_time[-8:-3] if len(t_time) >= 5 else t_time
 
-                lines.append(
-                    "{0} {1} @ ${2:,.2f} | {3}${4:.2f}"
-                ).format(
-                    t_time,
-                    side,
-                    t_price,
-                    emoji,
-                    profit
-                )
+                lines.append("{0} {1}{2} @ ${3}{4}".format(
+                    t_time, _coin(t), side, _price(t_price),
+                    " | {0}${1:.2f}".format(emoji, profit) if t.get('closed') or profit else ''))
             except Exception:
                 continue
 
@@ -456,17 +475,14 @@ class TelegramCommandListener:
             return
 
         lines = ["<b>ACIK POZISYONLAR</b>\n"]
-        total_pnl = 0
         for p in positions:
-            side = "LONG" if p['side'] == 'buy' else "SHORT"
-            pnl = p.get('pnl_pct', 0)
-            total_pnl += pnl
-            emoji = "+" if pnl >= 0 else ""
-            lines.append(
-                "{0} @ ${1:,.2f} | {2}{3:.2f}%"
-            ).format(side, p['entry_price'], emoji, pnl)
-
-        lines.append("\n<b>Toplam PnL: {0}{1:.2f}%</b>".format("+" if total_pnl >= 0 else "", total_pnl))
+            lines.append("{0}{1} @ ${2} | {3:+.2f}%{4}".format(
+                _coin(p), "LONG" if p.get('side') == 'buy' else "SHORT", _price(p.get('entry_price')),
+                float(p.get('pnl_pct') or 0), " | hedef ${0}".format(_price(p['tp'])) if p.get('tp') else ''))
+        dca = state.data.get('dca') or {}
+        if dca.get('enabled'):
+            lines.append("\nToplam pozisyon: {0:.2f}$ / en fazla {1:.2f}$\nAcik kar/zarar: <b>{2:+.2f}$</b>".format(
+                dca.get('total_notional', 0), dca.get('cap_usd', 0), dca.get('open_pnl', 0)))
         self.notifier.send("\n".join(lines))
 
     def _cmd_price(self):
@@ -477,12 +493,19 @@ class TelegramCommandListener:
             return
 
         d = state.data
+        dca = d.get('dca') or {}
+        if dca.get('enabled'):
+            self.notifier.send("<b>FIYATLAR</b> (trend yonu)\n\n" + "\n".join(
+                "{0}{1} {2}".format(_coin(c), '$' + _price(c['price']) if c.get('price') else 'fiyat yok',
+                                    {1: '▲', -1: '▼'}.get(c.get('dir'), '-')) for c in dca.get('coins') or []))
+            return
         msg = (
-            "<b>BTC/USDT</b>\n\n"
+            "<b>{3}</b>\n\n"
             "Fiyat: <b>${0:,.2f}</b>\n"
             "Grid Alt: ${1:,.2f}\n"
             "Grid Ust: ${2:,.2f}"
-        ).format(d.get('price', 0), d.get('grid_lower', 0), d.get('grid_upper', 0))
+        ).format(d.get('price', 0), d.get('grid_lower', 0), d.get('grid_upper', 0),
+                 str(d.get('symbol') or 'BTC/USDT').split(':')[0])
         self.notifier.send(msg)
 
     def _cmd_grid(self):
@@ -503,9 +526,7 @@ class TelegramCommandListener:
             status = "ACIK" if lvl['open'] else "beklemede"
             pnl = lvl.get('pnl_pct', 0)
             pnl_str = " {0}{1:.2f}%".format("+" if pnl >= 0 else "", pnl) if lvl['open'] else ""
-            lines.append(
-                "L{0} {1} ${2:,.0f} | {3}{4}"
-            ).format(lvl['index'], side, lvl['price'], status, pnl_str)
+            lines.append("L{0} {1} ${2:,.0f} | {3}{4}".format(lvl['index'], side, lvl['price'], status, pnl_str))
 
         self.notifier.send("\n".join(lines))
 

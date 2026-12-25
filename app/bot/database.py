@@ -401,6 +401,7 @@ class Database:
                 'source': r['source'],
                 'level_index': r['level_index'],
                 'ts': r['ts'],
+                'symbol': r['symbol'] or '',
             })
         return out
 
@@ -433,11 +434,12 @@ class Database:
         return [float(r['profit'] or 0) for r in reversed(rows)]
 
     def closed_bot_trades_between(self, symbol, from_ms, to_ms):
-        """[from_ms, to_ms] arasinda kapanan bot islemleri (simulasyon karsilastirmasi / ozet)."""
+        """[from_ms, to_ms] arasinda kapanan bot islemleri (simulasyon karsilastirmasi / ozet).
+        symbol=None: tum coinler."""
         rows = self._query(
             "SELECT ts, side, price, amount, profit, reason FROM trades WHERE source='bot' AND closed=1 "
-            "AND (symbol=? OR symbol='' OR symbol IS NULL) AND ts>=? AND ts<=? ORDER BY ts",
-            (symbol or '', int(from_ms), int(to_ms)))
+            "AND (? OR symbol=? OR symbol='' OR symbol IS NULL) AND ts>=? AND ts<=? ORDER BY ts",
+            (1 if symbol is None else 0, symbol or '', int(from_ms), int(to_ms)))
         return [{'ts': int(r['ts']), 'side': r['side'], 'price': float(r['price'] or 0),
                  'amount': float(r['amount'] or 0), 'profit': float(r['profit'] or 0),
                  'reason': r['reason'] or ''} for r in rows]

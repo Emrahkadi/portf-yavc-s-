@@ -217,6 +217,8 @@ from bot.scanner import CoinScanner
 from bot import regime as regime_guard
 from bot.grid_engine import GridEngine
 from bot.trend_mode import TrendTrader
+from bot.dca_mode import DcaBot
+from bot.dca_broker import DcaBroker
 from bot.database import get_db
 from bot.trailing import MultiTakeProfit
 from bot.kelly import KellySizer
@@ -308,13 +310,7 @@ class TradingBot:
 
         # Futures baglantisi (opsiyonel)
         if Config.FUTURES_ENABLED:
-            try:
-                self.futures = FuturesExchange()
-                self.futures.connect()
-                self.futures.set_watch_mode(self.watch_mode)
-            except Exception as e:
-                log.error("[FUTURES] Baglanamadi, spot modda devam: {0}".format(e))
-                self.futures = None
+            self.futures = self._connect_futures()
 
         # Grid motoru modu: spot'ta short acilamaz -> sadece long+close
         # Futures modunda short da acilabilir.
@@ -362,6 +358,31 @@ class TradingBot:
         self.last_orderbook = None
 
         self._setup()
+
+    def _connect_futures(self, tries=3, wait_s=5):
+        """
+        Futures baglantisi; gecici ag hatasinda yeniden dener.
+
+        Eskiden TEK hatada bot bir saat boyunca "spot modda" calisiyordu: futures
+        pozisyonlari yonetilmiyor, spot grid islem acabiliyordu. DCA modunda
+        baglanti hic kurulamazsa bot baslamaz (cron yeniden baslatir).
+        """
+        err = None
+        for n in range(1, tries + 1):
+            try:
+                fut = FuturesExchange()
+                fut.connect()
+                fut.set_watch_mode(self.watch_mode)
+                return fut
+            except Exception as e:
+                err = e
+                log.error("[FUTURES] Baglanamadi ({0}/{1}): {2}".format(n, tries, e))
+                if n < tries:
+                    time.sleep(wait_s)
+        if self.mode == 'live' and getattr(Config, 'DCA_ENABLED', False) is True:
+            raise RuntimeError('Futures baglantisi kurulamadi: {0}'.format(err))
+        log.error("[FUTURES] Spot modda devam ediliyor")
+        return None
 
     def _setup(self):
         """Bileşenleri hazırla"""
@@ -622,6 +643,10 @@ class TradingBot:
                         closed += 1
                 except Exception as e:
                     log.error("[CLOSE] {0} trend pozisyonu kapatma hatasi: {1}".format(xt.symbol, e))
+            dca = self._get_dca()
+            for sym in (list(dca.deals) if dca is not None else []):
+                if (not target_symbol or target_symbol == sym) and dca.close_now(sym):
+                    closed += 1
 
             if closed > 0:
                 log.warning("[CLOSE] {0} pozisyon kapatildi (sebep: {1})".format(closed, reason))
@@ -654,6 +679,8 @@ class TradingBot:
         kapanmiyordu. Artik "borsada pozisyon var mi" kontrolu borsadaki
         GERCEK pozisyon listesinden yapilir (isaretten bagimsiz).
         """
+        if self._dca_enabled():
+            return          # DCA modunda grid islem acmaz, borsadaki pozisyonlari da sahiplenmez
         trend = self._get_trend()
         if trend is not None and trend.has_position():
             log.info("[GRID] Mutabakat atlandi: borsadaki pozisyon TREND moduna ait")
@@ -1131,10 +1158,19 @@ class TradingBot:
                         xt.ex.cancel_stops()
                     except Exception as e:
                         log.error("[EMERGENCY STOP] {0} kapatma hatasi: {1}".format(xt.symbol, e))
+                dca = self._get_dca()
+                for _ in range(3 if dca is not None else 0):
+                    n += dca.close_all('EMERGENCY')
+                    if not dca.deals:
+                        break
+                    time.sleep(1)
                 if self._is_live_futures():
                     self.futures.flatten_position(price or None)
                     self.futures.ensure_protective_stop(Config.PROTECTIVE_STOP_PCT)
                 closed_msg = ' {0} pozisyon kapatildi.'.format(n)
+                if dca is not None and dca.deals:
+                    closed_msg += ' KAPATILAMAYAN: {0} - borsayi kontrol et!'.format(
+                        ', '.join(x.split('/')[0] for x in dca.deals))
             except Exception as e:
                 log.error("[EMERGENCY STOP] Pozisyon kapatma hatasi: {0}".format(e))
                 closed_msg = ' POZISYON KAPATILAMADI - borsayi kontrol et!'
@@ -1176,8 +1212,9 @@ class TradingBot:
         if tr is None or tr.symbol != self.trading_symbol:
             tr = self._make_trend(self.futures, self.trading_symbol)
             self._trend = tr
-            log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
-                tr.channel, tr.k, tr.timeframe))
+            if not self._dca_enabled():
+                log.info("[TREND] Trend modu aktif: {0} mum kanal, {1} ATR stop, {2}".format(
+                    tr.channel, tr.k, tr.timeframe))
         return tr
 
     def _trend_extra_symbols(self):
@@ -1201,6 +1238,8 @@ class TradingBot:
         """
         if self._get_trend() is None:
             return []
+        if self._dca_enabled():
+            return self._leftover_extras()
         extras = getattr(self, '_trend_extras', None)
         if extras is None:
             extras = self._trend_extras = {}
@@ -1227,6 +1266,104 @@ class TradingBot:
                 log.info("[TREND] Ek coin aktif: {0}".format(sym))
             out.append(tr)
         return out
+
+    # ------------------------------------------------------------------
+    # DCA MODU (bot/dca_mode.py)
+    # ------------------------------------------------------------------
+    def _dca_enabled(self):
+        """DCA botu calisiyor mu? Calisirken grid ve 1 saatlik trend kurali yeni islem ACMAZ."""
+        return getattr(Config, 'DCA_ENABLED', False) is True and self._is_live_futures()
+
+    def _get_dca(self):
+        """DCA motoru (gerekirse olusturulur); mod kapaliysa None."""
+        if not self._dca_enabled():
+            return None
+        dca = getattr(self, '_dca', None)
+        if dca is None:
+            dca = self._dca = DcaBot(
+                DcaBroker(self.futures, Config.DCA_SYMBOLS, leverage=Config.DCA_LEVERAGE),
+                Config.DCA_SYMBOLS, db=self.db, notify=lambda m: get_notifier().send(m),
+                record_trade=self._on_dca_trade,
+                rsi_low=Config.DCA_RSI_LOW, rsi_high=Config.DCA_RSI_HIGH,
+                extra_orders=Config.DCA_EXTRA_ORDERS, step_pct=Config.DCA_STEP_PCT,
+                tp_pct=Config.DCA_TAKE_PROFIT_PCT, divisor=Config.DCA_DIVISOR,
+                max_exposure=Config.DCA_MAX_EXPOSURE, stop_pct=Config.DCA_STOP_PCT,
+                min_equity=Config.DCA_MIN_EQUITY,
+                taker=self._taker_fee_rate(getattr(self, '_fee_status', None)), maker=Config.MAKER_FEE_RATE)
+            log.info("[DCA] DCA modu aktif: {0} | acik islem {1}".format(
+                ', '.join(x.split('/')[0] for x in dca.symbols), len(dca.deals)))
+        return dca
+
+    def _on_dca_trade(self, t):
+        state.add_trade({k: t[k] for k in ('time', 'side', 'price', 'amount', 'profit', 'reason',
+                                           'closed', 'symbol')})
+        self._chart_trades_cache = (0.0, [])          # yeni ok grafikte hemen gorunsun
+        if t.get('closed'):
+            self.metrics.record_trade(t['profit'])
+
+    def _leftover_extras(self):
+        """DCA modunda: 1 saatlik kuraldan kalan ek coin pozisyonlari. Ortak baglantiyi
+        kullanir; pozisyonu kapanan coin listeden cikar."""
+        extras = getattr(self, '_trend_extras', None)
+        if extras is None:
+            extras = self._trend_extras = {}
+            for sym in self._trend_extra_symbols():
+                tr = self._make_trend(self._get_dca().br.fx(sym), sym, state_key='trend_position:' + sym,
+                                      label=sym.split('/')[0])
+                if tr.pos:
+                    extras[sym] = tr
+                    log.info("[DCA] {0}: 1 saatlik kuraldan kalan pozisyon kendi stopuyla kapanana kadar "
+                             "yonetilecek".format(sym.split('/')[0]))
+        for sym in [x for x, tr in extras.items() if not tr.pos]:
+            del extras[sym]
+        return list(extras.values())
+
+    def _leftover_trends(self):
+        """1 saatlik kuraldan kalan TUM acik pozisyonlar (ana coin dahil)."""
+        main = self._get_trend()
+        return ([main] if main is not None and main.pos else []) + self._get_trend_extras()
+
+    def _dca_cycle(self, price, balance, allow_open):
+        """DCA modunun bir dongusu. Eski kuralin pozisyonu olan coine DCA botu dokunmaz."""
+        busy = []
+        for tr in self._leftover_trends():
+            try:
+                px = price if tr.symbol == self.trading_symbol else (tr.ex.get_ticker(tr.symbol) or {}).get('last')
+                if float(px or 0) > 0:
+                    tr.last_price = float(px)
+                    tr.step(tr.last_price, 0, allow_open=False)
+            except Exception as e:
+                log.error("[TREND] {0} dongu hatasi: {1}".format(tr.symbol, e))
+                log.error(traceback.format_exc())
+            if tr.pos:
+                busy.append(tr.symbol)
+        if self.risk.circuit_blocked():
+            allow_open = False
+        self._dca_blocked = not allow_open
+        self._get_dca().step(balance.get('equity', balance.get('total', 0)), allow_open=allow_open, busy=busy)
+        state.update(dca=self._safe_panel('dca', self._dca_status, default={}))
+
+    def _dca_paused(self):
+        """Bot duraklatilmisken pozisyonu buyutecek bekleyen emirler borsada kalmasin."""
+        try:
+            dca = self._get_dca()
+            if dca is not None:
+                dca.pause()
+        except Exception as e:
+            log.error("[DCA] Duraklatma hatasi: {0}".format(e))
+
+    def _dca_status(self):
+        dca = self._get_dca()
+        if dca is None:
+            return {'enabled': False}
+        st = dca.status()
+        st['blocked'] = bool(getattr(self, '_dca_blocked', False))     # guvenlik molasi: yeni islem yok
+        st['fees'] = dict(getattr(self, '_fee_status', None) or {})
+        st['old'] = []
+        for tr in self._leftover_trends():
+            px = getattr(tr, 'last_price', None)
+            st['old'].append(dict(tr.status(px).get('position') or {}, symbol=tr.symbol, price=px))
+        return st
 
     def _all_trends(self):
         main = self._get_trend()
@@ -1366,6 +1503,8 @@ class TradingBot:
         return cur
 
     def _trend_status(self):
+        if self._dca_enabled():
+            return {'enabled': False, 'strategy': 'dca'}
         tr = self._get_trend()
         if tr is None:
             return {'enabled': False, 'strategy': str(getattr(Config, 'TRADING_STRATEGY', 'grid'))}
@@ -1442,6 +1581,8 @@ class TradingBot:
             tr.fee_rate = st['taker_rate']
         for xt in (getattr(self, '_trend_extras', None) or {}).values():
             xt.fee_rate = st['taker_rate']
+        if getattr(self, '_dca', None) is not None:
+            self._dca.taker = st['taker_rate']
 
     def _is_live_futures(self):
         """Emirler GERCEK futures hesabina mi gidiyor? (paper/demo degil)"""
@@ -1614,6 +1755,7 @@ class TradingBot:
                 self._maybe_daily_summary()
 
                 if self.paused:
+                    self._dca_paused()
                     time.sleep(loop_delay)
                     continue
 
@@ -1977,6 +2119,7 @@ class TradingBot:
             log.warning("[GECMIS] Borsa gecmisi alinamadi: {0}".format(e))
             return
         if not trades:
+            self._publish_trades_to_state()     # ana coinde islem yoksa da diger coinlerinki gorunsun
             return
 
         rows = []
@@ -2067,6 +2210,7 @@ class TradingBot:
                 'profit': r.get('profit', 0),
                 'reason': r.get('reason'),
                 'closed': r.get('closed', 0),
+                'symbol': r.get('symbol') or '',
             }
             if r['source'] == 'binance':
                 item['source'] = 'BINANCE'
@@ -2371,7 +2515,7 @@ class TradingBot:
                 'side': 'buy' if tp.get('side') == 'long' else 'sell',
                 'entry_price': round(float(tp.get('entry') or 0), 2),
                 'pnl_pct': tp.get('pnl_pct', 0),
-                'stop': tp.get('stop'), 'amount': tp.get('amount'), 'mode': 'trend',
+                'stop': tp.get('stop'), 'amount': tp.get('amount'), 'mode': 'trend', 'symbol': trend.symbol,
             })
         for xt in (getattr(self, '_trend_extras', None) or {}).values():
             if not xt.pos:
@@ -2386,6 +2530,13 @@ class TradingBot:
                 })
             except Exception:
                 pass
+        for c in self._safe_panel('dca', self._dca_status, default={}).get('coins') or []:
+            dl = c.get('deal')
+            if dl:
+                positions_data.append({
+                    'side': 'buy' if dl['side'] == 'long' else 'sell', 'entry_price': dl['entry'],
+                    'pnl_pct': dl['pnl_pct'] or 0, 'stop': dl['stop'], 'amount': dl['qty'], 'mode': 'dca',
+                    'symbol': c['symbol'], 'tp': dl['tp']})
 
         risk_status = self.risk.get_status()
         # ONEMLI: Dashboard guncellemesi ASLA islem kararini engellememeli.
@@ -2415,6 +2566,11 @@ class TradingBot:
             state.update(signal={**signal, 'signal': 'PAUSED',
                                  'reason': self._open_block_reason})
         self._open_block_reason = None
+
+        # 5-D. DCA MODU: butun kararlar DCA botunda (grid ve 1 saatlik kural islem acmaz)
+        if self._dca_enabled():
+            self._dca_cycle(price, balance, allow_open)
+            return
 
         # 5-T. TREND MODU: grid'den kalan pozisyon yoksa karar trend motorunda
         trend = self._get_trend()
@@ -2499,7 +2655,15 @@ class TradingBot:
                                  risk_status, grid_levels_data,
                                  positions_data, futures_status):
         """Dashboard state'ini tek yerde yaz (hata izolasyonu icin ayrildi)"""
+        dca = self._safe_panel('dca', self._dca_status, default={})
+        if dca.get('enabled'):
+            # stats yalniz ANA coini bilir; DCA modunda hesaptaki tum pozisyonlar sayilir
+            total = float(balance.get('total') or 0)
+            stats = dict(stats, profit=dca['open_pnl'], daily_pnl=dca['day_pnl'], total_trades=dca['closed_total'],
+                         profit_pct=dca['open_pnl'] / total * 100 if total > 0 else 0,
+                         win_rate=round(100.0 * dca['won_total'] / dca['closed_total'], 1) if dca['closed_total'] else 0)
         payload = dict(
+            dca=dca,
             price=round_price(price),
             balance=round(balance.get('total', 0), 2),
             permission_error=getattr(self.exchange, 'permission_error', None),
@@ -4343,7 +4507,9 @@ class TradingBot:
     # ------------------------------------------------------------------
     def _live_window(self, from_ms, to_ms):
         """Pencerede kapanan canli islemler: islem basina net % toplami (simulasyonla ayni olcu)."""
-        rows = self.db.closed_bot_trades_between(self.trading_symbol, from_ms, to_ms) if self.db else []
+        # DCA modunda birden cok coin islem gorur: hepsi sayilir
+        sym = None if self._dca_enabled() else self.trading_symbol
+        rows = self.db.closed_bot_trades_between(sym, from_ms, to_ms) if self.db else []
         pcts = []
         for r in rows:
             notional = r['price'] * r['amount']
@@ -4421,11 +4587,18 @@ class TradingBot:
             snap = state.get() or {}
         except Exception:
             snap = {}
-        lines = ["<b>📊 Günlük Özet — {0}</b>".format(self.trading_symbol.split(':')[0])]
+        dca = self._dca_status() if self._dca_enabled() else None
+        lines = ["<b>📊 Günlük Özet — {0}</b>".format(
+            'DCA botu' if dca else self.trading_symbol.split(':')[0])]
         lines.append("Son 24 saat: <b>{0:+.2f} USDT</b> · {1} işlem · kazanma %{2:.0f} · {3} stop".format(
             w['live_usdt'], w['live_trades'], w['live_win_rate'], w['live_stops']))
         if snap.get('balance') is not None:
             lines.append("Bakiye: {0:.2f} USDT".format(float(snap.get('balance') or 0)))
+        if dca:
+            lines += ["Açık: {0} {1} · {2} emir · %{3:+.2f}".format(
+                c['symbol'].split('/')[0], 'Long' if c['deal']['side'] == 'long' else 'Short',
+                c['deal']['orders'], c['deal']['pnl_pct'] or 0) for c in dca['coins'] if c['deal']]
+            return "\n".join(lines)
         open_lv = self.grid_engine.get_open_levels() if getattr(self, 'grid_engine', None) else []
         if open_lv:
             lines.append("Açık: " + ", ".join("{0} @ {1}".format(
@@ -4552,6 +4725,8 @@ class TradingBot:
         if not self.db:
             return []
         extras = list((getattr(self, '_trend_extras', None) or {}).keys())
+        if self._dca_enabled():
+            extras += list(Config.DCA_SYMBOLS) + self._trend_extra_symbols()
         if extras:
             # Coin sepeti: grafikte secilen coinin islemleri gosterilir (panel sembole gore suzer)
             keep = set([self.trading_symbol, ''] + extras)
@@ -4566,7 +4741,7 @@ class TradingBot:
         if not self.db or getattr(self.metrics, 'total_trades', 0):
             return
         try:
-            profits = self.db.closed_bot_profits(self.trading_symbol)
+            profits = self.db.closed_bot_profits(None if self._dca_enabled() else self.trading_symbol)
             for pr in profits:
                 self.metrics.record_trade(pr)
             if profits:

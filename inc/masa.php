@@ -4,11 +4,14 @@
  *
  *  masa_piyasa(): BTC, ETH, SOL icin fiyat, 24 saat degisim, RSI(14), kisa vade yon ve son 32 kapanis
  *                 (Binance 15 dk mumlari, 60 sn onbellek).
- *  masa_sor():    kullanicinin sorusunu masadaki 6 ajanin agzindan Claude'a cevaplatir. Yalniz gorus:
- *                 masa emir veremez, ayar degistiremez; islemleri bot kendi kuralıyla yapar.
+ *  masa_sor():    kullanicinin sorusunu masadaki 6 ajanin agzindan cevaplar:
+ *                   1. .env'de ANTHROPIC_API_KEY varsa Claude (ucretli, cok ucuz),
+ *                   2. yoksa GEMINI_API_KEY varsa Google Gemini (bedava katman, gunluk sinirli),
+ *                   3. anahtar yoksa, sinir dolduysa ya da model hata verirse masa_kural(): botun verisinden kalip
+ *                      cumlelerle cevap (bedava; veri sunucudan cikmaz).
+ *                 Yalniz gorus: masa emir veremez, ayar degistiremez; islemleri bot kendi kuraliyla yapar.
  *
- * Anahtar .env'deki ANTHROPIC_API_KEY'den okunur; hicbir dosyaya ya da gunluge yazilmaz.
- * index.php'nin read_state(), binance_public_get() ve env_value() fonksiyonlarini kullanir.
+ * Anahtarlar yalniz .env'den okunur; hicbir dosyaya ya da gunluge yazilmaz. index.php'nin binance_public_get()'ini kullanir.
  */
 
 const MASA_AJAN = ['emrah', 'zubeyde', 'sude', 'tugra', 'gul', 'ismail'];
@@ -21,16 +24,18 @@ const MASA_FIYAT = [
     'claude-sonnet-5-6' => [2.0, 10.0],
     'claude-opus-5-6'   => [4.0, 20.0],
 ];
+// Gemini bedava katman modelleri (sirayla denenir; .env MASA_GEMINI_MODEL ile degistirilebilir)
+const MASA_GEMINI = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 const MASA_SISTEM = <<<'METIN'
-Sen "Yuvarlak Masa"sın: bir kripto para botunun sanal ofisindeki altı kişilik ekip. Botun sahibi masaya Türkçe soru soruyor; ekipten bir ila üç kişi kısa cevap veriyor.
+Sen "Yuvarlak Masa"sın: bir kripto para botunun İstanbul'daki sanal ofisinde çalışan altı kişilik ekip. Herkesin bir görevi var: kendi kaynaklarını izler, raporunu Emrah'a getirir. Botun sahibi masaya Türkçe soru soruyor; ekipten bir ila üç kişi kısa cevap veriyor.
 
-EKİP (kim alanına yazılacak kimlikler)
-- emrah: Emrah, karar mercii. Tartışmayı toplar, gerekirse son sözü söyler. Net ve sakin konuşur.
-- zubeyde: Zübeyde, BTC uzmanı. Bitcoin fiyatı, yönü, RSI'ı ve piyasanın genel havası. Botun BTC dışında kendisine verilen coinlerini de izler.
-- sude: Sude, ETH uzmanı. Ethereum; ayrıca kendisine verilen coinler.
-- tugra: Tuğra, SOL uzmanı. Solana; ayrıca kendisine verilen coinler. Enerjik, kısa konuşur.
-- gul: Gül, haber ve forum takibi. Haber başlıkları, korku-açgözlülük endeksi, forumlardaki hava.
-- ismail: İsmail, finans. Bakiye, kâr-zarar, gelir-gider tablosu, risk ve emir büyüklüğü. Temkinlidir.
+EKİP VE GÖREVLER (kim alanına yazılacak kimlikler)
+- emrah: Emrah, beyin takımı. Herkesin raporunu toplar, stratejiyi düşünür, özetler ve kararı duyurur. Net ve sakin konuşur.
+- zubeyde: Zübeyde, BTC uzmanı. Bitcoin'in grafiğini, haberlerini ve forumlarını izler; BTC piyasanın yönünü belirlediği için genel havayı da raporlar. Botun kendisine verilen diğer coinlerini de izler.
+- sude: Sude, ETH uzmanı. Ethereum'un grafiğini, haberlerini ve forumlarını izler; ayrıca kendisine verilen coinleri.
+- tugra: Tuğra, SOL uzmanı ve ekibin en genci. Solana'nın grafiğini, haberlerini ve forumunu izler; ayrıca kendisine verilen coinleri. Enerjik ve kısa konuşur.
+- gul: Gül, haber ve forum takibi. Haber sitelerini, coin forumlarını, sosyal medyayı ve korku-açgözlülük endeksini izler.
+- ismail: İsmail, finans. Bakiyeyi, kâr-zararı ve gelir-gider tablosunu tutar; riski ve emir büyüklüğünü kontrol eder. Temkinli ve tecrübelidir.
 
 NASIL CEVAP VERİLİR
 - Soruyla en ilgili bir ila üç kişi konuşur. Soru adıyla birine sorulduysa önce o cevaplar. Gerekirse sonda Emrah bir cümleyle toparlar.
@@ -389,8 +394,8 @@ function masa_gun(string $dizin, ?array $ekle = null): array
     return $d;
 }
 
-/** Claude Messages API'ye tek istek. Donus: [http kodu, cevap dizisi|null, curl hatasi]. */
-function masa_istek(string $url, string $anahtar, array $govde): array
+/** Tek HTTP POST (JSON). Donus: [http kodu, cevap dizisi|null, curl hatasi]. SSL dogrulamasi acik. */
+function masa_istek(string $url, array $basliklar, array $govde): array
 {
     $bayrak = JSON_UNESCAPED_UNICODE | (defined('JSON_INVALID_UTF8_SUBSTITUTE') ? JSON_INVALID_UTF8_SUBSTITUTE : 0);
     $ch = curl_init($url);
@@ -403,7 +408,7 @@ function masa_istek(string $url, string $anahtar, array $govde): array
         CURLOPT_SSL_VERIFYPEER => true,
         CURLOPT_SSL_VERIFYHOST => 2,
         CURLOPT_USERAGENT      => 'masa/1.0',
-        CURLOPT_HTTPHEADER     => ['content-type: application/json', 'x-api-key: ' . $anahtar, 'anthropic-version: 2026-10-21'],
+        CURLOPT_HTTPHEADER     => array_merge(['content-type: application/json'], $basliklar),
     ]);
     $raw = curl_exec($ch);
     $kod = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -413,42 +418,38 @@ function masa_istek(string $url, string $anahtar, array $govde): array
     return [$kod, is_array($j) ? $j : null, $hata];
 }
 
-/**
- * Soruyu isler. Donus: [cevap dizisi, http kodu].
- * $in: {soru, gecmis:[{kim, metin}]}; $st: botun durum dosyasi.
- */
-function masa_sor(array $in, string $dizin, array $st, string $anahtar, string $model, int $sinir,
-                  string $url = 'https://api.anthropic.com/v1/messages'): array
+function masa_dizi($v): array
 {
-    $soru = masa_temiz($in['soru'] ?? '', 400);
-    if ($soru === '') {
-        return [['ok' => false, 'hata' => 'bos', 'mesaj' => 'Soru boş.'], 400];
-    }
-    if ($anahtar === '') {
-        return [['ok' => false, 'hata' => 'anahtar_yok'], 200];
-    }
-    $gun = masa_gun($dizin);
-    if ((int)$gun['n'] >= $sinir) {
-        return [['ok' => false, 'hata' => 'gunluk', 'sinir' => $sinir], 429];
-    }
-    $gecmis = [];
-    foreach (array_slice(array_values((array)($in['gecmis'] ?? [])), -8) as $g) {
-        if (!is_array($g)) {
+    return is_array($v) ? $v : [];
+}
+
+/** Modelin JSON cevabindan gecerli satirlar (en cok 6). */
+function masa_satirlar(string $metin): array
+{
+    $cevap = masa_dizi(json_decode($metin, true));
+    $satir = [];
+    foreach (masa_dizi($cevap['satirlar'] ?? null) as $x) {
+        if (!is_array($x)) {
             continue;
         }
-        $kim = (string)($g['kim'] ?? '');
-        $metin = masa_temiz($g['metin'] ?? '', 700);
-        if ($metin !== '' && array_key_exists($kim, MASA_AD)) {
-            $gecmis[] = MASA_AD[$kim] . ($kim === 'sen' ? '' : ' (' . $kim . ')') . ': ' . $metin;
+        $kim = (string)($x['kim'] ?? '');
+        $m = masa_temiz($x['metin'] ?? '', 700);
+        if ($m !== '' && in_array($kim, MASA_AJAN, true)) {
+            $satir[] = ['kim' => $kim, 'metin' => $m];
+        }
+        if (count($satir) >= 6) {
+            break;
         }
     }
+    return $satir;
+}
 
-    $kullanici = "<veri>\n" . masa_baglam($st, masa_piyasa($dizin)) . "\n</veri>\n\n";
-    if ($gecmis) {
-        $kullanici .= "<onceki_konusma>\n" . implode("\n", $gecmis) . "\n</onceki_konusma>\n\n";
-    }
-    $kullanici .= "Kullanıcının sorusu: " . $soru;
-
+/**
+ * Claude Messages API. Donus: ['ok', 'satirlar', 'usd', 'giris', 'cikis', 'sayildi', 'not'].
+ * Hata olursa ok=false ve 'not' kullaniciya gosterilecek kisa aciklama.
+ */
+function masa_claude(string $url, string $anahtar, string $model, string $kullanici): array
+{
     $sema = [
         'type' => 'object',
         'properties' => [
@@ -475,78 +476,494 @@ function masa_sor(array $in, string $dizin, array $st, string $anahtar, string $
         'messages'      => [['role' => 'user', 'content' => $kullanici]],
         'output_config' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => $sema]],
     ];
-
+    $bas = ['x-api-key: ' . $anahtar, 'anthropic-version: 2026-10-21'];
     $kod = 0;
     $j = null;
     $hata = '';
     for ($deneme = 0; $deneme < 2; $deneme++) {
-        list($kod, $j, $hata) = masa_istek($url, $anahtar, $govde);
+        list($kod, $j, $hata) = masa_istek($url, $bas, $govde);
         if ($kod === 200 || !in_array($kod, [0, 429, 500, 502, 503, 504, 529], true)) {
             break;
         }
         usleep(1500000);
     }
+    $sonuc = ['ok' => false, 'satirlar' => [], 'usd' => 0.0, 'giris' => 0, 'cikis' => 0, 'sayildi' => false, 'not' => ''];
     if ($kod !== 200 || !is_array($j)) {
-        $ileti = is_array($j) ? (string)($j['error']['message'] ?? '') : '';
+        $ileti = is_array($j) ? (string)(masa_dizi($j['error'] ?? null)['message'] ?? '') : '';
         if ($kod === 401) {
-            $m = 'Anthropic anahtarı geçersiz (401). Sunucudaki .env içindeki ANTHROPIC_API_KEY satırını kontrol et.';
+            $m = 'Anthropic anahtarı geçersiz (401); .env içindeki ANTHROPIC_API_KEY satırını kontrol et.';
         } elseif ($kod === 403) {
             $m = 'Anthropic hesabı bu isteğe izin vermiyor (403).';
         } elseif (stripos($ileti, 'credit') !== false) {
-            $m = 'Anthropic hesabında kredi kalmamış. console.anthropic.com > Billing bölümünden kredi eklenmeli.';
+            $m = 'Anthropic hesabında kredi kalmamış.';
         } elseif ($kod === 429) {
-            $m = 'Anthropic hesap sınırına takıldı (429). Biraz sonra yeniden dene.';
+            $m = 'Anthropic hesap sınırına takıldı (429).';
         } elseif ($kod === 529 || $kod === 503) {
-            $m = 'Claude şu an çok yoğun. Biraz sonra yeniden dene.';
+            $m = 'Claude şu an çok yoğun.';
         } elseif ($kod === 404 || stripos($ileti, 'model') !== false) {
-            $m = 'Model bulunamadı: ' . $model . '. .env içindeki MASA_MODEL ayarını kontrol et.';
+            $m = 'Model bulunamadı: ' . $model . '; .env içindeki MASA_MODEL ayarını kontrol et.';
         } elseif ($kod === 0) {
             $m = 'Claude sunucusuna ulaşılamadı' . ($hata !== '' ? ' (' . masa_kes($hata, 80) . ')' : '') . '.';
         } else {
             $m = 'Claude cevap vermedi (HTTP ' . $kod . ')' . ($ileti !== '' ? ': ' . masa_kes($ileti, 140) : '') . '.';
         }
-        return [['ok' => false, 'hata' => 'model', 'mesaj' => $m], 502];
+        $sonuc['not'] = $m;
+        return $sonuc;
     }
-
-    $u = is_array($j['usage'] ?? null) ? $j['usage'] : [];
+    $u = masa_dizi($j['usage'] ?? null);
     $gi = (int)($u['input_tokens'] ?? 0);
     $cw = (int)($u['cache_creation_input_tokens'] ?? 0);
     $cr = (int)($u['cache_read_input_tokens'] ?? 0);
     $ci = (int)($u['output_tokens'] ?? 0);
     list($fg, $fc) = array_key_exists($model, MASA_FIYAT) ? MASA_FIYAT[$model] : MASA_FIYAT['claude-haiku-5-5'];
-    $usd = ($gi * $fg + $cw * $fg * 1.25 + $cr * $fg * 0.1 + $ci * $fc) / 1e6;
-    $gun = masa_gun($dizin, ['usd' => $usd, 'giris' => $gi + $cw + $cr, 'cikis' => $ci]);
-    $ek = ['maliyet' => ['usd' => round($usd, 6), 'giris' => $gi + $cw + $cr, 'cikis' => $ci],
-           'gun' => ['n' => (int)$gun['n'], 'usd' => round((float)$gun['usd'], 4)]];
-
+    $sonuc['usd'] = ($gi * $fg + $cw * $fg * 1.25 + $cr * $fg * 0.1 + $ci * $fc) / 1e6;
+    $sonuc['giris'] = $gi + $cw + $cr;
+    $sonuc['cikis'] = $ci;
+    $sonuc['sayildi'] = true;
     $dur = (string)($j['stop_reason'] ?? '');
     if ($dur === 'refusal') {
-        return [array_merge(['ok' => false, 'hata' => 'red'], $ek), 200];
+        $sonuc['not'] = 'Claude bu soruya cevap vermedi.';
+        return $sonuc;
     }
     $metin = '';
-    foreach ((array)($j['content'] ?? []) as $b) {
+    foreach (masa_dizi($j['content'] ?? null) as $b) {
         if (is_array($b) && ($b['type'] ?? '') === 'text') {
             $metin = (string)($b['text'] ?? '');                 // son metin blogu
         }
     }
-    $cevap = json_decode($metin, true);
-    $satir = [];
-    foreach ((array)($cevap['satirlar'] ?? []) as $x) {
-        if (!is_array($x)) {
+    $sonuc['satirlar'] = masa_satirlar($metin);
+    if (!$sonuc['satirlar']) {
+        $sonuc['not'] = $dur === 'max_tokens' ? 'Claude cevabı yarım kaldı.' : 'Claude cevabı okunamadı.';
+        return $sonuc;
+    }
+    $sonuc['ok'] = true;
+    return $sonuc;
+}
+
+/**
+ * Google Gemini generateContent (bedava katman). Modeller sirayla denenir: biri gunluk/dakikalik sinira
+ * takilir ya da bulunamazsa siradaki. Anahtar hatasinda durur. Donus masa_claude() ile ayni bicimde (+ 'model').
+ */
+function masa_gemini(string $taban, string $anahtar, array $modeller, string $kullanici): array
+{
+    $sema = [
+        'type' => 'OBJECT',
+        'properties' => [
+            'satirlar' => [
+                'type' => 'ARRAY',
+                'items' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'kim'   => ['type' => 'STRING', 'format' => 'enum', 'enum' => MASA_AJAN],
+                        'metin' => ['type' => 'STRING'],
+                    ],
+                    'required' => ['kim', 'metin'],
+                    'propertyOrdering' => ['kim', 'metin'],
+                ],
+            ],
+        ],
+        'required' => ['satirlar'],
+    ];
+    $govde = [
+        'systemInstruction' => ['parts' => [['text' => MASA_SISTEM]]],
+        'contents'          => [['role' => 'user', 'parts' => [['text' => $kullanici]]]],
+        'generationConfig'  => ['responseMimeType' => 'application/json', 'responseSchema' => $sema, 'maxOutputTokens' => 2048],
+    ];
+    $sonuc = ['ok' => false, 'satirlar' => [], 'usd' => 0.0, 'giris' => 0, 'cikis' => 0, 'sayildi' => false, 'not' => '', 'model' => ''];
+    $kota = false;
+    $son = '';
+    foreach ($modeller as $model) {
+        $url = rtrim($taban, '/') . '/v1beta/models/' . rawurlencode($model) . ':generateContent';
+        list($kod, $j, $hata) = masa_istek($url, ['x-goog-api-key: ' . $anahtar], $govde);
+        $e = masa_dizi(is_array($j) ? ($j['error'] ?? null) : null);
+        $ileti = (string)($e['message'] ?? '');
+        $durum = (string)($e['status'] ?? '');
+        if ($kod === 200 && is_array($j)) {
+            $sonuc['sayildi'] = true;
+            $u = masa_dizi($j['usageMetadata'] ?? null);
+            $sonuc['giris'] += (int)($u['promptTokenCount'] ?? 0);
+            $sonuc['cikis'] += (int)($u['candidatesTokenCount'] ?? 0) + (int)($u['thoughtsTokenCount'] ?? 0);
+            if ((string)(masa_dizi($j['promptFeedback'] ?? null)['blockReason'] ?? '') !== '') {
+                $sonuc['not'] = 'Gemini bu soruyu cevaplamadı.';
+                return $sonuc;
+            }
+            $aday = masa_dizi(masa_dizi($j['candidates'] ?? null)[0] ?? null);
+            $metin = '';
+            foreach (masa_dizi(masa_dizi($aday['content'] ?? null)['parts'] ?? null) as $parca) {
+                if (is_array($parca) && empty($parca['thought']) && isset($parca['text']) && is_string($parca['text'])) {
+                    $metin .= $parca['text'];
+                }
+            }
+            $sonuc['satirlar'] = masa_satirlar($metin);
+            if ($sonuc['satirlar']) {
+                $sonuc['ok'] = true;
+                $sonuc['model'] = $model;
+                return $sonuc;
+            }
+            $son = 'Gemini cevabı okunamadı (' . masa_kes((string)($aday['finishReason'] ?? '?'), 30) . ').';
             continue;
         }
-        $kim = (string)($x['kim'] ?? '');
-        $m = masa_temiz($x['metin'] ?? '', 700);
-        if ($m !== '' && in_array($kim, MASA_AJAN, true)) {
-            $satir[] = ['kim' => $kim, 'metin' => $m];
+        if ($kod === 401 || $kod === 403 || ($kod === 400 && (stripos($ileti, 'api key') !== false || stripos($ileti, 'api_key') !== false))) {
+            $sonuc['not'] = 'Gemini anahtarı geçersiz ya da yetkisiz (HTTP ' . $kod . '); .env içindeki GEMINI_API_KEY satırını kontrol et.';
+            return $sonuc;
         }
-        if (count($satir) >= 6) {
-            break;
+        if ($kod === 429 || $durum === 'RESOURCE_EXHAUSTED') {
+            $kota = true;
+            continue;
+        }
+        $son = $kod === 0
+            ? 'Gemini sunucusuna ulaşılamadı' . ($hata !== '' ? ' (' . masa_kes($hata, 80) . ')' : '') . '.'
+            : 'Gemini cevap vermedi (HTTP ' . $kod . ($ileti !== '' ? ': ' . masa_kes($ileti, 120) : '') . ').';
+    }
+    $sonuc['not'] = $kota && $son === ''
+        ? 'Bugünkü bedava Gemini hakkı doldu; Türkiye saatiyle sabah 10-11 gibi yenilenir.'
+        : ($son !== '' ? $son : 'Gemini cevap vermedi.');
+    return $sonuc;
+}
+
+/** Turkce kucuk harf ve sadelestirme: sorudaki anahtar kelimeleri bulmak icin (ş->s, ı->i ...). */
+function masa_kucuk(string $s): string
+{
+    $s = strtr($s, ['İ' => 'i', 'I' => 'ı', 'Ş' => 'ş', 'Ğ' => 'ğ', 'Ü' => 'ü', 'Ö' => 'ö', 'Ç' => 'ç', 'Â' => 'â', 'Î' => 'î', 'Û' => 'û']);
+    $s = function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
+    return strtr($s, ['ı' => 'i', 'ş' => 's', 'ğ' => 'g', 'ü' => 'u', 'ö' => 'o', 'ç' => 'c', 'â' => 'a', 'î' => 'i', 'û' => 'u', '’' => "'"]);
+}
+
+/** Turkce sayi: 1234.5 -> "1.234,5" (gereksiz sifirlar atilir). */
+function masa_tr($v, int $d = 2): string
+{
+    if (!is_numeric($v)) {
+        return '?';
+    }
+    $s = number_format((float)$v, $d, ',', '.');
+    if (strpos($s, ',') !== false) {
+        $s = rtrim(rtrim($s, '0'), ',');
+    }
+    return $s === '-0' ? '0' : $s;
+}
+
+function masa_fiyat($v): string
+{
+    $a = abs((float)$v);
+    return masa_tr($v, $a >= 1000 ? 0 : ($a >= 100 ? 1 : ($a >= 1 ? 2 : ($a >= 0.1 ? 4 : 5)))) . '$';
+}
+
+/** +0,12$ / −0,22$ */
+function masa_dolar($v): string
+{
+    $v = round((float)$v, 2);
+    return ($v > 0 ? '+' : ($v < 0 ? '−' : '')) . masa_tr(abs($v), 2) . '$';
+}
+
+/**
+ * Anahtarsiz cevap: sorudaki konulari (coin, kasa, acik islemler, haberler, kural, karar, selam...) bulur ve
+ * botun verisinden ilgili kisinin agzindan kalip cumleler kurar. En cok 3 kisi konusur.
+ */
+function masa_kural(string $soru, array $st, array $piyasa): array
+{
+    $q = ' ' . masa_kucuk($soru) . ' ';
+    $dca = masa_dizi($st['dca'] ?? null);
+    $kur = masa_dizi($dca['council'] ?? null);
+    $feed = masa_dizi($kur['feed'] ?? null);
+    $p = masa_dizi($piyasa['coins'] ?? null);
+    $KARAR = ['gir' => 'GİRİLECEK', 'girme' => 'GİRİLMEYECEK', 'tut' => 'TUTULACAK', 'kapat' => 'KAPATILACAK'];
+    $coins = [];
+    foreach (masa_dizi($dca['coins'] ?? null) as $c) {
+        if (is_array($c) && !empty($c['symbol']) && is_string($c['symbol'])) {
+            $coins[strtoupper(explode('/', $c['symbol'])[0])] = $c;
         }
     }
-    if (!$satir) {
-        $m = $dur === 'max_tokens' ? 'Cevap yarım kaldı, soruyu kısaltıp yeniden dene.' : 'Cevap okunamadı, yeniden dene.';
-        return [array_merge(['ok' => false, 'hata' => 'model', 'mesaj' => $m], $ek), 502];
+    $oturum = [];
+    foreach (masa_dizi($kur['sessions'] ?? null) as $o) {
+        if (is_array($o) && !empty($o['s']) && is_string($o['s'])) {
+            $oturum[strtoupper($o['s'])] = $o;
+        }
     }
-    return [array_merge(['ok' => true, 'satirlar' => $satir, 'model' => $model], $ek), 200];
+    $uzman = ['BTC' => 'zubeyde', 'ETH' => 'sude', 'SOL' => 'tugra'];
+    foreach (masa_dizi($kur['agents'] ?? null) as $a) {
+        $id = is_array($a) ? (string)($a['id'] ?? '') : '';
+        if (in_array($id, ['zubeyde', 'sude', 'tugra'], true)) {
+            foreach (masa_dizi($a['coins'] ?? null) as $c) {
+                if (is_string($c) && !isset($uzman[strtoupper($c)])) {
+                    $uzman[strtoupper($c)] = $id;
+                }
+            }
+        }
+    }
+    $ara = ['BTC' => 'btc|bitcoin|bitkoin', 'ETH' => 'eth|ethereum|eter|ether', 'SOL' => 'sol|solana', 'BNB' => 'bnb',
+            'XRP' => 'xrp|ripple', 'DOGE' => 'doge|dogecoin', 'ADA' => 'ada|cardano', 'AVAX' => 'avax|avalanche'];
+    foreach (array_keys($coins) as $c) {
+        if (!isset($ara[$c]) && preg_match('/^[A-Z0-9]{2,10}$/', $c)) {
+            $ara[$c] = strtolower($c);
+        }
+    }
+    $istenen = [];
+    foreach ($ara as $c => $k) {
+        if (preg_match('/\b(' . $k . ')\b/', $q)) {
+            $istenen[] = $c;
+        }
+    }
+    $var = function (string $re) use ($q): bool {
+        return (bool)preg_match('/\b(' . $re . ')\b/', $q);
+    };
+    $hitap = preg_match('/\b(emrah|zubeyde|sude|tugra|gul|ismail)\b/', $q, $m) ? $m[1] : '';
+
+    $rsiAd = function ($r): string {
+        $r = (float)$r;
+        return $r < 35 ? 'çok satılmış bölgede, yani ucuzlamış' : ($r > 65 ? 'çok alınmış bölgede, yani ısınmış' : 'ortada');
+    };
+    $coinSoz = function (string $c) use ($coins, $p, $oturum, $KARAR, $rsiAd): string {
+        $x = $coins[$c] ?? null;
+        $m = $p[$c] ?? null;
+        $o = $oturum[$c] ?? null;
+        if (is_array($x)) {
+            $s = $c . ' şu an ' . masa_fiyat($x['price'] ?? 0) . '. 4 saatlik trend ' . masa_yon_ad($x['dir'] ?? 0) . ' (oy '
+                . sprintf('%+d', (int)($x['votes'] ?? 0)) . '), 15 dakikalık RSI ' . masa_tr($x['rsi'] ?? 0, 0) . ': ' . $rsiAd($x['rsi'] ?? 50) . '.';
+            $d = $x['deal'] ?? null;
+            if (is_array($d) && !empty($d['side'])) {
+                $s .= ' Açık ' . strtoupper((string)$d['side']) . ' işlemimiz var: ortalama ' . masa_fiyat($d['entry'] ?? 0) . ', şu an '
+                    . masa_dolar($d['pnl'] ?? 0) . '. Kâr hedefi ' . masa_fiyat($d['tp'] ?? 0) . '.';
+            } else {
+                $s .= ' Açık işlemimiz yok.';
+            }
+            if (is_array($o) && isset($KARAR[(string)($o['act'] ?? '')])) {
+                $s .= ' Son turda karar: ' . $KARAR[$o['act']] . '.';
+            }
+            return $s;
+        }
+        if (is_array($m)) {
+            $ch = (float)($m['ch24'] ?? 0);
+            return $c . ' şu an ' . masa_fiyat($m['px'] ?? 0) . '; son 24 saatte %' . masa_tr(abs($ch), 1) . ($ch >= 0 ? ' yükseldi' : ' düştü')
+                . '. RSI ' . masa_tr($m['rsi'] ?? 0, 0) . ', ' . $rsiAd($m['rsi'] ?? 50) . '; kısa vadede yön ' . masa_yon_ad($m['yon'] ?? 0)
+                . '. Bot şu an ' . $c . ' ile işlem yapmıyor.';
+        }
+        return $c . ' için elimde güncel veri yok.';
+    };
+    $kasaSoz = function () use ($dca): string {
+        if (!isset($dca['equity'])) {
+            return 'Kasa verisi henüz gelmedi.';
+        }
+        return 'Bakiye ' . masa_tr($dca['equity']) . '$. Bugün kesinleşen ' . masa_dolar($dca['day_pnl'] ?? 0) . ' (' . (int)($dca['day_closed'] ?? 0)
+            . ' işlem kapandı); toplamda ' . masa_dolar($dca['pnl_total'] ?? 0) . ', ' . (int)($dca['closed_total'] ?? 0) . ' işlemin '
+            . (int)($dca['won_total'] ?? 0) . ' tanesi kazançlı. Açık işlemler şu an ' . masa_dolar($dca['open_pnl'] ?? 0)
+            . '; bu kesin değil, işlem kapanınca belli olur.';
+    };
+    $acikSoz = function () use ($coins, $dca): string {
+        $l = [];
+        foreach ($coins as $c => $x) {
+            $d = $x['deal'] ?? null;
+            if (is_array($d) && !empty($d['side'])) {
+                $l[] = $c . ' ' . strtoupper((string)$d['side']) . ' ' . masa_dolar($d['pnl'] ?? 0);
+            }
+        }
+        if (!$l) {
+            return 'Şu an açık işlemimiz yok; bot uygun anı bekliyor.';
+        }
+        return 'Açık işlemler: ' . implode(', ', $l) . '. Toplam ' . masa_dolar($dca['open_pnl'] ?? 0) . '; kapanınca kesinleşir.';
+    };
+    $haberSoz = function () use ($feed): string {
+        if (!$feed) {
+            return 'Haber verisi henüz gelmedi.';
+        }
+        $s = [];
+        if (isset($feed['fng']) && is_numeric($feed['fng'])) {
+            $g = (int)$feed['fng'];
+            $s[] = 'Korku-açgözlülük endeksi ' . $g . '/100: ' . ($g < 25 ? 'aşırı korku' : ($g < 45 ? 'korku' : ($g <= 55 ? 'nötr' : ($g <= 75 ? 'açgözlülük' : 'aşırı açgözlülük')))) . '.';
+        }
+        $uyari = masa_dizi($feed['alert'] ?? null);
+        if (!empty($uyari['t'])) {
+            $s[] = 'Dikkat: “' . masa_temiz($uyari['t'], 140) . '” (' . masa_temiz($uyari['s'] ?? '', 30) . ').';
+        }
+        $bas = null;
+        foreach ([true, false] as $turkce) {
+            foreach (masa_dizi($feed['heads'] ?? null) as $h) {
+                if (is_array($h) && !empty($h['t']) && is_string($h['t']) && (!$turkce || preg_match('/[çğıöşüÇĞİÖŞÜ]/u', $h['t']))
+                    && $h['t'] !== ($uyari['t'] ?? null)) {
+                    $bas = $h;
+                    break 2;
+                }
+            }
+        }
+        if ($bas) {
+            $s[] = 'Öne çıkan başlık: “' . masa_temiz($bas['t'], 140) . '” (' . masa_temiz($bas['s'] ?? '', 30) . ').';
+        }
+        return $s ? implode(' ', $s) : 'Şu an öne çıkan bir haber yok.';
+    };
+    $coinHaber = function (string $c) use ($feed): string {
+        $v = masa_dizi(masa_dizi($feed['coins'] ?? null)[$c] ?? null);
+        if (!$v) {
+            return '';
+        }
+        $adet = (int)($v['news'] ?? 0);
+        $s = $adet > 0
+            ? $c . ' için son 24 saatte ' . $adet . ' haber var (' . (int)($v['pos'] ?? 0) . ' olumlu, ' . (int)($v['neg'] ?? 0) . ' olumsuz).'
+            : $c . ' için son 24 saatte haber çıkmadı.';
+        $top = masa_dizi($v['top'] ?? null);
+        if (!empty($top['t'])) {
+            $s .= ' Öne çıkan: “' . masa_temiz($top['t'], 120) . '” (' . masa_temiz($top['s'] ?? '', 30) . ').';
+        }
+        $konu = masa_dizi($v['topic'] ?? null);
+        if (!empty($konu['t'])) {
+            $s .= ' Forumda son konu: “' . masa_temiz($konu['t'], 100) . '” (' . masa_temiz($konu['s'] ?? '', 30) . ').';
+        }
+        $iyi = (int)($v['bull'] ?? 0);
+        $kotu = (int)($v['bear'] ?? 0);
+        return $s . ($iyi + $kotu > 0 ? ' Sosyal medyada ' . $iyi . ' olumlu, ' . $kotu . ' olumsuz hesap.' : '');
+    };
+    $kararSoz = function (array $cl) use ($oturum, $coins, $KARAR): string {
+        if ($cl) {
+            $c = $cl[0];
+            if (isset($coins[$c])) {
+                $o = masa_dizi($oturum[$c] ?? null);
+                $k = isset($KARAR[(string)($o['act'] ?? '')]) ? $KARAR[$o['act']] : 'henüz yok';
+                return $c . ' için son turdaki karar: ' . $k . '. Kararı bot kendi kuralıyla verir; biz raporlayıp yorumluyoruz.';
+            }
+            return 'Bot şu an ' . $c . ' ile işlem yapmıyor. Listeye almak önce geçmiş veriyle test, sonra senin onayını ister.';
+        }
+        $l = [];
+        foreach ($oturum as $c => $o) {
+            if (isset($KARAR[(string)($o['act'] ?? '')])) {
+                $l[] = $c . ' ' . $KARAR[$o['act']];
+            }
+        }
+        return ($l ? 'Son turdaki kararlar: ' . implode(', ', array_slice($l, 0, 6)) . '. ' : '')
+            . 'İşlemleri bot kendi kuralıyla açıp kapatır; masa yalnız görüş verir.';
+    };
+    $kuralSoz = function () use ($dca): string {
+        $r = masa_dizi($dca['rule'] ?? null);
+        return 'Bot her coinin yönüne 4 saatlik grafikten bakar ve yalnız o yönde işlem açar. 15 dakikalık RSI ' . masa_tr($r['rsi_low'] ?? 35, 0)
+            . ' altına inince LONG, ' . masa_tr($r['rsi_high'] ?? 65, 0) . ' üstüne çıkınca SHORT açar. Fiyat ters giderse her %'
+            . masa_tr($r['step_pct'] ?? 4, 1) . ' ters gidişte bir ek emir koyar (en çok ' . (int)($r['extra'] ?? 5) . '); ortalamanın %'
+            . masa_tr($r['tp_pct'] ?? 2, 1) . ' kârında ya da trend dönünce kapatır.';
+    };
+
+    $sira = [];
+    $par = [];
+    $ekle = function (string $kim, string $metin) use (&$sira, &$par) {
+        if ($metin === '') {
+            return;
+        }
+        if (!isset($par[$kim])) {
+            $sira[] = $kim;
+            $par[$kim] = [];
+        }
+        if (!in_array($metin, $par[$kim], true)) {
+            $par[$kim][] = $metin;
+        }
+    };
+    if ($var('selam\w*|merhaba\w*|gunaydin|iyi aksamlar|iyi geceler|nasilsin\w*|naber|hey|slm|mrb|sa')) {
+        $ekle('emrah', 'Merhaba! Masa toplandı. BTC, ETH, SOL, kasa, açık işlemler ya da haberler hakkında sorabilirsin.');
+    }
+    if ($var('kimsin\w*|kimsiniz|tanis\w*|tanit\w*|ekip\w*|kadro\w*|gorev\w*')) {
+        $ekle('emrah', 'Ben Emrah, beyin takımıyım: herkesin raporunu toplayıp özetlerim. Zübeyde BTC, Sude ETH, Tuğra SOL uzmanı; Gül haberleri ve forumları izler, İsmail kasayı tutar.');
+    }
+    if ($var('tesekkur\w*|sagol\w*|eyvallah|eline saglik')) {
+        $ekle('emrah', 'Rica ederim. Masa burada; ne zaman istersen sor.');
+    }
+    $haber = $var('haber\w*|forum\w*|gundem\w*|korku\w*|endeks\w*|sosyal|manset\w*|twitter|reddit');
+    foreach (array_slice($istenen, 0, 2) as $c) {
+        $ekle($uzman[$c] ?? 'emrah', $coinSoz($c));
+        if ($haber) {
+            $ekle('gul', $coinHaber($c));
+        }
+    }
+    if ($var('kasa\w*|bakiye\w*|kar|kari|karda\w*|zarar\w*|kazan\w*|gelir\w*|gider\w*|para\w*|cuzdan\w*|hesap\w*|hesab\w*|bilanco\w*|pnl|butce\w*')) {
+        $ekle('ismail', $kasaSoz());
+    }
+    if ($var('acik|pozisyon\w*|islemler\w*|islemde\w*|portfoy\w*|elimizde')) {
+        $ekle('ismail', $acikSoz());
+    }
+    if ($haber && !$istenen) {
+        $ekle('gul', $haberSoz());
+    }
+    if ($var('kural\w*|strateji\w*|sistem\w*|nasil calis\w*|algoritma\w*|rsi|dca')) {
+        $ekle('emrah', $kuralSoz());
+    }
+    if ($var('gir|gire\w*|girm\w*|giri\w*|al|alal\w*|alay\w*|alsak|alin\w*|almal\w*|sat|satal\w*|satsak|satmal\w*|long|short|cik|cikal\w*|cikmal\w*|kapat\w*|karar\w*|tavsiye\w*|oneri\w*|ne yap\w*')) {
+        $ekle('emrah', $kararSoz($istenen));
+    }
+    $konu = ['zubeyde' => function () use ($coinSoz) { return $coinSoz('BTC'); }, 'sude' => function () use ($coinSoz) { return $coinSoz('ETH'); },
+             'tugra' => function () use ($coinSoz) { return $coinSoz('SOL'); }, 'gul' => $haberSoz, 'ismail' => $kasaSoz,
+             'emrah' => function () use ($kararSoz) { return $kararSoz([]); }];
+    if ($hitap !== '' && !isset($par[$hitap]) && count(array_diff($sira, ['emrah'])) === 0) {
+        $ekle($hitap, $konu[$hitap]());
+    }
+    if (!$sira) {
+        $ekle('emrah', 'Bunu tam anlayamadım. Şunları sorabilirsin: “BTC ne durumda?”, “Kasada ne var?”, “Açık işlemler neler?”, “Haberler ne diyor?”');
+        if (isset($dca['equity'])) {
+            $ekle('ismail', 'Kısaca: bakiye ' . masa_tr($dca['equity']) . '$, açık işlemler şu an ' . masa_dolar($dca['open_pnl'] ?? 0) . '.');
+        }
+    }
+    $out = [];
+    foreach (array_slice($sira, 0, 3) as $kim) {
+        $out[] = ['kim' => $kim, 'metin' => masa_kes(implode(' ', $par[$kim]), 650)];
+    }
+    return $out;
+}
+
+/** Modele giden kullanici mesaji: VERI + onceki konusma + soru. */
+function masa_kullanici(array $st, array $piyasa, array $gecmis, string $soru): string
+{
+    $k = "<veri>\n" . masa_baglam($st, $piyasa) . "\n</veri>\n\n";
+    if ($gecmis) {
+        $k .= "<onceki_konusma>\n" . implode("\n", $gecmis) . "\n</onceki_konusma>\n\n";
+    }
+    return $k . 'Kullanıcının sorusu: ' . $soru;
+}
+
+/**
+ * Soruyu isler. Donus: [cevap dizisi, http kodu].
+ * $in: {soru, gecmis:[{kim, metin}]}; $st: botun durum dosyasi.
+ * $ayar: claude_anahtar, claude_model, gemini_anahtar, gemini_model (virgullu liste), sinir, claude_url, gemini_url.
+ */
+function masa_sor(array $in, string $dizin, array $st, array $ayar): array
+{
+    $soru = masa_temiz($in['soru'] ?? '', 400);
+    if ($soru === '') {
+        return [['ok' => false, 'hata' => 'bos', 'mesaj' => 'Soru boş.'], 400];
+    }
+    $gecmis = [];
+    foreach (array_slice(array_values(masa_dizi($in['gecmis'] ?? null)), -8) as $g) {
+        if (!is_array($g)) {
+            continue;
+        }
+        $kim = (string)($g['kim'] ?? '');
+        $metin = masa_temiz($g['metin'] ?? '', 700);
+        if ($metin !== '' && array_key_exists($kim, MASA_AD)) {
+            $gecmis[] = MASA_AD[$kim] . ($kim === 'sen' ? '' : ' (' . $kim . ')') . ': ' . $metin;
+        }
+    }
+    $piyasa = masa_piyasa($dizin);
+    $kural = function (string $not) use ($soru, $st, $piyasa, $dizin): array {
+        $g = masa_gun($dizin);
+        return [['ok' => true, 'satirlar' => masa_kural($soru, $st, $piyasa), 'kaynak' => 'kural', 'not' => $not,
+                 'gun' => ['n' => (int)$g['n'], 'usd' => round((float)$g['usd'], 4)]], 200];
+    };
+    $ca = trim((string)($ayar['claude_anahtar'] ?? ''));
+    $ga = trim((string)($ayar['gemini_anahtar'] ?? ''));
+    if ($ca === '' && $ga === '') {
+        return $kural('Serbest sohbet için sunucuya Gemini anahtarı eklenebilir.');
+    }
+    $sinir = max(1, (int)($ayar['sinir'] ?? 300));
+    if ((int)masa_gun($dizin)['n'] >= $sinir) {
+        return $kural('Bugünkü yapay zekâ soru sınırı (' . $sinir . ') doldu.');
+    }
+    $kullanici = masa_kullanici($st, $piyasa, $gecmis, $soru);
+    if ($ca !== '') {
+        $model = trim((string)($ayar['claude_model'] ?? '')) ?: 'claude-haiku-5-5';
+        $r = masa_claude((string)($ayar['claude_url'] ?? 'https://api.anthropic.com/v1/messages'), $ca, $model, $kullanici);
+        $kaynak = 'claude';
+    } else {
+        $liste = array_values(array_filter(array_map('trim', explode(',', (string)($ayar['gemini_model'] ?? '')))));
+        $r = masa_gemini((string)($ayar['gemini_url'] ?? 'https://generativelanguage.googleapis.com'), $ga, $liste ?: MASA_GEMINI, $kullanici);
+        $model = (string)$r['model'];
+        $kaynak = 'gemini';
+    }
+    $gun = $r['sayildi'] ? masa_gun($dizin, ['usd' => $r['usd'], 'giris' => $r['giris'], 'cikis' => $r['cikis']]) : masa_gun($dizin);
+    if (!$r['ok']) {
+        return $kural((string)$r['not']);
+    }
+    return [['ok' => true, 'satirlar' => $r['satirlar'], 'kaynak' => $kaynak, 'model' => $model,
+             'maliyet' => ['usd' => round((float)$r['usd'], 6), 'giris' => (int)$r['giris'], 'cikis' => (int)$r['cikis']],
+             'gun' => ['n' => (int)$gun['n'], 'usd' => round((float)$gun['usd'], 4)]], 200];
 }

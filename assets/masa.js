@@ -13,7 +13,7 @@ const KOK = document.documentElement;
 const SAKIN = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const M15 = 15 * 60 * 1000;
 const AJAN = {
-    emrah: { ad: 'Emrah', renk: '#e9d39b', rol: 'Karar mercii' },
+    emrah: { ad: 'Emrah', renk: '#e9d39b', rol: 'Beyin takımı' },
     zubeyde: { ad: 'Zübeyde', renk: '#f7931a', rol: 'BTC uzmanı', coin: 'BTC' },
     sude: { ad: 'Sude', renk: '#9d8cff', rol: 'ETH uzmanı', coin: 'ETH' },
     tugra: { ad: 'Tuğra', renk: '#3fe0a5', rol: 'SOL uzmanı', coin: 'SOL' },
@@ -207,7 +207,7 @@ function kur() {
     bilgi.append('Her 15 dakikada masa gerçek verilerle (Binance mumları, haber siteleri, forumlar) kurala göre tartışır; bu tartışma ücretsizdir. ',
         el('b', '', 'Onayı şart:'), ' coinin uzmanı (yön ve zamanlama) ve İsmail (kasa). ',
         el('b', '', 'Danışman:'), ' Gül ve diğer uzmanlar; oyları kaydedilir, kararı değiştirmez. ',
-        el('b', '', 'Soru:'), ' cevabı yapay zekâ (Claude) yazar; ajanlar konuşur ama işlem açamaz.');
+        el('b', '', 'Soru:'), ' sunucuda anahtar varsa cevabı yapay zekâ (Gemini ya da Claude) yazar, yoksa masa kendi verisinden cevaplar; ajanlar konuşur ama işlem açamaz.');
     yan.append(sek, D.icerik, bilgi);
     kok.append(sahne, yan);
     bolumAc('tutanak');
@@ -682,10 +682,7 @@ function sorDurumYaz(metin, tur) {
 
 function hataMetni(j) {
     const h = (j && j.hata) || '';
-    if (h === 'anahtar_yok') return 'Sohbet için Anthropic API anahtarı gerekiyor: sunucudaki .env dosyasına ANTHROPIC_API_KEY=... satırı eklenince masa cevap verir.';
-    if (h === 'gunluk') return 'Bugünkü soru sınırı doldu (' + (j.sinir || '') + ' soru). Yarın yeniden açılır.';
     if (h === 'hizli') return 'Biraz bekle: iki soru arasında birkaç saniye olmalı.';
-    if (h === 'red') return 'Bu soruya cevap verilemedi. Başka türlü sormayı dene.';
     return (j && j.mesaj) || 'Cevap alınamadı, biraz sonra yeniden dene.';
 }
 
@@ -760,8 +757,10 @@ async function sor(metin) {
             sorDurumYaz(hataMetni(j), 'hata');
             tutanakNot(hataMetni(j));
         } else {
-            const m = j.maliyet || {}, g = j.gun || {};
-            sorDurumYaz('Cevap ' + sayi((performance.now() - t0) / 1000, 1) + ' sn' + (m.usd !== undefined ? ' · bu soru ≈' + sayi(m.usd, 4) + '$' : '') +
+            const m = j.maliyet || {}, g = j.gun || {}, sn = sayi((performance.now() - t0) / 1000, 1) + ' sn';
+            if (j.kaynak === 'kural') sorDurumYaz('Masa kendi verisinden cevapladı (bedava)' + (j.not ? ' · ' + j.not : ''), j.not ? 'not' : '');
+            else if (j.kaynak === 'gemini') sorDurumYaz('Gemini · ' + sn + ' · bedava katman' + (g.n ? ' · bugün ' + g.n + ' soru' : ''), '');
+            else sorDurumYaz('Claude · ' + sn + (m.usd !== undefined ? ' · bu soru ≈' + sayi(m.usd, 4) + '$' : '') +
                 (g.n ? ' · bugün ' + g.n + ' soru' + (g.usd !== undefined ? ', ≈' + sayi(g.usd, 3) + '$' : '') : ''), '');
             sorIs = 'oyna';
             for (const x of j.satirlar) {

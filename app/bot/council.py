@@ -7,7 +7,7 @@ Yuvarlak masa: DCA botunun giris kararini veren alti ajan.
                   (ONAYI SART). Ayrica piyasanin gidisini yorumlar (danisman).
   Haber ve forum  bot/market_feed.py'nin topladigi basliklari ve forum havasini aktarir
                   (danisman).
-  Karar mercii    Soylenenleri toplar, son sozu soyler: GIRILECEK / GIRILMEYECEK.
+  Beyin takimi    Raporlari toplar, ozetler ve karari duyurur: GIRILECEK / GIRILMEYECEK.
 
 Kural ile konusma ayridir:
   - decide() yalniz sayilara bakar; gecmis fiyatlarda test edilmis kuralin aynisidir.
@@ -25,7 +25,7 @@ HISTORY_MAX = 1000
 M15 = 15 * 60 * 1000
 EXPERTS = ('zubeyde', 'sude', 'tugra')
 HOME = {'BTC': 'zubeyde', 'ETH': 'sude', 'SOL': 'tugra'}       # her uzmanin kendi coini
-AGENTS = (('emrah', 'Emrah', 'Karar mercii'), ('zubeyde', 'Zübeyde', 'BTC uzmanı'), ('sude', 'Sude', 'ETH uzmanı'),
+AGENTS = (('emrah', 'Emrah', 'Beyin takımı'), ('zubeyde', 'Zübeyde', 'BTC uzmanı'), ('sude', 'Sude', 'ETH uzmanı'),
           ('tugra', 'Tuğra', 'SOL uzmanı'), ('gul', 'Gül', 'Haber ve forum'), ('ismail', 'İsmail', 'Finans'))
 NAME = {a[0]: a[1] for a in AGENTS}
 LEDGER_MAX = 30

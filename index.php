@@ -1253,8 +1253,9 @@ if ($path === '/api/masa/piyasa') {
     json_out(masa_piyasa(dirname(CMD_FILE) . '/cache'));
 }
 
-// --- /api/masa/sor (POST) - Yuvarlak Masa'ya soru: 6 ajan Claude ile cevaplar (yalniz gorus, islem yapmaz) ---
-// Anahtar: .env ANTHROPIC_API_KEY. Istege bagli: MASA_MODEL (varsayilan claude-haiku-5-5), MASA_GUNLUK (gunluk soru siniri, 300).
+// --- /api/masa/sor (POST) - Yuvarlak Masa'ya soru: 6 ajan cevaplar (yalniz gorus, islem yapmaz) ---
+// Anahtar (.env): ANTHROPIC_API_KEY varsa Claude, yoksa GEMINI_API_KEY varsa Gemini (bedava katman); ikisi de yoksa ya da
+// hata olursa masa botun verisinden kalip cevap verir. Istege bagli: MASA_MODEL, MASA_GEMINI_MODEL, MASA_GUNLUK (300).
 if ($path === '/api/masa/sor') {
     if ($method !== 'POST') {
         json_out(['ok' => false, 'hata' => 'yontem'], 405);
@@ -1270,10 +1271,13 @@ if ($path === '/api/masa/sor') {
         session_write_close();                   // cevap beklenirken oturum kilidi panelin diger isteklerini durdurmasin
     }
     @set_time_limit(70);
-    $model = trim((string)env_value('MASA_MODEL', 'claude-haiku-5-5'));
-    list($cevap, $kod) = masa_sor(is_array($in) ? $in : [], dirname(CMD_FILE) . '/cache', read_state(),
-        trim((string)env_value('ANTHROPIC_API_KEY', '')), $model !== '' ? $model : 'claude-haiku-5-5',
-        max(1, (int)env_value('MASA_GUNLUK', '300')));
+    list($cevap, $kod) = masa_sor(is_array($in) ? $in : [], dirname(CMD_FILE) . '/cache', read_state(), [
+        'claude_anahtar' => (string)env_value('ANTHROPIC_API_KEY', ''),
+        'claude_model'   => (string)env_value('MASA_MODEL', ''),
+        'gemini_anahtar' => (string)env_value('GEMINI_API_KEY', ''),
+        'gemini_model'   => (string)env_value('MASA_GEMINI_MODEL', ''),
+        'sinir'          => (int)env_value('MASA_GUNLUK', '300'),
+    ]);
     json_out($cevap, $kod);
 }
 

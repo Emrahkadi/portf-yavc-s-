@@ -219,6 +219,7 @@ html.masa-acik .masa-dugmeler { display: inline-flex; }
 .masa-sor-durum:empty { display: none; }
 .masa-sor-durum[data-tur="bekle"] { color: #ffe08a; }
 .masa-sor-durum[data-tur="hata"] { color: #ffc2ba; box-shadow: inset 0 0 0 1px rgba(255, 107, 94, .45); }
+.masa-sor-durum[data-tur="not"] { color: #ffe3b0; box-shadow: inset 0 0 0 1px rgba(255, 196, 90, .4); }
 .masa-sor-satir {
     display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px; border-radius: 999px; pointer-events: auto;
     background: rgba(12, 15, 30, .9); border: 1px solid rgba(255, 255, 255, .16); box-shadow: 0 10px 28px rgba(0, 0, 0, .45);

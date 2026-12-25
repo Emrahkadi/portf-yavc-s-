@@ -15,7 +15,7 @@ const TAU = Math.PI * 2, DER = Math.PI / 180;
 const YER = { sude: 0, tugra: 60, ismail: 120, emrah: 180, gul: 240, zubeyde: 300 };
 /** Giysi, sac, ten; masadaki isimlik (ad, gorev) ve uzmanin coin rengi. */
 const TIP = {
-    emrah: { giysi: 0x23293b, sac: 0x2a211d, ten: 0xdcab86, plaka: ['EMRAH', 'Karar mercii'] },
+    emrah: { giysi: 0x23293b, sac: 0x2a211d, ten: 0xdcab86, plaka: ['EMRAH', 'Beyin takımı'] },
     zubeyde: { giysi: 0xc8792e, sac: 0x3b2a22, ten: 0xeec3a0, plaka: ['ZÜBEYDE', 'BTC uzmanı'], coin: 0xf7931a },
     sude: { giysi: 0x5e58b8, sac: 0x6b4430, ten: 0xf1cdb0, plaka: ['SUDE', 'ETH uzmanı'], coin: 0x8c8cf0 },
     tugra: { giysi: 0x23866a, sac: 0x2a211e, ten: 0xd9a681, plaka: ['TUĞRA', 'SOL uzmanı'], coin: 0x3fe0a5 },

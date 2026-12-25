@@ -1208,7 +1208,7 @@ export function sahneKur(tuval, ajanlar, secenek = {}) {
                 c.textBaseline = 'alphabetic';
                 c.fillStyle = '#fff';
                 c.font = '700 92px Georgia, serif';
-                c.fillText(o.ad || '', 56, 122);
+                c.fillText(o.ad || '', 56, 122, 520);
                 c.textAlign = 'right';
                 c.font = '600 72px "Segoe UI", system-ui, sans-serif';
                 c.fillText(o.fiyat || '', w - 56, 112);
@@ -1232,8 +1232,9 @@ export function sahneKur(tuval, ajanlar, secenek = {}) {
                 c.fillStyle = '#fff';
                 c.textAlign = 'center';
                 c.textBaseline = 'middle';
-                c.font = `800 ${(o.ad || '').length > 3 ? 74 : 92}px "Segoe UI", system-ui, sans-serif`;
-                c.fillText(o.ad || '', w / 2, w / 2 + 4);
+                const yazi = o.para || o.ad || '';                // paranin ustundeki kisa yazi
+                c.font = `800 ${yazi.length > 3 ? 74 : 92}px "Segoe UI", system-ui, sans-serif`;
+                c.fillText(yazi, w / 2, w / 2 + 4, w - 44);
             });
         },
         /** Bir ajanin bilgisayar ekrani: ciz(c, en, boy) */

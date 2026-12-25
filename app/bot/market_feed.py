@@ -6,7 +6,11 @@ degistirmez. Bir kaynak okunamazsa o kaynak atlanir ve son bilinen deger kullani
 Hepsi herkese acik, anahtarsiz kaynaklardir:
 
   Haber  : kripto sitelerinin RSS akislari (Turkce + Ingilizce)
-  Forum  : Bluesky iletileri (hesap basina bir ses) ve coinlerin resmi topluluk forumlari
+  Forum  : Bluesky iletileri (hesap basina bir ses) ve coinlerin topluluk forumlari
+           (BTC: Delving Bitcoin, ETH: Ethereum Magicians, SOL, BNB, ADA: resmi forumlar)
+
+BTC ve ETH, bot onlarla islem yapmasa da izlenir: masadaki BTC ve ETH uzmanlarinin
+(Zubeyde, Sude) raporu bunlardan cikar.
   Piyasa : Binance (BTC/ETH 4 saatlik mumlari, long/short hesap orani),
            korku-acgozluluk endeksi (alternative.me)
 
@@ -42,7 +46,9 @@ WORD = {'BTC': 'bitcoin', 'ETH': 'ethereum', 'SOL': 'solana', 'DOGE': 'dogecoin'
         'LTC': 'litecoin', 'DOT': 'polkadot'}         # sosyal aramada kisaltma yerine gecer
 BOARDS = {'SOL': ('Solana Forum', 'https://forum.solana.com'), 'BNB': ('BNB Chain Forum', 'https://forum.bnbchain.org'),
           'ADA': ('Cardano Forum', 'https://forum.cardano.org'),
-          'ETH': ('Ethereum Magicians', 'https://ethereum-magicians.org')}
+          'ETH': ('Ethereum Magicians', 'https://ethereum-magicians.org'),
+          'BTC': ('Delving Bitcoin', 'https://delvingbitcoin.org')}
+WATCH = ('BTC', 'ETH')                 # uzmanlarin kendi coinleri: islem listesinde olmasalar da izlenir
 FNG = 'https://api.alternative.me/fng/?limit=1'
 FAPI = 'https://fapi.binance.com'
 HEADERS = {'User-Agent': 'Mozilla/5.0 (compatible; NewsReader/1.0)'}
@@ -106,7 +112,7 @@ def parse_feed(raw, source):
 class MarketFeed:
 
     def __init__(self, symbols, db=None, get=None, every=600, pause=1.0):
-        self.coins = [str(s).split('/')[0] for s in symbols]
+        self.coins = list(dict.fromkeys(list(WATCH) + [str(s).split('/')[0] for s in symbols]))
         self.db = db
         self.every = every
         self.pause = pause                     # sosyal istekler arasi (sn): kaynagi yormamak icin
@@ -230,7 +236,7 @@ class MarketFeed:
             key = re.sub(r'\W+', '', x['t'].lower())[:60]
             if key not in seen and -3600000 < now - x['ts'] <= DAY:
                 seen.add(key)
-                rows.append(dict(x, m=tone(x['t']), c=coins_in(x['t'], ['BTC', 'ETH'] + self.coins)))
+                rows.append(dict(x, m=tone(x['t']), c=coins_in(x['t'], self.coins)))
         if not rows and not self._news:
             return self._data.get('heads') or [], self._data.get('alert')     # hicbir kaynak okunamadi
         turkish_first = sorted(rows, key=lambda x: x['s'] not in TURKISH)     # panelin dili Turkce

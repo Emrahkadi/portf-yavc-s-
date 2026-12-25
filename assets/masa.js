@@ -22,6 +22,34 @@ const AJAN = {
 };
 const SIRA = ['emrah', 'zubeyde', 'sude', 'tugra', 'gul', 'ismail'];
 const UZMAN = ['zubeyde', 'sude', 'tugra'];
+/** Her ajanin gorevi ve izledigi kaynaklar (Ekip sekmesi). Tur basinda herkes bunlardan Emrah'a rapor verir. */
+const GOREV = {
+    emrah: {
+        is: 'Beyin takımı. Her turda ekibin raporlarını toplar, özetler ve kararı duyurur. Kararın kendisini botun test edilmiş kuralı verir; Emrah onu açıklar.',
+        kaynak: ['Ekibin raporları', 'Botun kuralı: 4 saatlik trend + 15 dakikalık RSI', 'Karar defteri']
+    },
+    zubeyde: {
+        is: 'BTC uzmanı. Piyasanın lokomotifi BTC’nin fiyatını, yönünü, haberlerini ve forumunu izler; bu dönem kendisine verilen coinlere de bakar.',
+        kaynak: ['Binance BTC mumları (15 dk, 4 saat)', 'Haber sitelerinde BTC başlıkları', 'Bluesky: bitcoin', 'Delving Bitcoin forumu']
+    },
+    sude: {
+        is: 'ETH uzmanı. ETH’nin fiyatını, yönünü, haberlerini ve geliştirici forumunu izler; bu dönem kendisine verilen coinlere de bakar.',
+        kaynak: ['Binance ETH mumları (15 dk, 4 saat)', 'Haber sitelerinde ETH başlıkları', 'Bluesky: ethereum', 'Ethereum Magicians forumu']
+    },
+    tugra: {
+        is: 'SOL uzmanı. SOL’un fiyatını, yönünü, haberlerini ve resmî forumunu izler; bu dönem kendisine verilen coinlere de bakar.',
+        kaynak: ['Binance SOL mumları (15 dk, 4 saat)', 'Haber sitelerinde SOL başlıkları', 'Bluesky: solana', 'Solana Forum']
+    },
+    gul: {
+        is: 'Haber ve forum. Haber sitelerini, sosyal medyayı, coin forumlarını ve korku-açgözlülük endeksini 10 dakikada bir tarar; riskli haberi masaya ilk o getirir.',
+        kaynak: ['10 haber sitesi: Cointelegraph, Cointelegraph TR, BeInCrypto, BeInCrypto TR, Coin-Turk, Bitcoin Sistemi, Decrypt, The Block, U.Today, CryptoSlate',
+            'Bluesky', 'Coin forumları: Solana, BNB Chain, Cardano, Ethereum Magicians, Delving Bitcoin', 'Korku-açgözlülük endeksi']
+    },
+    ismail: {
+        is: 'Finans. Kasayı korur: bakiye, açık işlemler, kâr-zarar ve pozisyon sınırını izler, gelir-gider tablosunu tutar. Kasa uygun değilse işleme onay çıkmaz.',
+        kaynak: ['Binance hesabı: bakiye ve pozisyonlar', 'Karar defteri: kapanan işlemler', 'Binance long/short hesap oranı']
+    }
+};
 /** Sunucudaki bot yeni surumu yukleyene kadar kayitlar eski adlarla gelir. */
 const ESKI = { hasan: 'emrah', kerem: 'tugra', elif: 'sude', baran: 'zubeyde', duru: 'gul', mert: 'ismail' };
 const ESKI_AD = [[/\bHasan\b/g, 'Emrah'], [/\bKerem\b/g, 'Tuğra'], [/\bElif\b/g, 'Sude'], [/\bBaran\b/g, 'Zübeyde'], [/\bDuru\b/g, 'Gül'], [/\bMert\b/g, 'İsmail']];
@@ -40,7 +68,9 @@ const SES_ANAHTAR = 'masa-ses';
 let S = null, araclar = null, duz = false, kuruldu = false, acildi = false, isiklar = null;
 let hiz = 1, durdu = false, nesil = 0, hedef = null, konusan = null, simdi = null, panelY = 0, kareSay = 0;
 let W = 1, H = 1, balonW = 0, balonH = 0, altyazi = false;
-let imzaDefter = '', imzaHaber = -1, imzaPano = '', imzaKasa = '';
+let imzaDefter = '', imzaHaber = -1, imzaPano = '', imzaKasa = '', imzaEkip = '';
+let raporTur = 0;
+const sonRapor = {};                                            // ajan -> { metin, t }: tur basindaki son raporu
 let piyasa = null, piyasaT = -1e9, sohbet = false, sorIs = false, sesAcik = true, sesler = [];
 const gecmis = [];
 const D = {};
@@ -76,6 +106,11 @@ const yon = v => v === null || v === undefined ? 'bilinmiyor'
     : (v >= 2 ? 'yukarı' : v <= -2 ? 'aşağı' : 'yönsüz') + ' (' + (v > 0 ? '+' : '') + isaret(v) + ')';
 const korku = v => v <= 24 ? 'aşırı korku' : v <= 44 ? 'korku' : v <= 55 ? 'dengeli' : v <= 74 ? 'açgözlülük' : 'aşırı açgözlülük';
 const yonAd = s => s > 0 ? 'LONG' : s < 0 ? 'SHORT' : '';
+const yonKisa = v => v >= 2 ? 'yukarı' : v <= -2 ? 'aşağı' : 'yönsüz';
+function kisalt(t, n) {
+    t = String(t || '').replace(/\s+/g, ' ').trim();
+    return t.length <= n ? t : t.slice(0, n - 1).replace(/\s+\S*$/, '') + '…';
+}
 const guvenli = u => typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u);
 const uyu = ms => new Promise(r => setTimeout(r, ms));
 
@@ -185,7 +220,7 @@ function kur() {
     D.sekme = {};
     D.bolum = {};
     D.icerik = el('div', 'masa-icerik');
-    for (const [k, baslik] of [['tutanak', 'Tutanak'], ['defter', 'Defter'], ['kasa', 'Gelir-Gider'], ['haber', 'Haberler']]) {
+    for (const [k, baslik] of [['tutanak', 'Tutanak'], ['ekip', 'Ekip'], ['defter', 'Defter'], ['kasa', 'Gelir-Gider'], ['haber', 'Haberler']]) {
         const b = el('button', '', baslik);
         b.type = 'button';
         b.id = 'masa-sekme-' + k;
@@ -193,7 +228,7 @@ function kur() {
         b.addEventListener('click', () => bolumAc(k));
         sek.append(b);
         D.sekme[k] = b;
-        const g = el(k === 'haber' || k === 'kasa' ? 'div' : 'ol', 'masa-bolum masa-' + k);
+        const g = el(k === 'tutanak' || k === 'defter' ? 'ol' : 'div', 'masa-bolum masa-' + k);
         g.setAttribute('role', 'tabpanel');
         g.setAttribute('aria-labelledby', b.id);
         D.bolum[k] = g;
@@ -204,12 +239,13 @@ function kur() {
     D.bolum.kasa.append(el('p', 'masa-bos', 'Kasa verisi bekleniyor.'));
     D.bolum.haber.append(el('p', 'masa-bos', 'Haberler bekleniyor.'));
     const bilgi = el('p', 'masa-bilgi');
-    bilgi.append('Her 15 dakikada masa gerçek verilerle (Binance mumları, haber siteleri, forumlar) kurala göre tartışır; bu tartışma ücretsizdir. ',
+    bilgi.append('Her 15 dakikada masa toplanır: önce herkes kendi kaynaklarından Emrah’a rapor verir (Ekip sekmesi), sonra coinlere tek tek bakılır; bu tartışma ücretsizdir. ',
         el('b', '', 'Onayı şart:'), ' coinin uzmanı (yön ve zamanlama) ve İsmail (kasa). ',
         el('b', '', 'Danışman:'), ' Gül ve diğer uzmanlar; oyları kaydedilir, kararı değiştirmez. ',
         el('b', '', 'Soru:'), ' sunucuda anahtar varsa cevabı yapay zekâ (Gemini ya da Claude) yazar, yoksa masa kendi verisinden cevaplar; ajanlar konuşur ama işlem açamaz.');
     yan.append(sek, D.icerik, bilgi);
     kok.append(sahne, yan);
+    ekipCiz();
     bolumAc('tutanak');
 }
 
@@ -478,8 +514,13 @@ async function akis() {
             gundemCiz(ss);
             if (!acildi) {
                 acildi = true;
-                await acilis(ss, slot);
+                await Promise.race([isiklar || Promise.resolve(), bekle(6500)]);    // oda isiklari yanar
                 if (n !== nesil) continue;
+            }
+            if (raporTur !== slot) {                                // tur basinda herkes raporunu verir (turda bir kez)
+                const ilk = !raporTur;
+                raporTur = slot;
+                if (!(await raporlar(ss, slot, ilk))) continue;
             }
             let i = 0;
             if (hedef) {
@@ -520,13 +561,101 @@ function sonraki() {
     kes();
 }
 
-async function acilis(ss, slot) {
-    await Promise.race([isiklar || Promise.resolve(), bekle(6500)]);
-    tutanakBaslik('Açılış · saat ' + saat(slot) + ' mumu');
+/** Tur basi: her ajan kendi kaynaklarindan Emrah'a rapor verir, Emrah ozetler. Kesilirse false. */
+async function raporlar(ss, slot, ilk) {
+    tutanakBaslik((ilk ? 'Açılış' : 'Yeni tur') + ' · saat ' + saat(slot) + ' mumu · raporlar');
     const eski = Date.now() - slot > 40 * 60 * 1000;
-    await soyle('emrah', null, 'Masa toplandı. Gündemde ' + ss.length + ' coin var: ' + ss.map(s => s.s).join(', ') + '. ' +
-        (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir.'
-            : 'Saat ' + saat(slot) + ' mumunun kayıtlarını tek tek okuyoruz.'), '');
+    const acis = (ilk ? 'Masa toplandı. ' : 'Yeni tur. ') + (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir. ' : '') +
+        'Önce herkes kendi alanından raporunu versin; sonra ' + ss.length + ' coine tek tek bakacağız: ' + ss.map(s => s.s).join(', ') + '.';
+    if (!(await soyle('emrah', null, acis, ''))) return false;
+    for (let k = 0; k < 6 && !piyasa; k++) if (!(await bekle(500))) return false;     // BTC, ETH, SOL fiyatlari gelsin
+    for (const id of ['zubeyde', 'sude', 'tugra', 'gul', 'ismail']) {
+        let metin = '';
+        try { metin = raporMetni(id); } catch (e) { console.warn('[masa] rapor', id, e); }
+        if (!metin) continue;
+        sonRapor[id] = { metin, t: Date.now() };
+        ekipCiz();
+        raporEkrani(id, ss);
+        if (!(await soyle(id, 'emrah', metin, ''))) return false;
+    }
+    raporEkrani('emrah', ss);
+    const f = (council() || {}).feed || {}, ozet = [];
+    if (f.btc !== null && f.btc !== undefined) ozet.push('BTC ' + yonKisa(+f.btc));
+    if (f.eth !== null && f.eth !== undefined) ozet.push('ETH ' + yonKisa(+f.eth));
+    if (f.fng !== null && f.fng !== undefined) ozet.push('korku endeksi ' + f.fng);
+    const son = 'Raporlar bende' + (ozet.length ? ': ' + ozet.join(', ') : '') + '. Şimdi coinlere tek tek bakıyoruz; kararı botun test edilmiş kuralı verir, raporlarınız tutanağa geçti.';
+    sonRapor.emrah = { metin: son, t: Date.now() };
+    ekipCiz();
+    return soyle('emrah', null, son, '');
+}
+
+/** Rapor verilirken masanin ortasindaki ekran: uzmanin coini, gundem ya da kasa. */
+function raporEkrani(id, ss) {
+    const f = (council() || {}).feed || {}, dca = (window.__lastState || {}).dca || {};
+    if (UZMAN.includes(id)) {
+        const x = kendiCoini(id, ss);
+        S.coin({ ad: x.c, renk: COIN_RENK[x.c] || '#7ee7ff', closes: (x.closes || []).filter(v => v > 0), fiyat: x.px ? fiyat(x.px) + '$' : '',
+            fark: typeof x.ch === 'number' ? '24 saatte ' + yuzde(x.ch) : '', alt: ad(id) + ' · tur başı raporu' });
+    } else if (id === 'gul') {
+        S.coin({ ad: 'GÜNDEM', para: 'HABER', renk: AJAN.gul.renk, closes: [], fiyat: typeof f.fng === 'number' ? 'Korku ' + f.fng : '',
+            fark: f.ts ? (f.ok || 0) + '/' + (f.all || 0) + ' kaynak' : '', alt: 'Gül · haber siteleri, forumlar, sosyal medya' });
+    } else if (id === 'ismail') {
+        S.coin({ ad: 'KASA', para: '$', renk: AJAN.ismail.renk, closes: [], fiyat: dca.equity !== undefined ? sayi(dca.equity) + '$' : '',
+            fark: dca.equity !== undefined ? 'açık ' + dolar(dca.open_pnl) : '', alt: 'İsmail · Binance hesabı' });
+    } else S.coin({ ad: 'RAPORLAR', para: 'MASA', renk: AJAN.emrah.renk, closes: [], fiyat: '', alt: 'Emrah raporları topladı · sırada coinler' });
+}
+
+/** Bir ajanin tur basi raporu: yalniz eldeki gercek veriden (fiyat, trend, haber, forum, kasa). */
+function raporMetni(id) {
+    const c = council() || {}, f = c.feed || {}, dca = (window.__lastState || {}).dca || {};
+    const taze = f.ts && Date.now() - f.ts < 3 * 3600 * 1000;
+    const botCoin = k => (dca.coins || []).find(x => x && typeof x.symbol === 'string' && x.symbol.split('/')[0] === k);
+    if (UZMAN.includes(id)) {
+        const k = AJAN[id].coin, p = (piyasa && piyasa.coins && piyasa.coins[k]) || {}, fc = taze ? (f.coins || {})[k] : null, bot = botCoin(k);
+        const px = +p.px || (bot && +bot.price) || 0, s = [];
+        let ilk = k + ' raporu: ' + (px ? fiyat(px) + '$' : 'fiyat henüz gelmedi');
+        if (typeof p.ch24 === 'number') ilk += ', 24 saatte %' + sayi(Math.abs(p.ch24), 1) + (p.ch24 >= 0 ? ' yükseldi' : ' düştü');
+        s.push(ilk + '.');
+        const trend = k === 'BTC' ? f.btc : k === 'ETH' ? f.eth : bot ? bot.votes : null, rsi = +p.rsi || (bot && +bot.rsi) || 0, y = [];
+        if (typeof trend === 'number') y.push('4 saatlik trend ' + yon(trend));
+        if (rsi) y.push('15 dakikalık RSI ' + sayi(rsi, 0) + (rsi >= 70 ? ', ısınmış' : rsi <= 30 ? ', çok satılmış' : ''));
+        if (y.length) s.push(y.join('; ') + '.');
+        if (fc) {
+            if (fc.alert && fc.alert.t) s.push('Dikkat, riskli haber: “' + kisalt(fc.alert.t, 90) + '”.');
+            else if (fc.news) s.push('Haberlerde ' + fc.news + ' ' + k + ' başlığı: ' + (fc.pos || 0) + ' olumlu, ' + (fc.neg || 0) + ' olumsuz.');
+            else s.push('Son 24 saatte ' + k + ' haberi çıkmadı.');
+            if (fc.topic && fc.topic.t) s.push('Forumda son konu (' + kisalt(fc.topic.s, 30) + '): “' + kisalt(fc.topic.t, 80) + '”.');
+        }
+        const diger = digerleri(id).map(x => { const r = botCoin(x); return r && typeof r.votes === 'number' ? x + ' ' + yonKisa(r.votes) : null; }).filter(Boolean);
+        if (diger.length) s.push('Bu dönem bana verilenler: ' + diger.join(', ') + '.');
+        if (bot && bot.deal) s.push('Bizde açık ' + (bot.deal.side === 'long' ? 'LONG' : 'SHORT') + ' işlem var, şu an ' + dolar(bot.deal.pnl) + '.');
+        else if (!bot) s.push('Bot ' + k + ' ile işlem yapmıyor; piyasanın yönünü görmek için izliyorum.');
+        return s.join(' ');
+    }
+    if (id === 'gul') {
+        if (!f.ts) return 'Gündem raporu: haber toplayıcı henüz bir tur tamamlamadı; bot açıkken 10 dakikada bir tarıyorum.';
+        const s = ['Gündem raporu: ' + (f.all ? f.ok + '/' + f.all + ' kaynak tarandı' : 'kaynaklar tarandı') + ' (' + once(f.ts) + ').'];
+        if (!taze) s.push('Son taramanın üstünden 3 saatten çok geçti, bilgiler eski olabilir.');
+        if (typeof f.fng === 'number') s.push('Korku endeksi ' + f.fng + ': ' + korku(f.fng) + '.');
+        if (f.alert && f.alert.t) s.push('Uyarı: “' + kisalt(f.alert.t, 90) + '” (' + kisalt(f.alert.s, 24) + ').');
+        const heads = (f.heads || []).filter(h => h && h.t && (!f.alert || h.t !== f.alert.t));
+        const h = heads.find(x => / TR$|Coin-Turk|Bitcoin Sistemi/.test(x.s || '')) || heads[0];
+        if (h) s.push('Öne çıkan: “' + kisalt(h.t, 90) + '” (' + kisalt(h.s, 24) + ').');
+        const cok = Object.entries(f.coins || {}).filter(([, x]) => x && x.news > 0).sort((a, b) => b[1].news - a[1].news)[0];
+        if (cok && taze) s.push('En çok konuşulan ' + cok[0] + ': son 24 saatte ' + cok[1].news + ' haber.');
+        return s.join(' ');
+    }
+    if (id === 'ismail') {
+        if (dca.equity === undefined) return 'Kasa raporu: hesap verisi henüz gelmedi.';
+        const s = ['Kasa raporu: bakiye ' + sayi(dca.equity) + '$.'], acik = (dca.coins || []).filter(x => x && x.deal).length;
+        s.push(acik ? acik + ' açık işlem, şu an ' + dolar(dca.open_pnl) + '; kapanınca kesinleşir.' : 'Açık işlem yok.');
+        s.push('Bugün kesinleşen ' + dolar(dca.day_pnl) + (dca.day_closed ? ' (' + dca.day_closed + ' işlem)' : '') + ', toplam ' + dolar(dca.pnl_total) + '.');
+        const cap = +dca.cap_usd || 0, top = +dca.total_notional || 0;
+        if (cap) s.push('Pozisyon ' + sayi(top, 0) + '$, sınır ' + sayi(cap, 0) + '$' + (top > cap * .8 ? '; sınıra yakınız, yeni işleme yer az.' : '.'));
+        if (dca.blocked) s.push('Güvenlik molasındayız: yeni işlem açılmıyor.');
+        return s.join(' ');
+    }
+    return '';
 }
 
 async function oturum(s, i, ss, slot) {
@@ -1133,6 +1262,37 @@ function kasaCiz(c) {
     }
 }
 
+/** Ekip: herkesin gorevi, izledigi kaynaklar, bu donem baktigi coinler ve tur basindaki son raporu. */
+function ekipCiz() {
+    if (!D.bolum || !D.bolum.ekip) return;
+    const c = council() || {}, f = c.feed || {};
+    const imza = SIRA.map(id => (sonRapor[id] ? sonRapor[id].t : 0) + digerleri(id).join()).join('|') + ':' + (f.ts || 0) + ':' + Math.floor(Date.now() / 60000);
+    if (imza === imzaEkip) return;
+    imzaEkip = imza;
+    const k = D.bolum.ekip;
+    k.textContent = '';
+    k.append(el('p', 'masa-dip', 'Her 15 dakikada tur başında herkes kendi kaynaklarından Emrah’a rapor verir; Emrah raporları toplar, özetler ve kararı duyurur. Kararı botun test edilmiş kuralı verir, raporlar kaydedilir.'));
+    for (const id of SIRA) {
+        const g = GOREV[id], u = el('section', 'masa-uye');
+        u.style.setProperty('--renk', AJAN[id].renk);
+        u.dataset.id = id;
+        const bas = el('div', 'bas');
+        bas.append(el('i'), el('b', '', AJAN[id].ad), el('small', '', AJAN[id].rol));
+        u.append(bas, el('p', 'is', g.is));
+        const ul = el('ul', 'kaynak');
+        for (const x of g.kaynak) ul.append(el('li', '', x));
+        u.append(ul);
+        const diger = UZMAN.includes(id) ? digerleri(id) : [];
+        if (diger.length) u.append(el('p', 'ek', 'Bu dönem ayrıca bakıyor: ' + diger.join(', ')));
+        if (id === 'gul') u.append(el('p', 'ek', f.ts ? 'Son tarama ' + once(f.ts) + ' · ' + (f.ok || 0) + '/' + (f.all || 0) + ' kaynak okundu' : 'Haber toplayıcı henüz bir tur tamamlamadı'));
+        const r = sonRapor[id], rap = el('div', 'rapor');
+        rap.append(el('small', '', r ? (id === 'emrah' ? 'Son özeti · ' : 'Son raporu · ') + saat(r.t) : 'Tur başında raporunu verecek'));
+        if (r) rap.append(el('p', '', r.metin));
+        u.append(rap);
+        k.append(u);
+    }
+}
+
 function haberCiz(f) {
     const k = D.bolum.haber;
     k.textContent = '';
@@ -1216,6 +1376,7 @@ function tazele() {
         haberCiz(f);
     }
     kasaCiz(c);
+    ekipCiz();
     panolar(c);
 }
 
@@ -1231,7 +1392,8 @@ try {
         sor: m => sor(m),
         durum: () => ({
             kuruldu, hazir: !!S, duz, acildi, durdu, konusan, simdi, kare: kareSay, balon: D.balonYazi ? D.balonYazi.textContent : '',
-            sohbet, soru: sorIs, sorDurum: D.sorDurum ? D.sorDurum.textContent : '', bilgi: S && S.bilgi ? S.bilgi() : null
+            sohbet, soru: sorIs, sorDurum: D.sorDurum ? D.sorDurum.textContent : '', bilgi: S && S.bilgi ? S.bilgi() : null,
+            rapor: raporTur, raporlar: Object.keys(sonRapor)
         })
     };
     sekme();

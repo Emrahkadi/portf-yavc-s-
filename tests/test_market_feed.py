@@ -44,6 +44,8 @@ class Web:
                                    self.post('b', 'SOL crash incoming'), self.post('c', 'Solana is a chain'),
                                    self.post('d', 'sol dayı yükseldi'), self.post('e', 'SOL dump', 40)]},
             'q=cardano': {'posts': []},
+            'q=bitcoin': {'posts': [self.post('f', 'Bitcoin rally, bullish'), self.post('g', 'BTC is money')]},
+            'delvingbitcoin': {'topic_list': {'topics': [{'id': 4, 'title': 'Cluster mempool', 'last_posted_at': when(10, True)}]}},
             'forum.solana': {'topic_list': {'topics': [
                 {'id': 7, 'title': 'Old', 'last_posted_at': when(50, True)},
                 {'id': 9, 'title': 'New &amp; hot', 'last_posted_at': when(6, True)}]}},
@@ -119,7 +121,13 @@ class TestRound(unittest.TestCase):
                                         'ts': NOW - 6 * 3600000})
         self.assertEqual((ada['news'], ada['top']['t'], ada['alert'], ada['topic']), (2, 'Cardano & friends', None, None))
         self.assertEqual((sol['long_pct'], d['fng'], d['btc'], d['eth']), (73.5, 15, 5, 5))
-        self.assertEqual((d['ok'], d['all']), (3 + 2 + 2 + 1, len(M.FEEDS) + 2 + 2 + 1))
+        # SOL, ADA + izlenen BTC, ETH: 4 sosyal arama, 4 forum (ETH'nin ikisi de bu sahte internette yok)
+        self.assertEqual((d['ok'], d['all']), (3 + 3 + 3 + 1, len(M.FEEDS) + 4 + 4 + 1))
+        self.assertEqual(list(d['coins']), ['BTC', 'ETH', 'SOL', 'ADA'])
+        btc, eth = d['coins']['BTC'], d['coins']['ETH']
+        self.assertEqual((btc['news'], btc['neg'], btc['top']['t'], btc['bull'], btc['bear']), (1, 1, 'Bitcoin crash fears', 1, 0))
+        self.assertEqual((btc['topic']['s'], btc['topic']['u']), ('Delving Bitcoin', 'https://delvingbitcoin.org/t/4'))
+        self.assertEqual((eth['news'], 'bull' in eth, eth.get('topic'), eth['long_pct']), (0, False, None, 73.5))
         self.assertEqual([h['t'] for h in d['heads']][:2], ['SOL ve ADA için rekor', 'Solana ağı yükseliyor'])
         self.assertEqual(d['heads'][0]['u'], '')                                        # http baglantisi verilmez
         self.assertLess(len(json.dumps(self.feed.panel())), 9000)

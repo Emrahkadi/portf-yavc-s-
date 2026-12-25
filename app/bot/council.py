@@ -306,9 +306,9 @@ def talk(f):
     if holding:
         say('emrah', '{0} açık bir {1} işlemimiz var. {2}, tutuyor muyuz?'.format(at(s), SIDE[want], NAME[me]))
     else:
-        say('emrah', _pick(f, ('Sırada {0} var, fiyat {1}$. {2}, ne görüyorsun?',
-                               '{2}, {0} için durum nedir? Fiyat {1}$.',
-                               '{0} dosyasını açıyorum, fiyat {1}$. Söz sende {2}.')).format(s, price(f['px']), NAME[me]))
+        say('emrah', _pick(f, ('Sırada {0} var, fiyat {1}$. {2}, raporun ne diyor?',
+                               '{2}, {0} raporunu alayım. Fiyat {1}$.',
+                               '{0} dosyasını açıyorum, fiyat {1}$. Rapor sende {2}.')).format(s, price(f['px']), NAME[me]))
     text, tone = _owner(f)
     say(me, text, tone)
     votes[me] = 1 if tone == '+' else -1

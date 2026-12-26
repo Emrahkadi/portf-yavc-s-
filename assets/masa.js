@@ -109,11 +109,13 @@ function once(ms) {
     return dk < 1 ? 'şimdi' : dk < 60 ? dk + ' dk önce' : dk < 1440 ? Math.round(dk / 60) + ' sa önce' : Math.round(dk / 1440) + ' gün önce';
 }
 const ad = id => id === 'sen' ? 'Sen' : (AJAN[id] || {}).ad || String(id || '');
+// Yon icin gereken en az oy botun kuralindan gelir (eski bot surumu gondermezse 2)
+const esik = () => { const m = +((((window.__lastState || {}).dca || {}).rule || {}).min_votes); return m >= 1 && m <= 5 ? m : 2; };
 const yon = v => v === null || v === undefined ? 'bilinmiyor'
-    : (v >= 2 ? 'yukarı' : v <= -2 ? 'aşağı' : 'yönsüz') + ' (' + (v > 0 ? '+' : '') + isaret(v) + ')';
+    : (v >= esik() ? 'yukarı' : v <= -esik() ? 'aşağı' : 'yönsüz') + ' (' + (v > 0 ? '+' : '') + isaret(v) + ')';
 const korku = v => v <= 24 ? 'aşırı korku' : v <= 44 ? 'korku' : v <= 55 ? 'dengeli' : v <= 74 ? 'açgözlülük' : 'aşırı açgözlülük';
 const yonAd = s => s > 0 ? 'LONG' : s < 0 ? 'SHORT' : '';
-const yonKisa = v => v >= 2 ? 'yukarı' : v <= -2 ? 'aşağı' : 'yönsüz';
+const yonKisa = v => v >= esik() ? 'yukarı' : v <= -esik() ? 'aşağı' : 'yönsüz';
 function kisalt(t, n) {
     t = String(t || '').replace(/\s+/g, ' ').trim();
     return t.length <= n ? t : t.slice(0, n - 1).replace(/\s+\S*$/, '') + '…';

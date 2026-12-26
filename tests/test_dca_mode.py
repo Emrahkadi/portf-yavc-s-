@@ -290,7 +290,7 @@ class TestSignals(unittest.TestCase):
         self.assertGreater(len(seen), 5)
 
     def test_direction_threshold(self):
-        self.assertEqual([direction_of(v) for v in (5, 2, 1, 0, -1, -2, -5, None)], [1, 1, 0, 0, 0, -1, -1, None])
+        self.assertEqual([direction_of(v) for v in (5, 2, 1, 0, -1, -2, -5, None)], [1, 1, 1, 0, -1, -1, -1, None])
 
     def test_rsi(self):
         self.assertEqual(rsi_last([1.0] * 30), 50.0)

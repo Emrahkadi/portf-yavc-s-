@@ -110,7 +110,8 @@ class TestSwitch(Base):
         with patch.object(run_bot.Config, 'DCA_TAKE_PROFIT_PCT', 3.0):
             dca = self.bot._get_dca()
         self.assertEqual(dca.status()['rule'], {'rsi_low': 35.0, 'rsi_high': 65.0, 'extra': 5, 'step_pct': 4.0,
-                                                'tp_pct': 3.0, 'divisor': 18.0, 'stop_pct': 50.0})
+                                                'tp_pct': 3.0, 'divisor': 18.0, 'stop_pct': 50.0,
+                                                'min_votes': 1})
         self.assertIs(self.bot._get_dca(), dca)
 
     def test_grid_never_adopts_positions(self):

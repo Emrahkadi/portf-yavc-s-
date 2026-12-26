@@ -162,7 +162,8 @@ def _owner(f):
                 rsi, 'ucuz görünüyor' if sig > 0 else 'hızlı yükselmiş', v,
                 'Yönü olmayan coinde ucuzluk tuzak olabilir.' if sig > 0 else 'Peşinden koşmam.')), '-'
         return _pick(f, (
-            'Yön net değil: trend puanı {0}. Yön demem için en az +2 ya da −2 lazım.'.format(v),
+            'Yön net değil: trend puanı {0}. Yön demem için en az +{1} ya da −{1} lazım.'.format(
+                v, int(f.get('min_votes') or 2)),
             '{0} kararsız. Trend puanı {1}, RSI {2}. Burada işlem aramam.'.format(s, v, rsi),
             'Grafik ne yukarı ne aşağı diyor, puan {0}. Beklemek en doğrusu.'.format(v))), '-'
     if d > 0:

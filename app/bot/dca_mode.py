@@ -4,7 +4,10 @@ esit eklemeler yapan ve ortalama maliyetin %2 ilerisinde hepsini kapatan bot.
 
 Kural (coin basina; hesap ve bakiye ortak):
   - Yon: 5, 10, 20, 30 ve 60 gunluk fiyat kanallari 4 saatte bir oy verir
-    (yukari +1, asagi -1). Toplam >= +2 yukari, <= -2 asagi, arasi yonsuz.
+    (yukari +1, asagi -1). Toplam >= +1 yukari, <= -1 asagi, 0 yonsuz.
+    (2026-12-26 kullanicinin istegiyle esik 2'den 1'e indi: daha sik islem.
+    Testte 12 aylik pencereler kotu/tipik/iyi 91/104/175$, en kotu dusus %27;
+    gorulmemis coinlerde tipik 101$ (esik 2 iken 124$).)
   - Ilk emir: 15 dk'lik mum kapanisinda RSI, yukari trendde 35'in altindaysa
     LONG; asagi trendde 65'in ustundeyse SHORT.
     Tutar = max(Binance'in en kucuk emri, bakiye / 18).
@@ -38,7 +41,7 @@ H4 = 4 * 3600 * 1000
 DAY = 24 * 3600 * 1000
 TREND_DAYS = (5, 10, 20, 30, 60)
 TREND_BARS = 1000                      # 4s mum (~166 gun): tum gecmisle ayni yonu verir (6 coinde fark 0)
-MIN_VOTES = 2
+MIN_VOTES = 1                          # trend yonu icin gereken en az oy (once 2 idi)
 DONE = ('closed', 'filled')
 DEAD = ('canceled', 'cancelled', 'expired', 'rejected')
 SIGN = {'long': 1, 'short': -1}
@@ -484,7 +487,7 @@ class DcaBot:
                 'rsi': rsi, 'low': self.rsi_low, 'high': self.rsi_high,
                 'signal': 1 if rsi < self.rsi_low else (-1 if rsi > self.rsi_high else 0),
                 'votes': self.votes.get(sym), 'dir': self.direction(sym),
-                'dirs': {x: self.direction(x) for x in self.symbols},
+                'dirs': {x: self.direction(x) for x in self.symbols}, 'min_votes': MIN_VOTES,
                 'busy': sym in self.busy, 'foreign': bool(self.foreign.get(sym)),
                 'deal': deal, 'opened': bool(sent and deal),
                 'why': self.why.get(sym) or ('Emir gönderilemedi' if side and not sent else None),
@@ -922,5 +925,6 @@ class DcaBot:
                 'day_orders': self.day_orders, 'last_event': self.last_event,
                 'rule': {'rsi_low': self.rsi_low, 'rsi_high': self.rsi_high, 'extra': self.extra,
                          'step_pct': round(self.dev * 100, 4), 'tp_pct': round(self.tp * 100, 4),
-                         'divisor': self.divisor, 'stop_pct': round(self.stop_pct * 100, 4)},
+                         'divisor': self.divisor, 'stop_pct': round(self.stop_pct * 100, 4),
+                         'min_votes': MIN_VOTES},
                 'council': self.council.status()}

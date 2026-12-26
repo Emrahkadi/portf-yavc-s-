@@ -238,8 +238,11 @@ class Config:
     DCA_ENABLED = os.getenv("DCA_ENABLED", "true").strip().lower() == "true"
     DCA_SYMBOLS = [normalize_futures_symbol(s) for s in
                    os.getenv("DCA_SYMBOLS", "SOL,BNB,XRP,DOGE,ADA,AVAX").split(",") if s.strip()]
-    DCA_RSI_LOW = float(os.getenv("DCA_RSI_LOW", "35"))
-    DCA_RSI_HIGH = float(os.getenv("DCA_RSI_HIGH", "65"))
+    # Giris esigi: yukari trendde RSI bunun altina inince LONG, asagi trendde
+    # ustune cikinca SHORT. 2026-12-26 kullanici onayiyla 35/65'ten 40/60'a
+    # (daha sik islem; testte en kotu dusus %27'den %46'ya cikti).
+    DCA_RSI_LOW = float(os.getenv("DCA_RSI_LOW", "40"))
+    DCA_RSI_HIGH = float(os.getenv("DCA_RSI_HIGH", "60"))
     DCA_EXTRA_ORDERS = int(os.getenv("DCA_EXTRA_ORDERS", "5"))
     DCA_STEP_PCT = float(os.getenv("DCA_STEP_PCT", "4"))
     DCA_TAKE_PROFIT_PCT = float(os.getenv("DCA_TAKE_PROFIT_PCT", "2"))

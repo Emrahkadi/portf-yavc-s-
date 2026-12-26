@@ -8,8 +8,11 @@ Kural (coin basina; hesap ve bakiye ortak):
     (2026-12-26 kullanicinin istegiyle esik 2'den 1'e indi: daha sik islem.
     Testte 12 aylik pencereler kotu/tipik/iyi 91/104/175$, en kotu dusus %27;
     gorulmemis coinlerde tipik 101$ (esik 2 iken 124$).)
-  - Ilk emir: 15 dk'lik mum kapanisinda RSI, yukari trendde 35'in altindaysa
-    LONG; asagi trendde 65'in ustundeyse SHORT.
+  - Ilk emir: 15 dk'lik mum kapanisinda RSI, yukari trendde 40'in altindaysa
+    LONG; asagi trendde 60'in ustundeyse SHORT.
+    (2026-12-26 kullanicinin istegiyle 35/65'ten 40/60'a: daha sik islem.
+    Gercek kodla 16 pencere: kotu/tipik/iyi 89/109/188$, ortalama 129$ (35/65:
+    91/104/175$, 122$); en kotu dusus %46 (35/65: %27), gunde 3,9 kapanan islem.)
     Tutar = max(Binance'in en kucuk emri, bakiye / 18).
   - Ek emir: ILK fiyattan her %4 ters gidiste ayni tutar, en fazla 5 kez.
     Borsada bekleyen limit emirdir.
@@ -131,7 +134,7 @@ def sig6(v):
 class DcaBot:
 
     def __init__(self, broker, symbols, db=None, notify=None, record_trade=None,
-                 rsi_low=35.0, rsi_high=65.0, extra_orders=5, step_pct=4.0, tp_pct=2.0,
+                 rsi_low=40.0, rsi_high=60.0, extra_orders=5, step_pct=4.0, tp_pct=2.0,
                  divisor=18.0, max_exposure=1.0, stop_pct=50.0, min_equity=15.0,
                  taker=0.0005, maker=0.0002, feed=None):
         self.br = broker

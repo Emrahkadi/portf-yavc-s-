@@ -158,9 +158,10 @@ if (strpos($path, '/api/') === 0 || $path === '/metrics') {
 $isWrite = ($method === 'POST' || $method === 'PUT' || $method === 'DELETE'
             || $method === 'PATCH');
 if ($isWrite && strpos($path, '/api/') === 0) {
-    // Sesli okuma (/api/masa/ses) bir cevapta 6 istege cikar: agir islem sayacina girmez ve jetonu yenilemez; yoksa
-    // paneldeki dugmeler (Durdur dahil) 429 alabilir ya da ellerindeki jeton eskiyebilir. Kendi siniri route'unda.
-    $sesIstegi = ($path === '/api/masa/ses');
+    // Sesli okuma (/api/masa/ses) bir cevapta 6 istege cikar; tur yorumu (/api/masa/yorum) sayfa acikken her 15 dakikada
+    // kendiliginden gider. Ikisi de agir islem sayacina girmez ve jetonu yenilemez; yoksa paneldeki dugmeler (Durdur dahil)
+    // 429 alabilir ya da ellerindeki jeton eskiyebilir. Kendi sinirlari route'larinda.
+    $sesIstegi = ($path === '/api/masa/ses' || $path === '/api/masa/yorum');
     // Agir islem limiti (POST/PUT/DELETE/PATCH)
     if (!$sesIstegi && auth_heavy_check()) {
         http_response_code(429);
@@ -1252,10 +1253,38 @@ if ($path === '/api/klines') {
     exit;
 }
 
-// --- /api/masa/piyasa (GET) - Yuvarlak Masa: BTC, ETH, SOL ozet piyasa verisi (60 sn onbellek) ---
+// --- /api/masa/piyasa (GET) - Yuvarlak Masa: BTC, ETH, SOL ve botun coinleri icin canli grafik ozeti (60 sn onbellek) ---
 if ($path === '/api/masa/piyasa') {
     require_once __DIR__ . '/inc/masa.php';
-    json_out(masa_piyasa(dirname(CMD_FILE) . '/cache'));
+    json_out(masa_piyasa(dirname(CMD_FILE) . '/cache', masa_coin_listesi(read_state())));
+}
+
+// --- /api/masa/yorum (POST) - Yuvarlak Masa: turun yapay zeka tartismasi (grafikler ve haberler) ---
+// Tur basina bir model istegi; cevap onbellekte, ayni turdaki herkes onu alir. Anahtarlar /api/masa/sor ile ayni;
+// anahtar yoksa {ok:false, hata:'anahtar'} doner ve sayfa kendi verisiyle canli yorum yapar.
+if ($path === '/api/masa/yorum') {
+    if ($method !== 'POST') {
+        json_out(['ok' => false, 'hata' => 'yontem'], 405);
+    }
+    require_once __DIR__ . '/inc/masa.php';
+    $in = json_decode((string)file_get_contents('php://input', false, null, 0, 4096), true);
+    $simdi = microtime(true);                    // oturum basina 10 saniyede bir
+    if ($simdi - (float)($_SESSION['masa_yorum_t'] ?? 0) < 10) {
+        json_out(['ok' => false, 'hata' => 'hizli'], 429);
+    }
+    $_SESSION['masa_yorum_t'] = $simdi;
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    @set_time_limit(90);
+    list($cevap, $kod) = masa_yorum(is_array($in) ? $in : [], dirname(CMD_FILE) . '/cache', read_state(), [
+        'claude_anahtar' => (string)env_value('ANTHROPIC_API_KEY', ''),
+        'claude_model'   => (string)env_value('MASA_MODEL', ''),
+        'gemini_anahtar' => (string)env_value('GEMINI_API_KEY', ''),
+        'gemini_model'   => (string)env_value('MASA_GEMINI_MODEL', ''),
+        'sinir'          => (int)env_value('MASA_GUNLUK', '300'),
+    ]);
+    json_out($cevap, $kod);
 }
 
 // --- /api/masa/sor (POST) - Yuvarlak Masa'ya soru: 6 ajan cevaplar (yalniz gorus, islem yapmaz) ---

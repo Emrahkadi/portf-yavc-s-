@@ -75,8 +75,14 @@ let S = null, araclar = null, duz = false, kuruldu = false, acildi = false, isik
 let hiz = 1, durdu = false, nesil = 0, hedef = null, konusan = null, simdi = null, panelY = 0, kareSay = 0;
 let W = 1, H = 1, balonW = 0, balonH = 0, altyazi = false;
 let imzaDefter = '', imzaHaber = -1, imzaPano = '', imzaKasa = '', imzaEkip = '';
-let raporTur = 0;
+let raporTur = 0, oynanan = 0;                                  // raporlari / oturumlari verilmis son tur
 let goruldu = 0, yoklukBas = 0;                                 // masanin son goruldugu an; ozetin baslangici
+// Canli takip (tur arasi): soylenen konular (anahtar -> an), konu gruplarinin son ani, duyurulacak defter kayitlari
+const soylenen = new Map(), grupT = new Map();
+let defterBas = null, sonCoin = '', sonTur = '', grafikSira = 0, canliDurum = '';
+// Yapay zeka tur tartismasi (/api/masa/yorum): tur basina bir istek
+const yorum = { tur: 0, is: null, j: null, kapali: 0, durum: '', notlar: new Set() };
+const sonDeger = {};                                            // coin -> { px, t }: uzmanin son raporundaki fiyat
 const sonRapor = {};                                            // ajan -> { metin, t }: tur basindaki son raporu
 let piyasa = null, piyasaT = -1e9, sohbet = false, sorIs = false, sesAcik = true;
 let turkSes = { e: [], k: [], b: [] }, sunucuSes = true, sunucuBekle = 0, calan = null, oynatici = null, sonIstek = Promise.resolve();
@@ -250,7 +256,9 @@ function kur() {
     D.bolum.kasa.append(el('p', 'masa-bos', 'Kasa verisi bekleniyor.'));
     D.bolum.haber.append(el('p', 'masa-bos', 'Haberler bekleniyor.'));
     const bilgi = el('p', 'masa-bilgi');
-    bilgi.append('Her 15 dakikada masa toplanır: önce herkes kendi kaynaklarından Emrah’a rapor verir (Ekip sekmesi), sonra coinlere tek tek bakılır; bu tartışma ücretsizdir. ',
+    bilgi.append('Her 15 dakikada masa toplanır: önce herkes kendi kaynaklarından Emrah’a rapor verir (Ekip sekmesi), sonra coinlere tek tek bakılır. ',
+        'Tur bitince masa canlı takibe geçer: sert fiyat hareketleri, RSI’ın giriş çizgisine yaklaşması, açık işlemlerin hedefe uzaklığı, yeni haberler ve grafikler anında konuşulur; aynı şey tekrar edilmez. ',
+        'Sunucuda yapay zekâ anahtarı varsa ekip her turda grafikleri ve haberleri kendi arasında da tartışır. ',
         el('b', '', 'Onayı şart:'), ' coinin uzmanı (yön ve zamanlama) ve İsmail (kasa). ',
         el('b', '', 'Danışman:'), ' Gül ve diğer uzmanlar; oyları kaydedilir, kararı değiştirmez. ',
         el('b', '', 'Soru:'), ' sunucuda anahtar varsa cevabı yapay zekâ (Gemini ya da Claude) yazar, yoksa masa kendi verisinden cevaplar; ajanlar konuşur ama işlem açamaz.');
@@ -533,20 +541,31 @@ async function akis() {
             if (raporTur !== slot) {                                // tur basinda herkes raporunu verir (turda bir kez)
                 const ilk = !raporTur;
                 raporTur = slot;
+                yorumIste(slot);                                    // yapay zeka tartismasi raporlar surerken hazirlanir
                 if (!(await raporlar(ss, slot, ilk))) continue;
             }
-            let i = 0;
-            if (hedef) {
-                i = Math.max(0, ss.findIndex(s => s.sym === hedef));
-                hedef = null;
+            // Turun oturumlari bir kez oynanir. Sonra masa canli takibe gecer; kullanici bir coin secerse
+            // (gundem dugmesi ya da Sonraki) yalniz o oturum yeniden oynanir.
+            if (hedef || oynanan !== slot) {
+                const tek = oynanan === slot;
+                let i = 0;
+                if (hedef) {
+                    i = Math.max(0, ss.findIndex(s => s.sym === hedef));
+                    hedef = null;
+                }
+                let kesildi = false;
+                for (; i < ss.length; i++) {
+                    if (!(await oturum(ss[i], i, ss, slot))) { kesildi = true; break; }
+                    if (tek || turSaati(council()) !== slot) break;     // yeni mum geldi
+                }
+                if (kesildi || n !== nesil || turSaati(council()) !== slot) continue;
+                if (!tek) {
+                    oynanan = slot;
+                    await turSonu(slot);
+                    if (n !== nesil) continue;
+                }
             }
-            let kesildi = false;
-            for (; i < ss.length; i++) {
-                if (!(await oturum(ss[i], i, ss, slot))) { kesildi = true; break; }
-                if (turSaati(council()) !== slot) break;                // yeni mum geldi
-            }
-            if (kesildi || n !== nesil) continue;
-            await turSonu(slot);
+            await canli(slot);
         } catch (e) {
             console.warn('[masa]', e);
             await bekle(3000);
@@ -577,9 +596,12 @@ function sonraki() {
 /** Tur basi: her ajan kendi kaynaklarindan Emrah'a rapor verir, Emrah ozetler. Kesilirse false. */
 async function raporlar(ss, slot, ilk) {
     tutanakBaslik((ilk ? 'Açılış' : 'Yeni tur') + ' · saat ' + saat(slot) + ' mumu · raporlar');
-    const eski = Date.now() - slot > 40 * 60 * 1000;
-    const acis = (ilk ? 'Masa toplandı. ' : 'Yeni tur. ') + (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir. ' : '') +
-        'Önce herkes kendi alanından raporunu versin; sonra ' + ss.length + ' coine tek tek bakacağız: ' + ss.map(s => s.s).join(', ') + '.';
+    const eski = Date.now() - slot > 40 * 60 * 1000, no = Math.floor(slot / M15), liste = ss.map(s => s.s).join(', ');
+    const acis = (ilk ? 'Masa toplandı. ' : ['Yeni tur. ', 'Saat ' + saat(slot) + ' mumu kapandı, yeni tur. ', 'Yeni mum, yeni tur. '][no % 3]) +
+        (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir. ' : '') +
+        (ilk || no % 3 === 0 ? 'Önce herkes kendi alanından raporunu versin; sonra ' + ss.length + ' coine tek tek bakacağız: ' + liste + '.'
+            : no % 3 === 1 ? 'Kısa raporlar, sonra ' + ss.length + ' coin: ' + liste + '. Son turdan beri ne değişti, onu duyalım.'
+            : 'Raporları alayım, ardından coinlere geçeriz: ' + liste + '.');
     if (!(await soyle('emrah', null, acis, ''))) return false;
     if (yoklukBas && Date.now() - yoklukBas > YOKLUK) {             // uzun sure bakilmadiysa once olanlari anlat
         let metin = '';
@@ -635,6 +657,12 @@ function raporMetni(id) {
         let ilk = k + ' raporu: ' + (px ? fiyat(px) + '$' : 'fiyat henüz gelmedi');
         if (typeof p.ch24 === 'number') ilk += ', 24 saatte %' + sayi(Math.abs(p.ch24), 1) + (p.ch24 >= 0 ? ' yükseldi' : ' düştü');
         s.push(ilk + '.');
+        const once_ = sonDeger[k];                                  // son turdan beri ne degisti
+        if (px && once_ && once_.px > 0 && Date.now() - once_.t < 50 * 60 * 1000) {
+            const d = (px / once_.px - 1) * 100;
+            s.push(Math.abs(d) < .05 ? 'Son rapordan beri fiyat yerinde sayıyor.' : 'Son rapordan beri ' + degisim(d) + '.');
+        }
+        if (px) sonDeger[k] = { px, t: Date.now() };
         const trend = k === 'BTC' ? f.btc : k === 'ETH' ? f.eth : bot ? bot.votes : null, rsi = +p.rsi || (bot && +bot.rsi) || 0, y = [];
         if (typeof trend === 'number') y.push('4 saatlik trend ' + yon(trend));
         if (rsi) y.push('15 dakikalık RSI ' + sayi(rsi, 0) + (rsi >= 70 ? ', ısınmış' : rsi <= 30 ? ', çok satılmış' : ''));
@@ -728,7 +756,7 @@ function turOzeti(sonra) {
     let arti = 0, eksi = 0;
     for (const x of ss) for (const [kim, v] of Object.entries(x.votes || {})) if (kim !== 'emrah') { if (v > 0) arti++; else if (v < 0) eksi++; }
     if (arti + eksi) s.push('Ekibin oyları: ' + arti + ' olumlu, ' + eksi + ' temkinli; kararı botun test edilmiş kuralı verdi.');
-    s.push('Sıradaki tur saat ' + saat(sonra) + ' mumu kapanınca.');
+    s.push('Sıradaki tur saat ' + saat(sonra) + ' mumu kapanınca. O zamana kadar canlı takipteyiz: yeni ne olursa hemen konuşuruz.');
     return s.join(' ');
 }
 
@@ -738,7 +766,7 @@ function gorulduYaz() {
     const t = Date.now();
     if (goruldu && t - goruldu > YOKLUK && !yoklukBas) {
         yoklukBas = goruldu;
-        if (acildi && !sohbet) { raporTur = 0; kes(); }
+        if (acildi && !sohbet) { raporTur = 0; oynanan = 0; kes(); }
     }
     goruldu = t;
     try { localStorage.setItem(ZIYARET, String(t)); } catch (e) { /* gizli sekme */ }
@@ -793,15 +821,391 @@ async function turSonu(slot) {
     const sonra = slot + M15, eski = Date.now() - slot > 40 * 60 * 1000;
     let metin = '';
     if (!eski) try { metin = turOzeti(sonra); } catch (e) { console.warn('[masa] tur ozeti', e); }
-    if (!metin) metin = eski ? 'Tur bitti. Yeni kayıt gelmedi (son kayıt saat ' + saat(slot) + '). Bot çalışınca masa her 15 dakikada yeniden toplanır.'
-        : 'Tur bitti. Sıradaki değerlendirme saat ' + saat(sonra) + ' mumu kapanınca; o zamana kadar kayıtları yeniden okuyoruz.';
+    if (!metin) metin = eski ? 'Tur bitti. Yeni kayıt gelmedi (son kayıt saat ' + saat(slot) + '). Bot çalışınca masa her 15 dakikada yeniden toplanır; bu arada fiyatları canlı izliyoruz.'
+        : 'Tur bitti. Sıradaki değerlendirme saat ' + saat(sonra) + ' mumu kapanınca; o zamana kadar piyasayı canlı izliyoruz.';
     tutanakBaslik('Ara');
     if (!(await soyle('emrah', null, metin, ''))) return;
     D.balon.classList.remove('acik');
     konusan = null;
-    for (let k = 0; k < 12; k++) {
-        if (!(await bekle(1000))) return;
-        if (turSaati(council()) !== slot) return;
+    await turBekle(slot, 4000);
+}
+
+// ---------------------------------------------------------------- canli takip (turlar arasi)
+// Tur oynandiktan sonra ayni konusma yeniden oynatilmaz. Masa sonraki tura kadar canli veriyi izler (app.js'in
+// 5 sn'de bir yeniledigi bot verisi, dakikada bir /api/masa/piyasa grafikleri, Gul'un haberleri) ve yalniz yeni
+// olani konusur. Her konu bir anahtarla kaydedilir: ayni sey ayni mumda iki kez soylenmez. Oncelik sirasi:
+// defterdeki yeni isler, yapay zeka tartismasi, RSI'in giris cizgisi, acik islemler, sert hareketler, haberler,
+// grafik okumalari, genel hava. Hicbir cumle emir vermez; karari botun test edilmis kurali verir.
+function degisim(v, sure) {
+    v = +v || 0;
+    return (sure ? sure + ' ' : '') + (Math.abs(v) < .05 ? 'yatay' : '%' + sayi(Math.abs(v), 1) + (v > 0 ? ' yükseldi' : ' düştü'));
+}
+const buyuk = s => s ? s.charAt(0).toLocaleUpperCase('tr-TR') + s.slice(1) : s;
+const isaretli = v => (v > 0 ? '+' : '') + isaret(v);
+const kod = x => x.symbol.split('/')[0];
+const botCoin = k => botCoinleri().find(x => kod(x) === k) || null;
+const pz = k => (piyasa && piyasa.coins && piyasa.coins[k]) || null;
+const canliPx = k => { const p = pz(k), b = botCoin(k); return (p && +p.px) || (b && +b.price) || 0; };
+const SIDE = d => d === 'long' || d > 0 ? 'LONG' : 'SHORT';
+/** Ayni olay icin hep ayni cumle secilir (tohum: olayin anahtari): yeniden cizimde metin degismez. */
+function sec(l, tohum) {
+    let h = 7;
+    for (const ch of String(tohum)) h = (h * 31 + ch.charCodeAt(0)) | 0;
+    return l[Math.abs(h) % l.length];
+}
+function kural() {
+    const r = (((window.__lastState || {}).dca || {}).rule) || {};
+    return { lo: +r.rsi_low || 40, hi: +r.rsi_high || 60, tp: +r.tp_pct || 2, bol: +r.divisor || 18 };
+}
+const rsiYorum = r => r < 30 ? 'çok satılmış, yani kısa sürede çok düşmüş' : r < 45 ? 'zayıf' : r <= 55 ? 'dengede'
+    : r <= 70 ? 'güçlü' : 'ısınmış, yani kısa sürede çok yükselmiş';
+/** Masanin izledigi coinler: piyasa listesi (BTC, ETH, SOL ve botun coinleri). */
+function izlenen() {
+    const l = piyasa && Array.isArray(piyasa.liste) ? piyasa.liste.filter(x => typeof x === 'string') : Object.keys((piyasa && piyasa.coins) || {});
+    for (const x of botCoinleri()) if (!l.includes(kod(x))) l.push(kod(x));
+    return l;
+}
+/** Coinin uzmani: botun bu donem verdigi gorev, yoksa kendi coini (BTC Zubeyde, ETH Sude, SOL Tugra). */
+function uzmanOf(k) {
+    for (const a of ((council() || {}).agents || [])) {
+        const id = a && (ESKI[a.id] || a.id);
+        if (UZMAN.includes(id) && Array.isArray(a.coins) && a.coins.includes(k)) return id;
+    }
+    return UZMAN.find(id => AJAN[id].coin === k) || 'zubeyde';
+}
+function ekranCoin(k) {
+    const p = pz(k), b = botCoin(k), px = canliPx(k);
+    const rsi = p && typeof p.rsi === 'number' ? p.rsi : b && typeof b.rsi === 'number' ? b.rsi : null;
+    S.coin({ ad: k, renk: COIN_RENK[k] || '#7ee7ff', closes: (p && Array.isArray(p.closes) ? p.closes : []).map(Number).filter(v => v > 0),
+        fiyat: px ? fiyat(px) + '$' : '', fark: p && typeof p.ch24 === 'number' ? '24 saatte ' + yuzde(p.ch24) : '',
+        alt: (rsi !== null ? 'RSI ' + sayi(rsi, 0) + '  ·  ' : '') + 'canlı  ·  ' + ad(uzmanOf(k)) });
+}
+function ekranCanli(slot) {
+    const p = pz('BTC');
+    S.coin({ ad: 'CANLI', para: 'CANLI', renk: '#7ee7ff', closes: p && Array.isArray(p.closes) ? p.closes.map(Number).filter(v => v > 0) : [],
+        fiyat: p ? 'BTC ' + fiyat(p.px) + '$' : '', fark: p && typeof p.ch1 === 'number' ? '1 saatte ' + yuzde(p.ch1) : '',
+        alt: 'Canlı takip  ·  sıradaki tur ' + saat(slot + M15) });
+}
+/** Metinde gecen ilk coin (ekranda gostermek icin). */
+function coinBul(metin) {
+    const adlar = { BTC: /bitcoin/i, ETH: /ethereum/i, SOL: /solana/i, ADA: /cardano/i, XRP: /ripple/i, DOGE: /dogecoin/i, AVAX: /avalanche/i };
+    for (const k of izlenen()) if (new RegExp('(^|[^A-Za-z])' + k + '([^A-Za-z]|$)').test(metin) || (adlar[k] && adlar[k].test(metin))) return k;
+    return '';
+}
+
+/** Tur tartismasini (yapay zeka) iste: tur basina bir kez; anahtar yoksa bir saat sorulmaz. */
+function yorumIste(slot) {
+    if (yorum.tur === slot || Date.now() < yorum.kapali || Date.now() - slot > 40 * 60 * 1000) return;
+    yorum.tur = slot;
+    yorum.j = null;
+    yorum.is = gonder('/api/masa/yorum', { slot }).catch(() => ({ ok: false, hata: 'ag' })).then(j => {
+        if (yorum.tur !== slot) return;
+        j = j && typeof j === 'object' ? j : { ok: false, hata: 'http' };
+        yorum.j = j;
+        if (j.ok) yorum.durum = j.kaynak === 'claude' ? 'Claude' : 'Gemini';
+        else if (j.hata === 'anahtar' || j.hata === 'sinir') { yorum.kapali = Date.now() + 3600 * 1000; yorum.durum = j.hata; }
+        else if (j.hata === 'hizli') setTimeout(() => { if (yorum.tur === slot && !(yorum.j && yorum.j.ok)) { yorum.tur = 0; yorumIste(slot); } }, 12000);
+    });
+}
+
+/** Yapay zeka cevap vermediyse nedenini tutanaga bir kez yaz. */
+function yorumNotu() {
+    const j = yorum.j;
+    if (!j || j.ok || !j.hata || ['eski_tur', 'hizli', 'ag', 'http', 'tur_yok'].includes(j.hata)) return;
+    const m = j.hata === 'anahtar'
+        ? 'Yapay zekâ tartışması kapalı: sunucuya GEMINI_API_KEY (bedava) ya da ANTHROPIC_API_KEY eklenirse ekip her turda grafikleri ve haberleri kendi arasında tartışır. Şimdilik canlı yorumu masa kendi verisinden yapıyor.'
+        : String(j.mesaj || '').slice(0, 220);
+    if (!m || yorum.notlar.has(m)) return;
+    yorum.notlar.add(m);
+    tutanakNot(m);
+}
+
+/** Canli takipte soylenebilecek konular. Her biri: {k: anahtar, p: oncelik, g/ara: konu grubu ve en az bekleme, coin, satir}. */
+function olaylar(slot) {
+    const c = council() || {}, dca = (window.__lastState || {}).dca || {}, f = c.feed || {}, r = kural(), t = Date.now(), o = [];
+    const ss = oturumlar(c), oturumu = k => ss.find(x => x.s === k);
+    const izle = izlenen(), saatlik = Math.floor(t / 3600000);
+
+    if (t - slot > 40 * 60 * 1000) {                                    // bot kayit yazmiyor
+        o.push({ k: 'bayat:' + Math.floor(t / (20 * 60 * 1000)), p: 99, satir: [['emrah', null,
+            'Botun son kaydı saat ' + saat(slot) + ' mumu; ' + Math.round((t - slot) / 60000) + ' dakikadır yeni tur yazılmadı. Bot çalışmıyorsa yeni işlem de açılmaz; fiyatları yine canlı izliyoruz.']] });
+    }
+
+    // 1. defterdeki yeni isler: acilan, eklenen, kapanan islemler
+    const l = (Array.isArray(c.ledger) ? c.ledger : []).filter(x => x && typeof x.s === 'string' && +x.id > 0);
+    for (const x of l.filter(x => defterBas !== null && +x.id > defterBas).sort((a, b) => a.id - b.id)) {
+        const k = 'defter:' + x.id + ':' + x.k, u = uzmanOf(x.s), b = botCoin(x.s), d = b && b.deal, yn = SIDE(+x.d);
+        if (soylenen.has(k)) continue;
+        const os = oturumu(x.s);
+        if (x.k === 'gir' && os && os.act === 'gir' && Math.abs(+x.t - os.t) < M15) { soylenen.set(k, t); continue; }   // oturumda duyuruldu
+        let satir = null;
+        if (x.k === 'gir') {
+            satir = [[u, 'emrah', x.s + ' ' + yn + ' işlemi açıldı: ' + sayi(x.u) + '$, fiyat ' + fiyat(x.p) + '$.'],
+                ['ismail', u, 'Kâr hedefi ortalamanın %' + sayi(r.tp, 0) + ' ' + (yn === 'LONG' ? 'üstü' : 'altı') + '. Pozisyon şimdi ' + sayi(dca.total_notional, 0) + '$, sınır ' + sayi(dca.cap_usd, 0) + '$.']];
+        } else if (x.k === 'ek') {
+            satir = [[u, 'ismail', x.s + '’de fiyat ters gitti, ' + Math.max(1, (+x.c || 2) - 1) + '. ek emir doldu (fiyat ' + fiyat(x.p) + '$).']];
+            if (d) satir.push(['ismail', u, 'Ortalama ' + fiyat(d.entry) + '$’a çekildi, yeni kâr hedefi ' + fiyat(d.tp) + '$. ' +
+                Math.max(0, (+d.max_orders || 6) - (+d.orders || 1)) + ' ek emir hakkı kaldı.']);
+        } else if (x.k === 'kapandi') {
+            const n = +x.n || 0;
+            satir = [['ismail', 'emrah', x.s + ' ' + yn + ' işlemi kapandı' + (x.x ? ' (' + x.x + ')' : '') + ': ' + (+x.c || 1) + ' emir, net ' + dolar(n) + '.'],
+                ['emrah', 'ismail', (n > 0 ? sec(['Güzel, kâr kasaya geçti.', 'Hedef çalıştı, kâr kesinleşti.'], k) : 'Zararla kapandı; kural bazen böyle keser, toplam sonuca bakıyoruz.') +
+                    ' Bugün kesinleşen ' + dolar(dca.day_pnl) + '.']];
+        } else if (x.k === 'girme') {
+            satir = [[u, 'emrah', x.s + ' ' + yn + ' sinyali geldi ama girmedik' + (x.x ? ': ' + x.x : '') + '.']];
+        } else if (x.k === 'dolmadi') {
+            satir = [['ismail', 'emrah', x.s + ' ilk emri dolmadı; işlem iptal edildi, kasada bir şey değişmedi.']];
+        }
+        if (satir) o.push({ k, p: 100, coin: x.s, satir });
+    }
+
+    // 2. yapay zeka tur tartismasi (anahtar varsa)
+    const y = yorum.tur === slot && yorum.j;
+    if (y && y.ok && Array.isArray(y.satirlar)) {
+        const sat = y.satirlar.map(x => ({ kim: AJAN[x && x.kim] ? x.kim : 'emrah', s: String((x && x.metin) || '').trim().slice(0, 700) })).filter(x => x.s);
+        const kime = i => {                                             // onceki konusana doner; Emrah'in kapanisi masaya
+            const x = sat[i], once_ = i ? sat[i - 1].kim : null;
+            if (x.kim === 'emrah') return i === sat.length - 1 || !once_ ? null : once_;
+            return once_ && once_ !== x.kim ? once_ : 'emrah';
+        };
+        if (sat.length) o.push({ k: 'yz:' + slot, p: 97, baslik: 'Serbest tartışma · yapay zekâ (' + (y.kaynak === 'claude' ? 'Claude' : 'Gemini') + ')', bul: true,
+            satir: sat.map((x, i) => [x.kim, kime(i), x.s]) });
+    }
+
+    // 3. RSI giris cizgisine yaklasti mi (acik islemi olmayan, yonu belli coinler)
+    for (const b of botCoinleri()) {
+        if (b.deal || b.busy || b.foreign) continue;
+        const k = kod(b), p = pz(k), rsi = p && typeof p.rsi === 'number' ? p.rsi : typeof b.rsi === 'number' ? b.rsi : null;
+        if (rsi === null) continue;
+        const mum = p && +p.mum > 0 ? +p.mum : Math.floor(t / M15) * M15, kapanis = saat(mum + M15), u = uzmanOf(k);
+        if (b.dir === 1 || b.dir === -1) {
+            const long = b.dir === 1, cizgi = long ? r.lo : r.hi, fark = long ? rsi - cizgi : cizgi - rsi;
+            if (fark < 0) {
+                const emir = (+dca.equity || 0) / r.bol, yer = (+dca.cap_usd || 0) - (+dca.total_notional || 0);
+                const satir = [[u, 'emrah', k + ' canlı RSI ' + sayi(rsi, 0) + ': ' + sayi(cizgi, 0) + ' çizgisinin ' + (long ? 'altında' : 'üstünde') +
+                    '. Mum saat ' + kapanis + '’te böyle kapanırsa bot ' + (long ? 'LONG' : 'SHORT') + ' açar; 4 saatlik trend de ' + (long ? 'yukarı' : 'aşağı') + '.'],
+                ['emrah', u, 'Tamam, saat ' + kapanis + ' kapanışına bakıyoruz. Kapanışta RSI ' + sayi(cizgi, 0) + (long ? ' üstüne dönerse' : ' altına inerse') + ' girmeyiz; kararı kural verir.']];
+                if (emir > 0 && dca.cap_usd !== undefined && yer < emir) satir.push(['ismail', 'emrah', 'Bir not: pozisyon ' + sayi(dca.total_notional, 0) + '$, sınır ' +
+                    sayi(dca.cap_usd, 0) + '$. Yeni ' + sayi(emir, 0) + '$’lık emre yer az; sinyal gelse de girilmeyebilir.']);
+                o.push({ k: 'tetik:' + k + ':' + mum, p: 90, coin: k, satir });
+            } else if (fark < 6) {
+                o.push({ k: 'yakin:' + k + ':' + mum + ':' + Math.round(fark / 2), g: 'yakin:' + k, ara: 8 * 60000, p: 66 - fark, coin: k, satir: [[u, 'emrah',
+                    k + ' giriş çizgisine yaklaştı: RSI ' + sayi(rsi, 0) + '. ' + (long ? sayi(cizgi, 0) + ' altına inerse LONG' : sayi(cizgi, 0) + ' üstüne çıkarsa SHORT') +
+                    ' açarız; ' + (fark < 1 ? 'çok az' : sayi(fark, 0) + ' puan') + ' kaldı. Karar mum saat ' + kapanis + '’te kapanınca.']] });
+            } else if (long ? rsi > r.hi : rsi < r.lo) {
+                o.push({ k: 'ters:' + k + ':' + saatlik, p: 28, coin: k, satir: [[u, null, k + ' RSI ' + sayi(rsi, 0) + ': ' + (long ? 'ısınmış' : 'ucuzlamış') +
+                    '. Ama 4 saatlik trend ' + (long ? 'yukarı' : 'aşağı') + ' olduğu için ' + (long ? 'SHORT' : 'LONG') + ' açmayız; ' +
+                    (long ? 'RSI ' + sayi(r.lo, 0) + ' altına inince LONG' : 'RSI ' + sayi(r.hi, 0) + ' üstüne çıkınca SHORT') + ' bakarız.']] });
+            }
+        } else if (b.dir === 0 && (rsi < r.lo || rsi > r.hi)) {
+            o.push({ k: 'yonsuz:' + k + ':' + saatlik, p: 32, coin: k, satir: [[u, null, k + ' RSI ' + sayi(rsi, 0) + ', ' + (rsi < r.lo ? 'ucuzlamış' : 'ısınmış') +
+                ' görünüyor ama 4 saatlik trend yönsüz' + (typeof b.votes === 'number' ? ' (oy ' + isaretli(b.votes) + ')' : '') + '. Kural yön olmadan işlem açmıyor.']] });
+        }
+    }
+
+    // 4. acik islemler: kar hedefine ve sonraki ek emre uzaklik
+    for (const b of botCoinleri().filter(x => x.deal)) {
+        const k = kod(b), d = b.deal, px = canliPx(k), s = d.side === 'long' ? 1 : -1;
+        if (!(px > 0) || !(+d.tp > 0) || !(+d.entry > 0)) continue;
+        const hedefe = s * (d.tp / px - 1) * 100, kz = s * (px / d.entry - 1) * 100;
+        const eke = +d.next_add > 0 ? s * (px / d.next_add - 1) * 100 : null, yakin = hedefe <= .5;
+        const satir = [['ismail', 'emrah', k + ' ' + SIDE(d.side) + ' işlemi ' + (Math.abs(kz) < .05 ? 'başa baş' : kz > 0 ? '%' + sayi(kz, 1) + ' kârda' : '%' + sayi(-kz, 1) + ' ekside') +
+            ' (' + dolar(d.pnl) + '). Kâr hedefi ' + fiyat(d.tp) + '$; ' + (hedefe > 0 ? 'oraya %' + sayi(hedefe, 1) + ' kaldı.' : 'fiyat hedefte, kapanış emri çalışıyor.') +
+            (eke !== null && eke < 2 ? ' Ters giderse ' + (+d.orders || 1) + '. ek emir ' + fiyat(d.next_add) + '$’da, %' + sayi(Math.max(0, eke), 1) + ' uzakta.' : '')]];
+        if (yakin) satir.push([uzmanOf(k), 'ismail', sec(['Hedefe çok yaklaştık; fiyat ' + fiyat(d.tp) + '$’a değerse bot kârı kendiliğinden alır.',
+            'Az kaldı. Hedef emri borsada bekliyor, ' + fiyat(d.tp) + '$ gelirse kapanır.'], k + d.orders)]);
+        else if (kz < -1 && (+d.orders || 1) === 1 && +d.next_add > 0) satir.push([uzmanOf(k), 'ismail', 'DCA’da ekside beklemek olağan: fiyat ' + fiyat(d.next_add) +
+            '$’a gelirse ek emir dolar, ortalama iyileşir ve hedef de yaklaşır.']);
+        o.push({ k: 'islem:' + k + ':' + d.orders + ':' + Math.round(hedefe * 2), g: 'islem:' + k, ara: yakin ? 3 * 60000 : 8 * 60000, p: yakin ? 86 : eke !== null && eke < 1 ? 72 : 48, coin: k, satir });
+    }
+
+    // 5. sert fiyat hareketleri (tek coin) ve piyasanin toplu hareketi
+    let yukari = 0, asagi = 0;
+    for (const k of izle) {
+        const p = pz(k);
+        if (!p || !(+p.px > 0)) continue;
+        if (typeof p.ch1 === 'number') { if (p.ch1 >= .8) yukari++; else if (p.ch1 <= -.8) asagi++; }
+        let v = null, sure = '';
+        if (typeof p.ch1 === 'number' && Math.abs(p.ch1) >= 1) { v = p.ch1; sure = 'son 1 saatte'; }
+        else if (typeof p.ch15 === 'number' && Math.abs(p.ch15) >= .6) { v = p.ch15; sure = 'bu 15 dakikada'; }
+        if (v === null) continue;
+        const b = botCoin(k), d = b && b.deal, u = uzmanOf(k);
+        let m = k + ' ' + degisim(v, sure) + '; şu an ' + fiyat(p.px) + '$.';
+        if (typeof p.hacim === 'number') m += p.hacim >= 1.8 ? ' Hacim ortalamanın ' + sayi(p.hacim, 1) + ' katı: hareketin arkasında güçlü alım-satım var.'
+            : p.hacim <= .6 ? ' Hacim düşük, hareket zayıf kalabilir.' : '';
+        if (d) m += (d.side === 'long') === (v > 0) ? ' Açık ' + SIDE(d.side) + ' işlemimiz için iyi yönde.' : ' Açık ' + SIDE(d.side) + ' işlemimizin tersine' +
+            (+d.next_add > 0 ? '; sonraki ek emir ' + fiyat(d.next_add) + '$.' : '.');
+        else if (b && b.dir === 1 && v < 0) m += ' Trend yukarı; bu düşüş RSI’ı ' + sayi(r.lo, 0) + ' çizgisine yaklaştırabilir' + (typeof p.rsi === 'number' ? ' (şimdi ' + sayi(p.rsi, 0) + ').' : '.');
+        else if (b && b.dir === -1 && v > 0) m += ' Trend aşağı; bu yükseliş RSI’ı ' + sayi(r.hi, 0) + ' çizgisine yaklaştırabilir' + (typeof p.rsi === 'number' ? ' (şimdi ' + sayi(p.rsi, 0) + ').' : '.');
+        else if (k === 'BTC') m += ' BTC sert oynayınca diğer coinler de genelde peşinden gider.';
+        o.push({ k: 'hareket:' + k + ':' + p.mum + ':' + (v > 0 ? '+' : '-'), g: 'hareket:' + k, ara: 10 * 60000, p: 56 + Math.min(14, Math.abs(v) * 4), coin: k, satir: [[u, 'emrah', m]] });
+    }
+    const izSay = izle.filter(k => pz(k)).length;
+    if (izSay >= 4 && Math.max(yukari, asagi) >= Math.ceil(izSay * .6)) {
+        const yon_ = yukari >= asagi ? 1 : -1, btc = pz('BTC');
+        o.push({ k: 'toplu:' + Math.floor(t / (30 * 60000)) + ':' + yon_, p: 74, coin: 'BTC', satir: [['zubeyde', 'emrah', 'Piyasa topluca ' + (yon_ > 0 ? 'yükseliyor' : 'düşüyor') + ': izlediğimiz ' +
+            izSay + ' coinin ' + Math.max(yukari, asagi) + '’i son 1 saatte %0,8’den fazla ' + (yon_ > 0 ? 'yükseldi' : 'düştü') + (btc && typeof btc.ch1 === 'number' ? '; BTC ' + degisim(btc.ch1) : '') + '.'],
+            ['emrah', 'zubeyde', yon_ > 0 ? 'Toplu yükselişte SHORT tarafındaki coinlerde RSI yukarı gider, SHORT fırsatı yaklaşabilir; LONG için geri çekilme bekleriz.'
+                : 'Toplu düşüşte LONG tarafındaki coinlerde RSI aşağı iner, LONG fırsatı yaklaşabilir; ama hep birlikte düşüş sert olabilir, kasayı İsmail izliyor.']] });
+    }
+
+    // 6. haberler: once riskli baslik, sonra son 6 saatin en yeni soylenmemis basligi
+    if (f.alert && f.alert.t) o.push({ k: 'uyari:' + String(f.alert.t).slice(0, 80), p: 76, gundem: true, satir: [['gul', 'emrah', 'Dikkat, riskli bir başlık: “' + kisalt(f.alert.t, 120) + '” (' + kisalt(f.alert.s, 24) + ').'],
+        ['emrah', 'gul', 'Not aldım. Böyle haberlerde fiyat sert oynayabilir; açık işlemleri İsmail yakından izliyor.']] });
+    const heads = (Array.isArray(f.heads) ? f.heads : []).filter(h => h && typeof h.t === 'string' && +h.ts > 0 && t - h.ts < 6 * 3600 * 1000 && t - h.ts > -3600 * 1000)
+        .sort((a, b) => b.ts - a.ts);
+    for (const h of heads) {
+        const k = 'haber:' + h.t.toLowerCase().replace(/\W+/g, '').slice(0, 60);
+        if (soylenen.has(k)) continue;
+        const yas = t - h.ts, kc = (Array.isArray(h.c) ? h.c : []).find(x => typeof x === 'string' && (pz(x) || botCoin(x))) || '';
+        const satir = [['gul', 'emrah', (yas < 3600 * 1000 ? 'Yeni haber' : 'Gündemden') + ' (' + kisalt(h.s, 24) + ', ' + once(h.ts) + '): “' + kisalt(h.t, 120) + '”.' +
+            (h.m > 0 ? ' Olumlu bir başlık.' : h.m < 0 ? ' Olumsuz bir başlık.' : '')]];
+        if (kc) {
+            const p = pz(kc), b = botCoin(kc), d = b && b.deal;
+            let m = kc + ' şu an ' + fiyat(canliPx(kc)) + '$' + (p && typeof p.ch1 === 'number' ? ', ' + degisim(p.ch1, 'son 1 saatte') : '') + '.';
+            m += d ? (h.m && (h.m > 0) === (d.side === 'long') ? ' Açık ' + SIDE(d.side) + ' işlemimiz için iyi bir haber.' : h.m ? ' Açık ' + SIDE(d.side) + ' işlemimizin tersine bir haber; fiyatı izliyorum.' : ' Etkisini açık işlemimizde izliyorum.')
+                : sec([' Bot haberle değil grafikle girer; etkisi olursa önce RSI’da görürüz.', ' Haber fiyata yansırsa RSI’da görürüz; kararı kural verir.', ' Etkisini fiyattan izliyorum.'], k);
+            satir.push([uzmanOf(kc), 'gul', m]);
+        }
+        o.push({ k, g: 'haber', ara: 60000, p: yas < 3600 * 1000 ? 62 : yas < 3 * 3600 * 1000 ? 52 : 40, coin: kc, gundem: !kc, satir });
+        break;
+    }
+
+    // 7. grafik okuma: siradaki coin (her coin 45 dakikada bir, iki okuma arasi en az 90 sn)
+    if (izle.length) {
+        const dilim = Math.floor(t / (45 * 60000));
+        for (let j = 0; j < izle.length; j++) {
+            const k = izle[(grafikSira + j) % izle.length], p = pz(k);
+            if (!p || !(+p.px > 0) || soylenen.has('grafik:' + k + ':' + dilim)) continue;
+            const x = grafikOku(k, p);
+            if (x) o.push(Object.assign({ k: 'grafik:' + k + ':' + dilim, g: 'grafik', ara: 90000, p: 20, coin: k, sira: j }, x));
+            break;
+        }
+    }
+
+    // 8. genel hava: korku endeksi, BTC, kalabaligin yonu
+    if (typeof f.fng === 'number' || pz('BTC')) {
+        const btc = pz('BTC'), s = [];
+        if (typeof f.fng === 'number') s.push('Genel hava: korku endeksi ' + f.fng + ', ' + korku(f.fng) + '.');
+        if (btc && typeof btc.ch1 === 'number') s.push('BTC ' + degisim(btc.ch1, 'son 1 saatte') + (typeof btc.ch24 === 'number' ? ', ' + degisim(btc.ch24, '24 saatte') : '') + '.');
+        const lp = Object.entries(f.coins || {}).filter(([, v]) => v && typeof v.long_pct === 'number').sort((a, b) => Math.abs(b[1].long_pct - 50) - Math.abs(a[1].long_pct - 50))[0];
+        if (lp) s.push('Binance’te ' + lp[0] + ' hesaplarının %' + sayi(lp[1].long_pct, 0) + '’i LONG tarafta' + (lp[1].long_pct >= 65 ? ': kalabalık yükseliş bekliyor; böyle zamanlarda ters dönüş sert olabilir.'
+            : lp[1].long_pct <= 35 ? ': çoğunluk düşüş bekliyor.' : '.'));
+        const satir = [['gul', 'emrah', s.join(' ')]];
+        if (typeof f.fng === 'number' && (f.fng <= 24 || f.fng >= 76)) satir.push(['emrah', 'gul', f.fng <= 24 ? 'Aşırı korkuda fiyatlar sert oynar. Kural yine yalnız trend yönünde ve RSI çizgisinde girer; acele yok.'
+            : 'Aşırı iyimserlikte dikkat lazım. Kural yine kendi çizgisini bekler.']);
+        if (s.length) o.push({ k: 'hava:' + Math.floor(t / (40 * 60000)), p: 15, coin: 'BTC', satir });
+    }
+
+    // 9. sakin an
+    o.push({ k: 'sakin:' + Math.floor(t / (10 * 60000)), p: 1, satir: [['emrah', null, sakinMetin(slot)]] });
+    return o;
+}
+
+/** Bir coinin grafigini sade dille okur: uzman gorur, Emrah (acik islem varsa Ismail) ne anlama geldigini soyler. */
+function grafikOku(k, p) {
+    const b = botCoin(k), r = kural(), u = uzmanOf(k), s = [];
+    s.push(k + ' grafiği: ' + fiyat(p.px) + '$' + (typeof p.ch4 === 'number' ? ', ' + degisim(p.ch4, '4 saatte') : '') + '.');
+    let yer = null;
+    if (+p.hi24 > +p.lo24) {
+        yer = (p.px - p.lo24) / (p.hi24 - p.lo24) * 100;
+        s.push(yer <= 15 ? 'Fiyat 24 saatin dibine yakın (dip ' + fiyat(p.lo24) + '$).' : yer >= 85 ? 'Fiyat 24 saatin tepesine yakın (tepe ' + fiyat(p.hi24) + '$).'
+            : '24 saatlik aralığın ' + (yer < 40 ? 'alt' : yer > 60 ? 'üst' : 'orta') + ' kısmında (' + fiyat(p.lo24) + '–' + fiyat(p.hi24) + '$).');
+    }
+    if (+p.e20 > 0 && +p.e50 > 0) s.push('Kısa vadeli ortalama uzun olanın ' + (p.e20 >= p.e50 ? 'üstünde, kısa vade yukarı eğilimli.' : 'altında, kısa vade aşağı eğilimli.'));
+    if (typeof p.rsi === 'number') s.push('RSI ' + sayi(p.rsi, 0) + ': ' + rsiYorum(p.rsi) + '.');
+    if (typeof p.hacim === 'number' && p.hacim >= 1.8) s.push('Son mumda hacim ortalamanın ' + sayi(p.hacim, 1) + ' katı.');
+    let kim = 'emrah', m;
+    if (b) {
+        const v = typeof b.votes === 'number' ? b.votes : null, tr = v === null ? '' : '4 saatlik trend ' + yonKisa(v) + ' (oy ' + isaretli(v) + ')';
+        if (b.deal) {
+            kim = 'ismail';
+            m = (tr ? tr + '. ' : '') + 'Açık ' + SIDE(b.deal.side) + ' işlemimizin hedefi ' + fiyat(b.deal.tp) + '$' +
+                ((b.deal.side === 'long') === (p.e20 >= p.e50) ? '; kısa vade de bizim yönümüzde.' : '; kısa vade şimdilik bizim tersimize, ek emir planı hazır.');
+        } else if (b.dir === 1) m = tr + '. Bot LONG için RSI’ın ' + sayi(r.lo, 0) + ' altına inmesini bekliyor' + (yer !== null && yer <= 30 ? '; fiyat da dibe yakın, fırsat yaklaşabilir.' : yer !== null && yer >= 70 ? '; fiyat tepeye yakın, önce bir geri çekilme lazım.' : '.');
+        else if (b.dir === -1) m = tr + '. Bot SHORT için RSI’ın ' + sayi(r.hi, 0) + ' üstüne çıkmasını bekliyor' + (yer !== null && yer >= 70 ? '; fiyat da tepeye yakın, fırsat yaklaşabilir.' : yer !== null && yer <= 30 ? '; fiyat zaten dipte, önce bir tepki yükselişi lazım.' : '.');
+        else m = (tr || 'Trend yönsüz') + '. Yön belli olmadan bot bu coinde işlem açmaz.';
+    } else m = k === 'BTC' ? 'Bot BTC ile işlem yapmıyor ama BTC piyasanın lokomotifi: o ' + (p.e20 >= p.e50 ? 'güçlü durdukça diğer coinler de rahat eder.' : 'zayıfladıkça diğer coinler de baskı görür.')
+        : 'Bot ' + k + ' ile işlem yapmıyor; piyasanın genel havasını görmek için izliyoruz.';
+    return { satir: [[u, 'emrah', s.join(' ')], [kim, u, buyuk(m)]] };
+}
+
+/** Konusacak yeni bir sey yoksa: siradaki isleme en yakin coin ve siradaki tur. */
+function sakinMetin(slot) {
+    const r = kural(), co = botCoinleri().filter(x => !x.deal && !x.busy && !x.foreign && (x.dir === 1 || x.dir === -1));
+    const aday = co.map(x => { const p = pz(kod(x)), rsi = p && typeof p.rsi === 'number' ? p.rsi : +x.rsi; return { k: kod(x), y: x.dir, rsi, f: x.dir === 1 ? rsi - r.lo : r.hi - rsi }; })
+        .filter(x => isFinite(x.f)).sort((a, b) => a.f - b.f)[0];
+    const sonra = 'Sıradaki tur saat ' + saat(slot + M15) + ' mumu kapanınca.';
+    if (!aday) return sec(['Şimdilik sakin; yeni bir gelişme yok. ', 'Piyasa sakin, izlemeye devam. '], slot + ':' + Math.floor(Date.now() / 600000)) + sonra;
+    return sec(['Şimdilik sakin. ', 'Yeni bir gelişme yok. '], Math.floor(Date.now() / 600000)) + 'Sıradaki işleme en yakın ' + aday.k + ': canlı RSI ' + sayi(aday.rsi, 0) + ', ' +
+        (aday.y > 0 ? sayi(r.lo, 0) + ' altına inerse LONG' : sayi(r.hi, 0) + ' üstüne çıkarsa SHORT') + '. ' + sonra;
+}
+
+/** Soylenmemis en onemli konu. Acil olmayanlarda ayni coin ya da ayni tur konu ust uste gelmesin diye ceza:
+ *  ornegin bes acik islem art arda okunmaz, araya grafik ya da haber girer. */
+function olaySec(slot) {
+    const t = Date.now();
+    let en = null, enP = -1e9;
+    for (const o of olaylar(slot)) {
+        if (soylenen.has(o.k) || (o.g && t - (grupT.get(o.g) || 0) < (o.ara || 0))) continue;
+        const tur = o.k.split(':')[0], acil = o.p >= 90;
+        const p = o.p - (!acil && o.coin && o.coin === sonCoin ? 8 : 0) - (!acil && tur === sonTur ? 30 : 0);
+        if (p > enP) { en = o; enP = p; }
+    }
+    return en;
+}
+
+/** ms bekler; tur degisirse, soru sorulursa ya da kesilirse false. */
+async function turBekle(slot, ms) {
+    for (let k = 0; k < ms; k += 1000) {
+        if (!(await bekle(Math.min(1000, ms - k)))) return false;
+        if (turSaati(council()) !== slot || sohbet) return false;
+    }
+    return true;
+}
+
+/** Turlar arasi: sonraki tura kadar yalniz yeni olani konusur. */
+async function canli(slot) {
+    const n = nesil;
+    simdi = null;
+    gundemSec(null);
+    if (D.tur) D.tur.textContent = 'Canlı takip · sıradaki tur ' + saat(slot + M15);
+    canliDurum = 'acik';
+    tutanakBaslik('Canlı takip · ' + saat(Date.now()) + ' · sıradaki tur ' + saat(slot + M15) + ' mumu kapanınca');
+    ekranCanli(slot);
+    for (let k = 0; k < 20 && yorum.tur === slot && !yorum.j; k++) if (!(await turBekle(slot, 1000))) { canliDurum = ''; return; }   // tartisma hazirlaniyorsa biraz bekle
+    try {
+        for (;;) {
+            if (n !== nesil || turSaati(council()) !== slot || sohbet) return;
+            yorumNotu();
+            for (const [k, v] of soylenen) if (Date.now() - v > 26 * 3600 * 1000) soylenen.delete(k);
+            const o = olaySec(slot);
+            if (o) {
+                const t = Date.now();
+                soylenen.set(o.k, t);
+                if (o.g) grupT.set(o.g, t);
+                if (o.sira !== undefined) grafikSira += o.sira + 1;
+                sonCoin = o.coin || '';
+                sonTur = o.k.split(':')[0];
+                canliDurum = o.k;
+                if (o.baslik) tutanakBaslik(o.baslik);
+                if (o.bul) ekranCanli(slot);
+                else if (o.coin) ekranCoin(o.coin);
+                else if (o.gundem) raporEkrani('gul', []);
+                else ekranCanli(slot);
+                for (const [kim, kime, metin] of o.satir) {
+                    if (!AJAN[kim] || !metin) continue;
+                    if (o.bul) { const kc = coinBul(metin); if (kc) ekranCoin(kc); }
+                    if (!(await soyle(kim, AJAN[kime] ? kime : null, metin, ''))) return;
+                }
+                D.balon.classList.remove('acik');
+                konusan = null;
+                for (const id of SIRA) D.etiket[id].kap.classList.remove('konusuyor');
+            }
+            if (!(await turBekle(slot, o ? (o.p >= 90 ? 9000 : 15000 + Math.random() * 15000) : 8000))) return;
+        }
+    } finally {
+        canliDurum = '';
     }
 }
 
@@ -1627,6 +2031,7 @@ function tazele() {
         return;
     }
     const l = Array.isArray(c.ledger) ? c.ledger : [];
+    if (defterBas === null) defterBas = l.reduce((m, x) => Math.max(m, (x && +x.id) || 0), 0);   // canli takip bundan sonrakileri duyurur
     const d = l.length ? l[0].id + ':' + l[0].t + ':' + l.length : '0';
     if (d !== imzaDefter) {
         imzaDefter = d;
@@ -1656,7 +2061,9 @@ try {
         durum: () => ({
             kuruldu, hazir: !!S, duz, acildi, durdu, konusan, simdi, kare: kareSay, balon: D.balonYazi ? D.balonYazi.textContent : '',
             sohbet, soru: sorIs, sorDurum: D.sorDurum ? D.sorDurum.textContent : '', bilgi: S && S.bilgi ? S.bilgi() : null,
-            rapor: raporTur, raporlar: Object.keys(sonRapor), sesler: sesKaydi.slice(-12), sunucuSes, yokluk: yoklukBas
+            rapor: raporTur, raporlar: Object.keys(sonRapor), sesler: sesKaydi.slice(-12), sunucuSes, yokluk: yoklukBas,
+            oynanan, canli: canliDurum, soylenen: [...soylenen.keys()].slice(-40), defterBas,
+            yorum: { tur: yorum.tur, durum: yorum.durum, j: yorum.j ? (yorum.j.ok ? 'ok' : yorum.j.hata || 'hata') : null, notlar: [...yorum.notlar] }
         })
     };
     sekme();

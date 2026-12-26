@@ -69,12 +69,14 @@ const SES = {
 const KADIN_SES = /emel|yelda|seda|filiz|zeynep|elif|ay[sş]e|derya|female|kad[ıi]n|woman/i;
 const ERKEK_SES = /ahmet|tolga|\bcem\b|emre|mehmet|kerem|\bmale\b|erkek|\bman\b/i;
 const SES_ANAHTAR = 'masa-ses';
+const ZIYARET = 'masa-goruldu', YOKLUK = 60 * 60 * 1000;     // masaya bu kadar bakilmazsa donuste "sen yokken" ozeti
 
 let S = null, araclar = null, duz = false, kuruldu = false, acildi = false, isiklar = null;
 let hiz = 1, durdu = false, nesil = 0, hedef = null, konusan = null, simdi = null, panelY = 0, kareSay = 0;
 let W = 1, H = 1, balonW = 0, balonH = 0, altyazi = false;
 let imzaDefter = '', imzaHaber = -1, imzaPano = '', imzaKasa = '', imzaEkip = '';
 let raporTur = 0;
+let goruldu = 0, yoklukBas = 0;                                 // masanin son goruldugu an; ozetin baslangici
 const sonRapor = {};                                            // ajan -> { metin, t }: tur basindaki son raporu
 let piyasa = null, piyasaT = -1e9, sohbet = false, sorIs = false, sesAcik = true;
 let turkSes = { e: [], k: [], b: [] }, sunucuSes = true, sunucuBekle = 0, calan = null, oynatici = null, sonIstek = Promise.resolve();
@@ -279,6 +281,7 @@ function sorKur() {
     D.soru.placeholder = 'Masaya sor… örn. “Zübeyde, BTC için ne düşünüyorsun?”';
     D.soru.setAttribute('aria-label', 'Masaya sorulacak soru');
     try { sesAcik = localStorage.getItem(SES_ANAHTAR) !== '0'; } catch (e) { /* gizli sekme */ }
+    try { yoklukBas = +localStorage.getItem(ZIYARET) || 0; } catch (e) { /* gizli sekme */ }
     D.ses = el('button', 'ses');
     D.ses.type = 'button';
     D.ses.hidden = !('speechSynthesis' in window) && !window.Audio;
@@ -578,6 +581,12 @@ async function raporlar(ss, slot, ilk) {
     const acis = (ilk ? 'Masa toplandı. ' : 'Yeni tur. ') + (eski ? 'Elimizdeki son kayıt saat ' + saat(slot) + ' mumu; yeni kayıt gelmedi, bot duruyor olabilir. ' : '') +
         'Önce herkes kendi alanından raporunu versin; sonra ' + ss.length + ' coine tek tek bakacağız: ' + ss.map(s => s.s).join(', ') + '.';
     if (!(await soyle('emrah', null, acis, ''))) return false;
+    if (yoklukBas && Date.now() - yoklukBas > YOKLUK) {             // uzun sure bakilmadiysa once olanlari anlat
+        let metin = '';
+        try { metin = yoklukOzeti(yoklukBas); } catch (e) { console.warn('[masa] ozet', e); }
+        if (metin && !(await soyle('emrah', null, metin, ''))) return false;
+    }
+    yoklukBas = 0;
     for (let k = 0; k < 6 && !piyasa; k++) if (!(await bekle(500))) return false;     // BTC, ETH, SOL fiyatlari gelsin
     for (const id of ['zubeyde', 'sude', 'tugra', 'gul', 'ismail']) {
         let metin = '';
@@ -668,6 +677,73 @@ function raporMetni(id) {
     return '';
 }
 
+const join = l => l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' ve ' + l[l.length - 1];   // "A, B ve C"
+const acikMetin = x => x.symbol.split('/')[0] + ' ' + (x.deal.side === 'long' ? 'LONG' : 'SHORT')
+    + (typeof x.deal.pnl_pct === 'number' ? ' %' + sayi(Math.abs(x.deal.pnl_pct), 1) + (x.deal.pnl_pct >= 0 ? ' kârda' : ' ekside') : '');
+const botCoinleri = () => (((window.__lastState || {}).dca || {}).coins || []).filter(x => x && typeof x.symbol === 'string');
+
+/** Masaya uzun sure bakilmadiysa: o andan beri defterde acilan, eklenen, kapanan islemler; simdi acik olanlar; bakiye. */
+function yoklukOzeti(t0) {
+    const c = council() || {}, dca = (window.__lastState || {}).dca || {};
+    const l = (Array.isArray(c.ledger) ? c.ledger : []).filter(x => x && typeof x.s === 'string' && +x.t > 0);
+    const yeni = l.filter(x => +x.t > t0), sa = Math.max(1, Math.round((Date.now() - t0) / 3600000));
+    const s = ['Hoş geldin. Sen yokken, son ' + (sa >= 48 ? Math.round(sa / 24) + ' günde' : sa + ' saatte') + ' olanları özetleyeyim.'];
+    const gir = yeni.filter(x => x.k === 'gir'), ek = yeni.filter(x => x.k === 'ek'), kap = yeni.filter(x => x.k === 'kapandi');
+    if (gir.length) s.push(gir.length + ' işlem açıldı: ' + gir.slice(0, 6).map(x => x.s + ' ' + yonAd(+x.d)).join(', ') + (gir.length > 6 ? ' ve diğerleri' : '') + '.');
+    if (ek.length) s.push(ek.length + ' ek emir doldu: fiyat ters gidince aynı tutar eklendi.');
+    if (kap.length) {
+        const net = kap.reduce((a, x) => a + (+x.n || 0), 0), kz = kap.filter(x => +x.n > 0).length;
+        s.push((kap.length === 1 ? '1 işlem ' + (kz ? 'kârla' : 'zararla') + ' kapandı'
+            : kap.length + ' işlem kapandı, ' + (kz === kap.length ? 'hepsi kârla' : kz === 0 ? 'hepsi zararla' : kz + ' tanesi kârla')) + '; toplam ' + dolar(net) + '.');
+    }
+    if (!gir.length && !ek.length && !kap.length) s.push('Bu sürede yeni işlem olmadı.');
+    if (yeni.length && yeni.length >= l.length && l.length >= 20) s.push('Defterde yalnız son ' + l.length + ' kayıt görünüyor; daha öncesi bu özete girmedi.');
+    const acik = botCoinleri().filter(x => x.deal);
+    s.push(acik.length ? 'Şu an açık: ' + acik.map(acikMetin).join(', ') + '.' : 'Şu an açık işlem yok.');
+    if (dca.equity !== undefined) s.push('Bakiye ' + sayi(dca.equity) + '$; bugün kesinleşen ' + dolar(dca.day_pnl) + ', toplam ' + dolar(dca.pnl_total) + '.');
+    return s.join(' ');
+}
+
+/** Tur sonunda Emrah: yonler, bu turun kararlari, siradaki isleme en yakin coin, acik islemler, ekibin oylari. */
+function turOzeti(sonra) {
+    const c = council(), ss = c ? oturumlar(c) : [], dca = (window.__lastState || {}).dca || {}, r = dca.rule || {};
+    const lo = +r.rsi_low || 35, hi = +r.rsi_high || 65, co = botCoinleri(), k = x => x.symbol.split('/')[0];
+    if (!ss.length || !co.length) return '';
+    const s = ['Tur özeti.'], yy = [], up = co.filter(x => x.dir === 1).map(k), dn = co.filter(x => x.dir === -1).map(k), yok = co.filter(x => x.dir === 0).map(k);
+    if (up.length) yy.push(join(up) + ' alım tarafında');
+    if (dn.length) yy.push(join(dn) + ' satış tarafında');
+    if (yok.length) yy.push(join(yok) + ' yönsüz');
+    if (yy.length) s.push('Yön: ' + yy.join('; ') + '.');
+    const gir = ss.filter(x => x.act === 'gir'), kap = ss.filter(x => x.act === 'kapat');
+    s.push(gir.length ? 'Bu tur girdik: ' + gir.map(x => x.s + ' ' + yonAd(x.side)).join(', ') + '.' : 'Bu tur yeni giriş yok.');
+    if (kap.length) s.push('Yön döndüğü için kapattık: ' + join(kap.map(x => x.s)) + '.');
+    const aday = co.filter(x => !x.deal && !x.busy && !x.foreign && (x.dir === 1 || x.dir === -1) && typeof x.rsi === 'number')
+        .map(x => ({ c: k(x), y: x.dir, rsi: x.rsi, f: x.dir === 1 ? x.rsi - lo : hi - x.rsi })).sort((a, b) => a.f - b.f);
+    if (aday.length) {
+        const a = aday[0];
+        s.push('Sıradaki işleme en yakın ' + a.c + ': RSI ' + sayi(a.rsi, 0) + '; ' + (a.y > 0 ? sayi(lo, 0) + ' altına inerse LONG' : sayi(hi, 0) + ' üstüne çıkarsa SHORT') + ' açarız.');
+    }
+    const acik = co.filter(x => x.deal);
+    if (acik.length) s.push('Açık işlemler: ' + acik.map(acikMetin).join(', ') + '.');
+    let arti = 0, eksi = 0;
+    for (const x of ss) for (const [kim, v] of Object.entries(x.votes || {})) if (kim !== 'emrah') { if (v > 0) arti++; else if (v < 0) eksi++; }
+    if (arti + eksi) s.push('Ekibin oyları: ' + arti + ' olumlu, ' + eksi + ' temkinli; kararı botun test edilmiş kuralı verdi.');
+    s.push('Sıradaki tur saat ' + saat(sonra) + ' mumu kapanınca.');
+    return s.join(' ');
+}
+
+/** Masa gorunurken son gorulme anini saklar. Sekme acik kalip uzun sure bakilmadiysa turu ozetle yeniden baslatir. */
+function gorulduYaz() {
+    if (!gorunur()) return;
+    const t = Date.now();
+    if (goruldu && t - goruldu > YOKLUK && !yoklukBas) {
+        yoklukBas = goruldu;
+        if (acildi && !sohbet) { raporTur = 0; kes(); }
+    }
+    goruldu = t;
+    try { localStorage.setItem(ZIYARET, String(t)); } catch (e) { /* gizli sekme */ }
+}
+
 async function oturum(s, i, ss, slot) {
     const n = nesil;
     simdi = s.sym;
@@ -715,7 +791,9 @@ async function turSonu(slot) {
     simdi = null;
     gundemSec(null);
     const sonra = slot + M15, eski = Date.now() - slot > 40 * 60 * 1000;
-    const metin = eski ? 'Tur bitti. Yeni kayıt gelmedi (son kayıt saat ' + saat(slot) + '). Bot çalışınca masa her 15 dakikada yeniden toplanır.'
+    let metin = '';
+    if (!eski) try { metin = turOzeti(sonra); } catch (e) { console.warn('[masa] tur ozeti', e); }
+    if (!metin) metin = eski ? 'Tur bitti. Yeni kayıt gelmedi (son kayıt saat ' + saat(slot) + '). Bot çalışınca masa her 15 dakikada yeniden toplanır.'
         : 'Tur bitti. Sıradaki değerlendirme saat ' + saat(sonra) + ' mumu kapanınca; o zamana kadar kayıtları yeniden okuyoruz.';
     tutanakBaslik('Ara');
     if (!(await soyle('emrah', null, metin, ''))) return;
@@ -1568,7 +1646,8 @@ function tazele() {
 try {
     addEventListener('hashchange', sekme);
     addEventListener('scroll', () => { if (!masaAcik()) panelY = scrollY; }, { passive: true });
-    document.addEventListener('visibilitychange', () => { if (S) S.calistir(gorunur()); });
+    document.addEventListener('visibilitychange', () => { if (S) S.calistir(gorunur()); gorulduYaz(); });
+    setInterval(gorulduYaz, 20000);
     window.__masa = {                                           // tarayici testleri icin (hiz: oynatma hizi, sor: soru gonder)
         hiz: x => { hiz = Math.max(.25, Math.min(20, +x || 1)); },
         yer: id => S && S.nerede(id),
@@ -1577,7 +1656,7 @@ try {
         durum: () => ({
             kuruldu, hazir: !!S, duz, acildi, durdu, konusan, simdi, kare: kareSay, balon: D.balonYazi ? D.balonYazi.textContent : '',
             sohbet, soru: sorIs, sorDurum: D.sorDurum ? D.sorDurum.textContent : '', bilgi: S && S.bilgi ? S.bilgi() : null,
-            rapor: raporTur, raporlar: Object.keys(sonRapor), sesler: sesKaydi.slice(-12), sunucuSes
+            rapor: raporTur, raporlar: Object.keys(sonRapor), sesler: sesKaydi.slice(-12), sunucuSes, yokluk: yoklukBas
         })
     };
     sekme();

@@ -50,7 +50,7 @@ log() {
 }
 
 # Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
-SCRIPT_VERSION="v8-handover-20261221"
+SCRIPT_VERSION="v9-python-arama-20261226"
 
 log "=== Kontrol ($SCRIPT_VERSION) ==="
 log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
@@ -62,6 +62,9 @@ if [ ! -f "$CODE_DIR/run_bot.py" ]; then
 fi
 
 # --- Python ---
+# 2026-12-25 01:37 UTC: sunucuda /usr/bin/python3.9 kaldirildi, PATH'te Python
+# kalmadi; bot o andan beri baslatilamiyordu. Once PATH, sonra bilinen kurulum
+# yerleri (CloudLinux alt-python, /usr/local, kullanici kurulumu) denenir.
 PY=""
 for p in python3.11 python3.10 python3.9 python3.8 python3 python; do
     if command -v "$p" >/dev/null 2>&1; then
@@ -69,10 +72,36 @@ for p in python3.11 python3.10 python3.9 python3.8 python3 python; do
         break
     fi
 done
+py_uygun() {
+    [ -x "$1" ] && "$1" -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >/dev/null 2>&1
+}
 if [ -z "$PY" ]; then
-    log "HATA: Python bulunamadi"
+    for v in 3.11 3.10 3.9 3.12 3.8 3.13; do
+        n="${v/./}"
+        for p in "/opt/alt/python$n/bin/python$v" "/opt/alt/python$n/bin/python3" "/usr/local/bin/python$v" \
+                 "/usr/bin/python$v" "$HOME/.local/bin/python$v" "/opt/python$n/bin/python$v" "/opt/python/$v/bin/python$v"; do
+            if py_uygun "$p"; then
+                PY="$p"
+                break 2
+            fi
+        done
+    done
+fi
+if [ -z "$PY" ]; then
+    for p in /usr/local/bin/python3 /usr/bin/python3 /usr/libexec/platform-python "$HOME/.local/bin/python3"; do
+        if py_uygun "$p"; then
+            PY="$p"
+            break
+        fi
+    done
+fi
+if [ -z "$PY" ]; then
+    log "HATA: Python bulunamadi (PATH=$PATH)"
+    log "Adaylar: $(ls -d /opt/alt/python* /usr/local/bin/python* /usr/bin/python* /usr/libexec/platform-python* /opt/python* "$HOME"/.local/bin/python* 2>&1 | tr '\n' ' ' | cut -c1-700)"
+    log "Sistem: $(uname -srm 2>&1) | $(grep -h '^PRETTY_NAME=' /etc/os-release 2>/dev/null)"
     exit 1
 fi
+log "Python: $PY ($("$PY" -V 2>&1))"
 
 USER_SITE=$($PY -c "import site; print(site.getusersitepackages())" 2>/dev/null)
 if [ -n "$USER_SITE" ] && [ -d "$USER_SITE" ]; then

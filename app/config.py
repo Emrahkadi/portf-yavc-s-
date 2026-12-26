@@ -247,9 +247,13 @@ class Config:
     DCA_STEP_PCT = float(os.getenv("DCA_STEP_PCT", "4"))
     DCA_TAKE_PROFIT_PCT = float(os.getenv("DCA_TAKE_PROFIT_PCT", "2"))
     # Bir emrin tutari = bakiye / DCA_DIVISOR (Binance'in en kucuk emrinden kucuk olmaz)
-    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "18"))
-    # Tum pozisyonlarin toplami bakiyenin bu katini asacaksa yeni emir verilmez
-    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "1.0"))
+    # Tum pozisyonlarin toplami bakiyenin DCA_MAX_EXPOSURE katini asacaksa yeni emir verilmez.
+    # 2026-12-27 kullanici onayiyla bakiye/18 ve 1 kattan bakiye/12 ve 1,5 kata
+    # (gercek kodla 16 pencere: kotu/tipik/iyi 85/107/232$, ortalama 156,5$ (eski 89/109/188$,
+    # 129$); zararli pencere %25 (eski %12), tipik dusus %34 (eski %23), en kotu %48 (eski %46)).
+    # Geri almak icin sunucu .env: DCA_DIVISOR=18 ve DCA_MAX_EXPOSURE=1.0
+    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "12"))
+    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "1.5"))
     # Acil stop ilk fiyattan bu kadar uzakta borsada durur (bot/sunucu olurse diye).
     # Testte %25-40 sonucu belirgin kotulestirdi, %50 degistirmedi.
     DCA_STOP_PCT = float(os.getenv("DCA_STOP_PCT", "50"))

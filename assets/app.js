@@ -1116,7 +1116,7 @@ function dcaRiskHtml(d) {
         '<div class="muted" style="margin-top:8px">Durum: ' + (dca.blocked
             ? '<span class="loss">Güvenlik molası, yeni işlem yok</span>'
             : '<span class="profit">İşlem yapabilir (DCA botu)</span>') +
-        '<div style="font-size:11px;margin-top:4px">Toplam pozisyon bakiyeni geçecekse yeni emir verilmez. Yakın bir zarar ' +
+        '<div style="font-size:11px;margin-top:4px">Toplam pozisyon bakiyenin ' + katYazi(dca.cap) + ' katını geçecekse yeni emir verilmez. Yakın bir zarar ' +
         'stopu yoktur: işlem kâr hedefinde ya da trend dönünce kapanır. Acil stop, ilk fiyattan %' +
         fmt(rule.stop_pct, 0) + ' uzakta borsada durur.</div></div>';
 }
@@ -1553,6 +1553,12 @@ async function trainNow(arg, btn) {
     } finally {
         if (btn) setTimeout(function () { setButtonState(btn, false); }, 1500);
     }
+}
+
+// Bakiyenin kati: 1 -> "1", 1.5 -> "1,5"
+function katYazi(c) {
+    const n = Number(c);
+    return n > 0 ? String(Math.round(n * 100) / 100).replace('.', ',') : '1,5';
 }
 
 function fmt(n, decimals) {
@@ -2134,7 +2140,7 @@ async function update() {
                 lastFuturesBalance = bal;
                 const trd = d.trend || {};
                 const levTxt = dcaSt
-                    ? 'en fazla bakiye × ' + Number(dcaSt.cap)
+                    ? 'en fazla bakiye × ' + katYazi(dcaSt.cap)
                     : ((trd.enabled && trd.exposure)
                         ? 'bakiye × ' + Number(trd.exposure) + ' <span class="muted">(Binance ' + fmt(fu.leverage, 0) + 'x)</span>'
                         : fmt(fu.leverage, 0) + 'x');
@@ -2691,7 +2697,7 @@ async function loadFuturesSymbols() {
                 : visible.length + ' coin listelendi';
             if (dcaOn(window.__lastState)) {
                 msg.textContent = 'DCA botu çalışırken bu coin ve kaldıraç seçimi kullanılmaz: 6 coinde işlem yapar, ' +
-                    'toplam pozisyon en fazla bakiyen kadar olur.';
+                    'toplam pozisyon en fazla bakiyenin ' + katYazi((window.__lastState.dca || {}).cap) + ' katı olur.';
             }
             msg.style.color = '#8b98a9';
         }
@@ -2736,7 +2742,7 @@ async function applyFuturesConfig(btn) {
     let riskTxt = '';
     if (dcaOn(window.__lastState)) {
         riskTxt = '• DCA botu çalışırken coin ve kaldıraç seçimi KULLANILMAZ\n' +
-            '  (toplam pozisyon en fazla bakiyen kadar olur)\n\n';
+            '  (toplam pozisyon en fazla bakiyenin ' + katYazi((window.__lastState.dca || {}).cap) + ' katı olur)\n\n';
     } else if (tr.enabled) {
         riskTxt = '• Pozisyon: bakiye × ' + exposure +
             (equity > 0 ? ' ≈ $' + fmt(equity * exposure, 0) : '') + '\n' +

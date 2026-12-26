@@ -142,7 +142,7 @@ class TestTalk(unittest.TestCase):
         return act, lines, votes
 
     def test_every_situation_reads_well(self):
-        whys = ('Toplam pozisyon bakiyeye ulaştı', 'Trend verisi güncel değil', 'Bakiye 15$ altında',
+        whys = ('Toplam pozisyon sınıra ulaştı', 'Trend verisi güncel değil', 'Bakiye 15$ altında',
                 'Kayıt yazılamadı, işlem açılmadı', 'Emir gönderilemedi')
         n = 0
         for (key, fd), d, rsi, slot, sym in itertools.product(
@@ -234,7 +234,7 @@ class TestRecords(unittest.TestCase):
     def test_same_refusal_is_one_row(self):
         c = Council(SIX, self.db, None)
         for i in range(6):
-            c.hold_session(lambda: facts(rsi=20.0, why='Toplam pozisyon bakiyeye ulaştı', slot=i, now=NOW + i * M15))
+            c.hold_session(lambda: facts(rsi=20.0, why='Toplam pozisyon sınıra ulaştı', slot=i, now=NOW + i * M15))
         c.hold_session(lambda: facts(rsi=20.0, why='Bakiye 15$ altında', now=NOW + 6 * M15))
         self.assertEqual([(x['k'], x.get('c')) for x in c.status()['ledger']], [('girme', None), ('girme', 6)])
 

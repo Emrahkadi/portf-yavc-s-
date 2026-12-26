@@ -216,6 +216,10 @@ class Base(unittest.TestCase):
         self.bot = self.new()
 
     def new(self, **kw):
+        # Mekanik testleri eski boyutla (bakiye/18, sinir 1 kat): sayilar ona gore elle hesaplandi.
+        # Canli boyut (bakiye/12, sinir 1,5 kat) TestLiveSize'da.
+        kw.setdefault('divisor', 18.0)
+        kw.setdefault('max_exposure', 1.0)
         return DcaBot(self.ex, self.coins, db=self.db, notify=self.sent.append, **kw)
 
     def step(self, dt=0, bot=None, equity=None, **kw):
@@ -609,6 +613,62 @@ class TestCap(Base):
             self.step(20)
             pos = sum(abs(q) * self.ex.px[c] for c, q in self.ex.q.items())
             self.assertLessEqual(pos + self.pending(), self.ex.equity() * 1.0 + 1.0)
+        self.assertGreater(len(self.db.trades), 30)
+
+
+class TestLiveSize(Base):
+    """Canli boyut, 2026-12-27 kullanici onayi: emir bakiye/12, toplam sinir bakiyenin 1,5 kati."""
+    coins = [SOL, XRP, DOGE]
+
+    def live(self):
+        return DcaBot(self.ex, self.coins, db=self.db, notify=self.sent.append)
+
+    def pending(self):
+        return sum(o['px'] * (o['amount'] - o['filled']) for c in self.coins for o in self.ex.open(c, False))
+
+    def other(self, qty):
+        e = 'ETH/USDT:USDT'
+        self.ex.q[e], self.ex.av[e], self.ex.px[e] = qty, 100.0, 100.0
+
+    def test_defaults(self):
+        b = self.live()
+        self.assertEqual((b.divisor, b.cap), (12.0, 1.5))
+
+    def test_first_order_is_balance_over_12(self):
+        self.bot = self.live()
+        self.ex.k15[SOL] = DIP15
+        self.step()                                       # 91 / 12 = 7,6$ -> 0.08 @ 100
+        self.assertEqual(self.markets(), [('market', SOL, 'buy', 0.08, False)])
+        self.assertEqual([(o['px'], o['amount']) for o in self.ex.open(SOL, False)], [(96.0, 0.08)])
+        st = self.bot.status()
+        self.assertEqual((st['cap'], st['cap_usd'], st['rule']['divisor']), (1.5, 136.5, 12.0))   # 1,5 x 91
+
+    def test_entry_allowed_above_balance_below_1_5x(self):
+        self.bot = self.live()
+        self.other(1.2)
+        self.ex.k15[SOL] = DIP15
+        self.step()                                       # 120 + 8 <= 136,5
+        self.assertEqual(self.markets(), [('market', SOL, 'buy', 0.08, False)])
+
+    def test_entry_blocked_at_1_5x(self):
+        self.bot = self.live()
+        self.other(1.3)
+        self.ex.k15[SOL] = DIP15
+        self.step()                                       # 130 + 8 > 136,5
+        self.assertEqual(self.markets(), [])
+        self.assertIn('Toplam', self.bot.why[SOL])
+
+    def test_position_and_pending_never_exceed_1_5x(self):
+        self.bot = self.live()
+        rnd = random.Random(3)
+        for i in range(300):
+            for c in self.coins:
+                self.ex.k15[c] = DIP15
+                self.ex.move(c, self.ex.px[c] * (1 + rnd.gauss(-0.0002, 0.012)))
+            self.step(M15 / 1000)
+            self.step(20)
+            pos = sum(abs(q) * self.ex.px[c] for c, q in self.ex.q.items())
+            self.assertLessEqual(pos + self.pending(), self.ex.equity() * 1.5 + 1.0)
         self.assertGreater(len(self.db.trades), 30)
 
 

@@ -13,14 +13,18 @@ Kural (coin basina; hesap ve bakiye ortak):
     (2026-12-26 kullanicinin istegiyle 35/65'ten 40/60'a: daha sik islem.
     Gercek kodla 16 pencere: kotu/tipik/iyi 89/109/188$, ortalama 129$ (35/65:
     91/104/175$, 122$); en kotu dusus %46 (35/65: %27), gunde 3,9 kapanan islem.)
-    Tutar = max(Binance'in en kucuk emri, bakiye / 18).
+    Tutar = max(Binance'in en kucuk emri, bakiye / 12).
+    (2026-12-27 kullanici onayiyla bakiye/18'den bakiye/12'ye, toplam sinir 1 kattan
+    1,5 kata. Gercek kodla 16 pencere: kotu/tipik/iyi 85/107/232$, ortalama 156,5$
+    (once 89/109/188$, 129$); zararli pencere %25 (once %12), tipik dusus %34
+    (once %23), en kotu %48 (once %46); en buyuk pozisyon bakiyenin 2,25 kati.)
   - Ek emir: ILK fiyattan her %4 ters gidiste ayni tutar, en fazla 5 kez.
     Borsada bekleyen limit emirdir.
   - Kar: ortalama maliyetin %2 ilerisinde hepsi kapanir (borsada bekleyen
     reduceOnly limit emir).
   - Trend ters donerse islem piyasa emriyle kapanir. Yonsuz kalirsa yeni islem
     acilmaz, acik islem devam eder.
-  - Toplam pozisyon bakiyeyi asacaksa yeni emir (ilk ya da ek) verilmez.
+  - Toplam pozisyon bakiyenin 1,5 katini asacaksa yeni emir (ilk ya da ek) verilmez.
   - Acil stop: ilk fiyattan %50 uzakta borsada durur. Bot ya da sunucu olurse
     diye; testte sonucu degistirmedi (%25-40 ise belirgin kotulestirdi).
 
@@ -135,7 +139,7 @@ class DcaBot:
 
     def __init__(self, broker, symbols, db=None, notify=None, record_trade=None,
                  rsi_low=40.0, rsi_high=60.0, extra_orders=5, step_pct=4.0, tp_pct=2.0,
-                 divisor=18.0, max_exposure=1.0, stop_pct=50.0, min_equity=15.0,
+                 divisor=12.0, max_exposure=1.5, stop_pct=50.0, min_equity=15.0,
                  taker=0.0005, maker=0.0002, feed=None):
         self.br = broker
         self.symbols = list(symbols)
@@ -446,7 +450,7 @@ class DcaBot:
         qty = self._qty(sym, self.equity / self.divisor, price, 1.01)
         usd = qty * price
         if self.total_notional() + usd > self.cap * self.equity + 1e-9:
-            self.why[sym] = 'Toplam pozisyon bakiyeye ulaştı'
+            self.why[sym] = 'Toplam pozisyon sınıra ulaştı'
             log.info("[DCA {0}] Sinyal var ama toplam pozisyon sinirda (${1:.2f} / ${2:.2f})".format(
                 self._base(sym), self.total_notional(), self.cap * self.equity))
             return False
@@ -794,7 +798,7 @@ class DcaBot:
         # 'gone': borsada pozisyon gorunmedi, dogrulanana kadar emir YOK (yoksa pozisyonu yeniden acar)
         live = [s for s, d in self.deals.items() if s not in self.busy and d.get('seen') and not d.get('gone')
                 and self.price.get(s)]
-        # 1) Ek emirler: hepsi birden dolsa bile toplam pozisyon bakiyeyi asmasin.
+        # 1) Ek emirler: hepsi birden dolsa bile toplam pozisyon siniri asmasin.
         #    Yer yetmiyorsa fiyati seviyesine en yakin olan coin once alir.
         rows = []
         for sym in live:

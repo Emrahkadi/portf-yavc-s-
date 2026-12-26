@@ -61,8 +61,13 @@ const KARAR = {
     kapat: { ad: 'KAPATILACAK', kisa: 'KAPAT', renk: '#ff9f43' }
 };
 const TON_AD = { '+': 'destek', '-': 'itiraz', '!': 'karar' };
-/** Sesli okumada her ajanin perdesi ve hizi */
-const PERDE = { emrah: [.85, .98], zubeyde: [1.12, 1.04], sude: [1.25, 1.07], tugra: [1.02, 1.12], gul: [1.18, 1], ismail: [.72, .94] };
+/** Sesli okuma: ajanin cinsiyeti (e/k), tarayici sesinde perde ve hiz. Sunucu (Gemini) sesleri inc/masa.php MASA_SES'te. */
+const SES = {
+    emrah: { c: 'e', perde: 1, hiz: 1 }, ismail: { c: 'e', perde: .82, hiz: .94 }, tugra: { c: 'e', perde: 1.35, hiz: 1.1 },
+    zubeyde: { c: 'k', perde: .95, hiz: 1.02 }, sude: { c: 'k', perde: 1.15, hiz: 1.07 }, gul: { c: 'k', perde: 1.05, hiz: 1 }
+};
+const KADIN_SES = /emel|yelda|seda|filiz|zeynep|elif|ay[sş]e|derya|female|kad[ıi]n|woman/i;
+const ERKEK_SES = /ahmet|tolga|\bcem\b|emre|mehmet|kerem|\bmale\b|erkek|\bman\b/i;
 const SES_ANAHTAR = 'masa-ses';
 
 let S = null, araclar = null, duz = false, kuruldu = false, acildi = false, isiklar = null;
@@ -71,7 +76,9 @@ let W = 1, H = 1, balonW = 0, balonH = 0, altyazi = false;
 let imzaDefter = '', imzaHaber = -1, imzaPano = '', imzaKasa = '', imzaEkip = '';
 let raporTur = 0;
 const sonRapor = {};                                            // ajan -> { metin, t }: tur basindaki son raporu
-let piyasa = null, piyasaT = -1e9, sohbet = false, sorIs = false, sesAcik = true, sesler = [];
+let piyasa = null, piyasaT = -1e9, sohbet = false, sorIs = false, sesAcik = true;
+let turkSes = { e: [], k: [], b: [] }, sunucuSes = true, sunucuBekle = 0, calan = null, oynatici = null, sonIstek = Promise.resolve();
+const sesOnbellek = new Map(), sesKaydi = [], sesNotlari = new Set();
 const gecmis = [];
 const D = {};
 
@@ -272,7 +279,7 @@ function sorKur() {
     try { sesAcik = localStorage.getItem(SES_ANAHTAR) !== '0'; } catch (e) { /* gizli sekme */ }
     D.ses = el('button', 'ses');
     D.ses.type = 'button';
-    D.ses.hidden = !('speechSynthesis' in window);
+    D.ses.hidden = !('speechSynthesis' in window) && !window.Audio;
     D.ses.addEventListener('click', () => sesDegis(!sesAcik));
     sesDegis(sesAcik, true);
     D.gonder = el('button', 'gonder', 'Sor');
@@ -282,9 +289,10 @@ function sorKur() {
     f.addEventListener('submit', e => { e.preventDefault(); sor(D.soru.value); });
     if ('speechSynthesis' in window) {
         const al = () => {
-            const tr = speechSynthesis.getVoices().filter(v => /^tr([-_]|$)/i.test(v.lang || ''));
-            const iyi = tr.filter(v => /natural|online|neural|google/i.test(v.name));
-            sesler = iyi.length ? iyi : tr;
+            const iyi = v => /natural|online|neural|enhanced|premium|geli[sş]mi[sş]|google/i.test(v.name) ? 0 : 1;
+            const tr = speechSynthesis.getVoices().filter(v => /^tr([-_]|$)/i.test(v.lang || '')).sort((a, b) => iyi(a) - iyi(b));
+            const k = v => KADIN_SES.test(v.name), e = v => !k(v) && ERKEK_SES.test(v.name);
+            turkSes = { e: tr.filter(e), k: tr.filter(k), b: tr.filter(v => !k(v) && !e(v)) };
         };
         al();
         speechSynthesis.addEventListener('voiceschanged', al);
@@ -300,7 +308,7 @@ function sesDegis(acik, ilk) {
     D.ses.setAttribute('aria-pressed', String(acik));
     if (ilk) return;
     try { localStorage.setItem(SES_ANAHTAR, acik ? '1' : '0'); } catch (e) { /* gizli sekme */ }
-    if (!acik && window.speechSynthesis) speechSynthesis.cancel();
+    if (!acik) sesKes();
 }
 
 function bolumAc(k) {
@@ -344,7 +352,7 @@ function oynatDegis(dur) {
     D.oynat.lastChild.textContent = dur ? 'Oynat' : 'Durdur';
     D.oynat.title = dur ? 'Konuşmayı sürdür' : 'Konuşmayı durdur';
     D.oynat.setAttribute('aria-label', D.oynat.title);
-    if (window.speechSynthesis) { if (dur) speechSynthesis.pause(); else speechSynthesis.resume(); }
+    sesDuraklat(dur);
 }
 
 function sekme() {
@@ -360,7 +368,7 @@ function sekme() {
         boyAyarla();
     } else {
         scrollTo(0, panelY);
-        if (window.speechSynthesis) speechSynthesis.cancel();
+        sesKes();
     }
     if (S) S.calistir(gorunur());
 }
@@ -549,7 +557,7 @@ function kes() {
     D.muhur.classList.remove('goster');
     for (const id of SIRA) D.etiket[id].kap.classList.remove('konusuyor');
     oylariSil();
-    if (window.speechSynthesis) speechSynthesis.cancel();
+    sesKes();
 }
 
 function sonraki() {
@@ -744,19 +752,19 @@ async function soyle(kim, kime, metin, ton, sesli) {
     }
     if (!tamam) {
         S.sus();
-        if (ses) speechSynthesis.cancel();
+        if (ses) sesKes();
         return false;
     }
     tutanakSatir(kim, metin, ton);
     let ok;
     if (ses) {
-        let bitti = false;
-        ses.then(() => { bitti = true; });
+        let bitti = false, okundu = false;
+        ses.then(v => { bitti = true; okundu = v !== false; });
         ok = true;
         while (!bitti && ok) ok = await bekle(150);
         S.sus();
-        if (!ok) speechSynthesis.cancel();
-        else ok = await bekle(500);
+        if (!ok) sesKes();
+        else ok = await bekle(okundu ? 500 : (SAKIN ? 2200 : 1000) + metin.length * 17);   // okunamadiysa okuma suresi kadar
     } else {
         S.sus();
         ok = await bekle((SAKIN ? 2200 : 1000) + metin.length * 17);
@@ -815,25 +823,198 @@ function hataMetni(j) {
     return (j && j.mesaj) || 'Cevap alınamadı, biraz sonra yeniden dene.';
 }
 
+// ---------------------------------------------------------------- sesli okuma
+// Once sunucunun Gemini sesi (her ajana kendi erkek/kadin sesi), yoksa tarayicinin Turkce sesi (ajanin
+// cinsiyetinde; o cinsiyette ses yoksa perdesi degistirilmis diger ses). Turkce ses hic yoksa okumaz:
+// Turkce metni Ingilizce sesle okumak anlasilmaz. Sonuc: true okundu, false okunmadi (null: ses kapali).
 function seslendir(kim, metin) {
-    if (!sesAcik || !('speechSynthesis' in window)) return null;
-    const u = new SpeechSynthesisUtterance(metin);
-    u.lang = 'tr-TR';
-    if (sesler.length) u.voice = sesler[0];
-    [u.pitch, u.rate] = PERDE[kim] || [1, 1];
+    if (!sesAcik) return null;
+    return seslendirIc(kim, metin, nesil);
+}
+
+async function seslendirIc(kim, metin, n) {
+    let ses = null;
+    if (sunucuHazir()) {
+        ses = await Promise.race([sesIste(kim, metin), new Promise(r => setTimeout(() => r(null), 9000))]);
+        if (n !== nesil || !sesAcik) return false;
+    }
+    if (ses) {
+        sesKaydi.push({ kim, kaynak: 'sunucu' });
+        while (sesKaydi.length > 40) sesKaydi.shift();
+        const ok = await sesCal(ses);
+        if (ok || n !== nesil || !sesAcik) return ok;
+    }
+    return tarayiciSesi(kim, metin);
+}
+
+const sunucuHazir = () => sunucuSes && Date.now() >= sunucuBekle;
+
+/** Sunucudan satirin sesi (Blob ya da null). Istekler sirayla gider: bedava katmanin dakikalik siniri dar. */
+function sesIste(kim, metin) {
+    const k = kim + '|' + metin;
+    let p = sesOnbellek.get(k);
+    if (!p) {
+        p = sonIstek.then(() => sunucuSesAl(kim, metin));
+        sonIstek = p.then(() => null, () => null);
+        sesOnbellek.set(k, p);
+        p.then(b => { if (!b && sesOnbellek.get(k) === p) sesOnbellek.delete(k); }, () => sesOnbellek.delete(k));
+        while (sesOnbellek.size > 30) sesOnbellek.delete(sesOnbellek.keys().next().value);
+    }
+    return p;
+}
+
+async function sunucuSesAl(kim, metin) {
+    if (!sesAcik || !sunucuHazir()) return null;
+    try {
+        let tok = '';
+        try { tok = ((await (await fetch('/api/csrf', { credentials: 'same-origin' })).json()) || {}).token || ''; } catch (e) { /* asagida hata doner */ }
+        const r = await fetch('/api/masa/ses', {
+            method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': tok },
+            body: JSON.stringify({ kim, metin })
+        });
+        if (r.ok && /^audio\//i.test(r.headers.get('Content-Type') || '')) {
+            const b = await r.blob();
+            return b.size > 100 ? b : null;
+        }
+        let j = null;
+        try { j = await r.json(); } catch (e) { /* JSON degil */ }
+        const h = (j && j.hata) || '';
+        if (h === 'anahtar_yok' || h === 'yetki' || h === 'gunluk' || h === 'kota_gun') sunucuSes = false;   // bu sayfada bir daha sorma
+        else sunucuBekle = Date.now() + (h === 'kota' || h === 'hizli' ? 60000 : 20000);
+        if (h && h !== 'anahtar_yok' && j.mesaj) sesNotu(h, j.mesaj);
+        return null;
+    } catch (e) {
+        sunucuBekle = Date.now() + 20000;
+        return null;
+    }
+}
+
+function sesCal(blob) {
     return new Promise(r => {
-        const bit = () => r();
-        u.onend = bit;
-        u.onerror = bit;
-        setTimeout(bit, 5000 + metin.length * 120);             // ses motoru takilirsa akis durmasin
+        let a = oynatici;
+        if (!a) {
+            try { a = oynatici = new Audio(); } catch (e) { return r(false); }
+        }
+        const url = URL.createObjectURL(blob);
+        let bitti = false, son = -1, durgun = 0;
+        const izle = setInterval(() => {                         // takilan ses akisi durdurmasin
+            if (durdu) { durgun = 0; return; }
+            if (a.currentTime === son) { if (++durgun >= 10) bit(false); } else { son = a.currentTime; durgun = 0; }
+        }, 1000);
+        const bit = ok => {
+            if (bitti) return;
+            bitti = true;
+            clearInterval(izle);
+            a.onended = a.onerror = null;
+            a.bitir = null;
+            if (calan === a) calan = null;
+            URL.revokeObjectURL(url);
+            r(ok);
+        };
+        calan = a;
+        a.bitir = bit;
+        a.onended = () => bit(true);
+        a.onerror = () => bit(false);
+        a.src = url;
+        const p = a.play();
+        if (p && p.catch) p.catch(() => bit(false));
+    });
+}
+
+function sesSec(kim) {
+    const a = SES[kim] || { c: 'e', perde: 1, hiz: 1 };
+    const sinir = x => Math.max(.1, Math.min(2, x));
+    if (turkSes[a.c].length) return { v: turkSes[a.c][0], perde: a.perde, hiz: a.hiz };
+    if (turkSes.b.length) return { v: turkSes.b[0], perde: sinir(a.perde * (a.c === 'e' ? .72 : 1.05)), hiz: a.hiz };
+    const ters = turkSes[a.c === 'e' ? 'k' : 'e'];
+    if (ters.length) {
+        sesNotu('tek', 'Bu tarayıcıda yalnız ' + (a.c === 'e' ? 'kadın' : 'erkek') + ' Türkçe ses var; Edge’de erkek ve kadın Türkçe sesler var.');
+        return { v: ters[0], perde: sinir(a.perde * (a.c === 'e' ? .62 : 1.5)), hiz: a.hiz };
+    }
+    return null;
+}
+
+function tarayiciSesi(kim, metin) {
+    const sec = 'speechSynthesis' in window ? sesSec(kim) : null;
+    if (!sec) {
+        sesKaydi.push({ kim, kaynak: 'yok' });
+        while (sesKaydi.length > 40) sesKaydi.shift();
+        sesNotu('yok', 'Bu tarayıcıda Türkçe ses yok, cevaplar okunmuyor. Edge’de açarsan erkek ve kadın Türkçe sesler var.');
+        return Promise.resolve(false);
+    }
+    sesKaydi.push({ kim, kaynak: 'tarayici', ses: sec.v.name, perde: +sec.perde.toFixed(2) });
+    while (sesKaydi.length > 40) sesKaydi.shift();
+    const u = new SpeechSynthesisUtterance(metin);
+    u.voice = sec.v;
+    u.lang = sec.v.lang || 'tr-TR';
+    u.pitch = sec.perde;
+    u.rate = sec.hiz;
+    return new Promise(r => {
+        let bitti = false;
+        const bit = v => { if (!bitti) { bitti = true; r(v); } };
+        u.onend = () => bit(true);
+        u.onerror = () => bit(false);
+        setTimeout(() => bit(true), 5000 + metin.length * 120);   // ses motoru takilirsa akis durmasin
         speechSynthesis.speak(u);
     });
+}
+
+/** Ses notu: ayni not sayfada bir kez, soru satirinin sonuna eklenir. */
+function sesNotu(tur, metin) {
+    if (sesNotlari.has(tur) || !D.sorDurum) return;
+    sesNotlari.add(tur);
+    const once = D.sorDurum.textContent;
+    sorDurumYaz((once && once !== 'Masa düşünüyor…' ? once + ' · ' : '') + metin, 'not');
+}
+
+function sesKes() {
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    const a = calan;
+    calan = null;
+    if (a) {
+        try { a.pause(); } catch (e) { /* zaten durmus */ }
+        if (a.bitir) a.bitir(false);
+    }
+}
+
+function sesDuraklat(dur) {
+    if (window.speechSynthesis) { if (dur) speechSynthesis.pause(); else speechSynthesis.resume(); }
+    if (calan) {
+        if (dur) calan.pause();
+        else { const p = calan.play(); if (p && p.catch) p.catch(() => { if (calan && calan.bitir) calan.bitir(false); }); }
+    }
+}
+
+/** Telefonlarda ses ancak bir dokunusla acilir: soru gonderilirken (dokunus aninda) sessizce acilir. */
+function sesKilidiAc() {
+    if (!sesAcik) return;
+    try {
+        if (!oynatici && window.Audio) {
+            const n = 1200, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+            const yaz = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+            yaz(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); yaz(8, 'WAVE'); yaz(12, 'fmt ');
+            v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 24000, true);
+            v.setUint32(28, 48000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); yaz(36, 'data'); v.setUint32(40, n * 2, true);
+            const url = URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+            oynatici = new Audio();
+            oynatici.src = url;
+            const p = oynatici.play();
+            if (p && p.catch) p.catch(() => { /* izin yok: sonra yeniden denenir */ });
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+        }
+        if ('speechSynthesis' in window && !speechSynthesis.speaking && !calan) {
+            const u = new SpeechSynthesisUtterance(' ');
+            u.volume = 0;
+            speechSynthesis.speak(u);
+        }
+    } catch (e) { /* ses yok */ }
 }
 
 function dinlemeAc() {
     const Tani = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Tani) return;
     if (D.dinleyen) { D.dinleyen.stop(); return; }
+    sesKilidiAc();
     const r = D.dinleyen = new Tani();
     r.lang = 'tr-TR';
     r.interimResults = true;
@@ -870,6 +1051,7 @@ async function sor(metin) {
     if (simdi) hedef = simdi;                                   // cevaptan sonra masa ayni coinden surer
     kes();
     if (durdu) oynatDegis(false);
+    sesKilidiAc();                                              // dokunus aninda: telefonda sesin calabilmesi icin
     const n = nesil;
     S.dinle(true);
     tutanakBaslik('Soru · ' + saat(Date.now()));
@@ -892,9 +1074,9 @@ async function sor(metin) {
             else sorDurumYaz('Claude · ' + sn + (m.usd !== undefined ? ' · bu soru ≈' + sayi(m.usd, 4) + '$' : '') +
                 (g.n ? ' · bugün ' + g.n + ' soru' + (g.usd !== undefined ? ', ≈' + sayi(g.usd, 3) + '$' : '') : ''), '');
             sorIs = 'oyna';
-            for (const x of j.satirlar) {
-                const kim = AJAN[x && x.kim] ? x.kim : 'emrah', s = String((x && x.metin) || '').trim().slice(0, 700);
-                if (!s) continue;
+            const satirlar = j.satirlar.map(x => ({ kim: AJAN[x && x.kim] ? x.kim : 'emrah', s: String((x && x.metin) || '').trim().slice(0, 700) })).filter(x => x.s);
+            if (sesAcik && sunucuHazir()) for (const x of satirlar) sesIste(x.kim, x.s);   // sesler konusma surerken hazirlanir
+            for (const { kim, s } of satirlar) {
                 gecmis.push({ kim, metin: s });
                 if (!(await soyle(kim, 'sen', s, '', true))) break;
             }
@@ -1393,7 +1575,7 @@ try {
         durum: () => ({
             kuruldu, hazir: !!S, duz, acildi, durdu, konusan, simdi, kare: kareSay, balon: D.balonYazi ? D.balonYazi.textContent : '',
             sohbet, soru: sorIs, sorDurum: D.sorDurum ? D.sorDurum.textContent : '', bilgi: S && S.bilgi ? S.bilgi() : null,
-            rapor: raporTur, raporlar: Object.keys(sonRapor)
+            rapor: raporTur, raporlar: Object.keys(sonRapor), sesler: sesKaydi.slice(-12), sunucuSes
         })
     };
     sekme();

@@ -10,6 +10,8 @@
  *                   3. anahtar yoksa, sinir dolduysa ya da model hata verirse masa_kural(): botun verisinden kalip
  *                      cumlelerle cevap (bedava; veri sunucudan cikmaz).
  *                 Yalniz gorus: masa emir veremez, ayar degistiremez; islemleri bot kendi kuraliyla yapar.
+ *  masa_ses():    bir cevap satirini ajanin kendi sesiyle okur (Gemini TTS, GEMINI_API_KEY): erkeklere erkek,
+ *                 kadinlara kadin sesi. Anahtar yoksa ya da kota dolduysa sayfa tarayicinin Turkce sesine doner.
  *
  * Anahtarlar yalniz .env'den okunur; hicbir dosyaya ya da gunluge yazilmaz. index.php'nin binance_public_get()'ini kullanir.
  */
@@ -26,6 +28,17 @@ const MASA_FIYAT = [
 ];
 // Gemini bedava katman modelleri (sirayla denenir; .env MASA_GEMINI_MODEL ile degistirilebilir)
 const MASA_GEMINI = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+// Sesli okuma (Gemini TTS): ajan => [hazir ses, konusma tarzi]. Erkekler: Orus, Algenib, Puck; kadinlar: Kore, Leda, Gacrux.
+const MASA_SES = [
+    'emrah'   => ['Orus', 'Say in Turkish, in a calm, confident adult male voice'],
+    'ismail'  => ['Algenib', 'Say in Turkish, in a slow, deep, wise older man\'s voice'],
+    'tugra'   => ['Puck', 'Say in Turkish, in a cheerful, energetic young boy\'s voice'],
+    'gul'     => ['Kore', 'Say in Turkish, in a warm, clear woman\'s voice, like a news presenter'],
+    'sude'    => ['Leda', 'Say in Turkish, in a lively young woman\'s voice'],
+    'zubeyde' => ['Gacrux', 'Say in Turkish, in a calm, mature woman\'s voice'],
+];
+// Ses modelleri (sirayla denenir; .env MASA_SES_MODEL ile degistirilebilir)
+const MASA_SES_MODEL = ['gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'];
 const MASA_SISTEM = <<<'METIN'
 Sen "Yuvarlak Masa"sın: bir kripto para botunun İstanbul'daki sanal ofisinde çalışan altı kişilik ekip. Herkesin bir görevi var: kendi kaynaklarını izler, raporunu Emrah'a getirir. Botun sahibi masaya Türkçe soru soruyor; ekipten bir ila üç kişi kısa cevap veriyor.
 
@@ -966,4 +979,232 @@ function masa_sor(array $in, string $dizin, array $st, array $ayar): array
     return [['ok' => true, 'satirlar' => $r['satirlar'], 'kaynak' => $kaynak, 'model' => $model,
              'maliyet' => ['usd' => round((float)$r['usd'], 6), 'giris' => (int)$r['giris'], 'cikis' => (int)$r['cikis']],
              'gun' => ['n' => (int)$gun['n'], 'usd' => round((float)$gun['usd'], 4)]], 200];
+}
+
+// ----------------------------------------------------------------------
+// Sesli okuma: Gemini TTS
+// ----------------------------------------------------------------------
+
+/**
+ * Gunluk ses sayaci ve kota molalari (masa_ses_Ymd.json, kilitli).
+ * $is: null okur; ['ok' => true] basarili sesi sayar; ['mola' => [model => bitis_sn]] modeli dinlendirir.
+ */
+function masa_ses_gun(string $dizin, ?array $is = null): array
+{
+    $bos = ['n' => 0, 'mola' => []];
+    if (!is_dir($dizin)) {
+        @mkdir($dizin, 0775, true);
+    }
+    $fp = @fopen($dizin . '/masa_ses_' . masa_saat(time(), 'Ymd') . '.json', 'c+');
+    if (!$fp) {
+        return $bos;
+    }
+    flock($fp, LOCK_EX);
+    $d = json_decode((string)stream_get_contents($fp), true);
+    $d = is_array($d) ? array_merge($bos, $d) : $bos;
+    $d['mola'] = masa_dizi($d['mola']);
+    if ($is !== null) {
+        if (!empty($is['ok'])) {
+            $d['n'] = (int)$d['n'] + 1;
+        }
+        foreach (masa_dizi($is['mola'] ?? null) as $m => $t) {
+            $d['mola'][(string)$m] = (int)$t;
+        }
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, (string)json_encode($d));
+        fflush($fp);
+    }
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    if ($is !== null && mt_rand(1, 30) === 1) {
+        foreach ((array)glob($dizin . '/masa_ses_*.json') as $eski) {
+            if (is_file($eski) && time() - (int)@filemtime($eski) > 8 * 86400) {
+                @unlink($eski);
+            }
+        }
+    }
+    return $d;
+}
+
+/** Cevap JSON'unun icindeki ilk ses parcasi: [bayt, mime] (generateContent inlineData ya da Interactions "audio"). */
+function masa_ses_bul($j, int $derin = 0): ?array
+{
+    if (!is_array($j) || $derin > 12) {
+        return null;
+    }
+    $parca = $j['inlineData'] ?? ($j['inline_data'] ?? null);
+    if (is_array($parca) && isset($parca['data']) && is_string($parca['data'])) {
+        $b = base64_decode($parca['data'], true);
+        if (is_string($b) && $b !== '') {
+            return [$b, (string)($parca['mimeType'] ?? ($parca['mime_type'] ?? ''))];
+        }
+    }
+    if (($j['type'] ?? '') === 'audio' && isset($j['data']) && is_string($j['data'])) {
+        $b = base64_decode($j['data'], true);
+        if (is_string($b) && $b !== '') {
+            return [$b, (string)($j['mime_type'] ?? ($j['mimeType'] ?? ''))];
+        }
+    }
+    foreach ($j as $v) {
+        if (is_array($v) && ($r = masa_ses_bul($v, $derin + 1))) {
+            return $r;
+        }
+    }
+    return null;
+}
+
+/** Ham PCM'i (audio/L16, 16 bit little-endian) WAV yapar; WAV, MP3, OGG oldugu gibi kalir. [bayt, Content-Type] */
+function masa_wav(string $b, string $mime): array
+{
+    $m = strtolower($mime);
+    if (substr($b, 0, 4) === 'RIFF') {
+        return [$b, 'audio/wav'];
+    }
+    if (strpos($m, 'mpeg') !== false || strpos($m, 'mp3') !== false) {
+        return [$b, 'audio/mpeg'];
+    }
+    if (strpos($m, 'ogg') !== false || strpos($m, 'opus') !== false) {
+        return [$b, 'audio/ogg'];
+    }
+    $hz = preg_match('/rate=(\d+)/', $m, $x) ? max(8000, min(96000, (int)$x[1])) : 24000;
+    $kanal = preg_match('/channels=(\d+)/', $m, $x) ? max(1, min(2, (int)$x[1])) : 1;
+    if (strlen($b) % 2) {
+        $b = substr($b, 0, -1);
+    }
+    $n = strlen($b);
+    return ['RIFF' . pack('V', 36 + $n) . 'WAVE' . 'fmt ' . pack('VvvVVvv', 16, 1, $kanal, $hz, $hz * $kanal * 2, $kanal * 2, 16)
+            . 'data' . pack('V', $n) . $b, 'audio/wav'];
+}
+
+/**
+ * Gemini'den tek satirin sesi. Once generateContent (AUDIO), olmazsa ayni modelle Interactions API denenir.
+ * Donus: ['ok', 'veri', 'tur', 'model', 'hata' (yetki|kota|kota_gun|hata), 'not', 'mola' => [model => bitis_sn]]
+ */
+function masa_ses_gemini(string $taban, string $anahtar, array $modeller, string $ses, string $tarz, string $metin, array $mola): array
+{
+    $sonuc = ['ok' => false, 'veri' => '', 'tur' => '', 'model' => '', 'hata' => 'hata', 'not' => '', 'mola' => []];
+    $taban = rtrim($taban, '/');
+    $kota = $gunluk = 0;
+    $denenen = 0;
+    $son = '';
+    foreach ($modeller as $model) {
+        if ((int)($mola[$model] ?? 0) > time()) {
+            $gunluk += (int)$mola[$model] - time() > 600 ? 1 : 0;
+            $kota++;
+            continue;
+        }
+        $denenen++;
+        $istekler = [
+            [$taban . '/v1beta/models/' . rawurlencode($model) . ':generateContent', [
+                'contents'         => [['role' => 'user', 'parts' => [['text' => $tarz . ': ' . $metin]]]],
+                'generationConfig' => ['responseModalities' => ['AUDIO'],
+                                       'speechConfig' => ['voiceConfig' => ['prebuiltVoiceConfig' => ['voiceName' => $ses]]]],
+            ]],
+            [$taban . '/v1beta/interactions', [
+                'model'             => $model,
+                'input'             => [['type' => 'user_input', 'content' => [['type' => 'text', 'text' => $metin,
+                                         'annotations' => [['type' => 'speech_metadata', 'style' => $tarz]]]]]],
+                'response_format'   => ['type' => 'audio'],
+                'generation_config' => ['speech_config' => [['voice' => $ses]]],
+            ]],
+        ];
+        foreach ($istekler as $i => list($url, $govde)) {
+            list($kod, $j, $hata) = masa_istek($url, ['x-goog-api-key: ' . $anahtar], $govde);
+            $e = masa_dizi(is_array($j) ? ($j['error'] ?? null) : null);
+            $ileti = (string)($e['message'] ?? '');
+            if ($kod === 200 && ($a = masa_ses_bul($j))) {
+                list($sonuc['veri'], $sonuc['tur']) = masa_wav($a[0], $a[1]);
+                $sonuc['ok'] = true;
+                $sonuc['model'] = $model;
+                $sonuc['hata'] = '';
+                return $sonuc;
+            }
+            if ($kod === 401 || $kod === 403 || ($kod === 400 && (stripos($ileti, 'api key') !== false || stripos($ileti, 'api_key') !== false))) {
+                $sonuc['hata'] = 'yetki';
+                $sonuc['not'] = 'Gemini anahtarı ses için geçersiz ya da yetkisiz (HTTP ' . $kod . ').';
+                return $sonuc;
+            }
+            if ($kod === 429 || (string)($e['status'] ?? '') === 'RESOURCE_EXHAUSTED') {
+                $gun = stripos((string)json_encode($e), 'PerDay') !== false;
+                // Gunluk kota Pasifik gece yarisi (08:00 UTC) yenilenir; dakikalik kota icin 1 dakika dinlen
+                $sonuc['mola'][$model] = $gun ? (int)(ceil((time() - 8 * 3600 + 1) / 86400) * 86400 + 8 * 3600) : time() + 60;
+                $kota++;
+                $gunluk += $gun ? 1 : 0;
+                continue 2;
+            }
+            $son = $kod === 0
+                ? 'Gemini ses sunucusuna ulaşılamadı' . ($hata !== '' ? ' (' . masa_kes($hata, 80) . ')' : '') . '.'
+                : 'Gemini ses vermedi (HTTP ' . $kod . ($ileti !== '' ? ': ' . masa_kes($ileti, 120) : '') . ').';
+            if ($kod === 200 || $kod >= 500) {
+                continue 2;                          // model calisti ama ses yok ya da sunucu hatasi: siradaki model
+            }
+        }
+    }
+    if ($kota > 0 && $son === '') {
+        $sonuc['hata'] = $gunluk >= count($modeller) ? 'kota_gun' : 'kota';
+        $sonuc['not'] = $sonuc['hata'] === 'kota_gun'
+            ? 'Bugünkü bedava Gemini ses hakkı doldu; tarayıcının Türkçe sesi kullanılıyor.'
+            : 'Gemini ses sınırına takıldı; bir dakika tarayıcının sesi kullanılıyor.';
+        return $sonuc;
+    }
+    $sonuc['not'] = $son !== '' ? $son : 'Gemini ses vermedi.';
+    return $sonuc;
+}
+
+/**
+ * Bir cevap satirini ajanin sesiyle okur. Donus: [veri, http kodu, Content-Type]; Content-Type bossa veri JSON dizisidir.
+ * Hata kodlari: bos, anahtar_yok, gunluk (MASA_SES_GUNLUK doldu), yetki, kota, kota_gun, hata.
+ */
+function masa_ses(array $in, string $dizin, array $ayar): array
+{
+    $kim = (string)($in['kim'] ?? '');
+    $metin = masa_temiz($in['metin'] ?? '', 700);
+    if (!isset(MASA_SES[$kim]) || $metin === '') {
+        return [['ok' => false, 'hata' => 'bos', 'mesaj' => 'Okunacak satır yok.'], 400, ''];
+    }
+    $anahtar = trim((string)($ayar['anahtar'] ?? ''));
+    if ($anahtar === '') {
+        return [['ok' => false, 'hata' => 'anahtar_yok', 'mesaj' => 'Sunucuda Gemini anahtarı yok; tarayıcının Türkçe sesi kullanılıyor.'], 200, ''];
+    }
+    list($ses, $tarz) = MASA_SES[$kim];
+    $kd = $dizin . '/masa_ses';
+    $dosya = $kd . '/' . sha1($ses . "\n" . $tarz . "\n" . $metin) . '.wav';
+    if (is_file($dosya)) {
+        $b = @file_get_contents($dosya);
+        if (is_string($b) && strlen($b) > 44) {
+            @touch($dosya);
+            return [$b, 200, 'audio/wav'];
+        }
+    }
+    $sinir = max(1, (int)($ayar['sinir'] ?? 150));
+    $gun = masa_ses_gun($dizin);
+    if ((int)$gun['n'] >= $sinir) {
+        return [['ok' => false, 'hata' => 'gunluk', 'mesaj' => 'Bugünkü sesli okuma sınırı (' . $sinir . ' satır) doldu; tarayıcının sesi kullanılıyor.'], 200, ''];
+    }
+    $liste = array_values(array_filter(array_map('trim', explode(',', (string)($ayar['model'] ?? '')))));
+    $r = masa_ses_gemini((string)($ayar['url'] ?? 'https://generativelanguage.googleapis.com'), $anahtar, $liste ?: MASA_SES_MODEL,
+                         $ses, $tarz, $metin, masa_dizi($gun['mola']));
+    if ($r['ok'] || $r['mola']) {
+        masa_ses_gun($dizin, ['ok' => $r['ok'], 'mola' => $r['mola']]);
+    }
+    if (!$r['ok']) {
+        return [['ok' => false, 'hata' => $r['hata'], 'mesaj' => $r['not']], 200, ''];
+    }
+    if ($r['tur'] === 'audio/wav') {
+        if (!is_dir($kd)) {
+            @mkdir($kd, 0775, true);
+        }
+        if (@file_put_contents($dosya . '.tmp', $r['veri']) !== false) {
+            @rename($dosya . '.tmp', $dosya);
+        }
+        $hepsi = (array)glob($kd . '/*.wav');
+        if (count($hepsi) > 80) {                    // en eski sesler silinir
+            usort($hepsi, function ($a, $b) { return (int)@filemtime($a) <=> (int)@filemtime($b); });
+            foreach (array_slice($hepsi, 0, count($hepsi) - 80) as $eski) {
+                @unlink($eski);
+            }
+        }
+    }
+    return [$r['veri'], 200, $r['tur']];
 }

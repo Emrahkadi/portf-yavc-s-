@@ -158,8 +158,11 @@ if (strpos($path, '/api/') === 0 || $path === '/metrics') {
 $isWrite = ($method === 'POST' || $method === 'PUT' || $method === 'DELETE'
             || $method === 'PATCH');
 if ($isWrite && strpos($path, '/api/') === 0) {
+    // Sesli okuma (/api/masa/ses) bir cevapta 6 istege cikar: agir islem sayacina girmez ve jetonu yenilemez; yoksa
+    // paneldeki dugmeler (Durdur dahil) 429 alabilir ya da ellerindeki jeton eskiyebilir. Kendi siniri route'unda.
+    $sesIstegi = ($path === '/api/masa/ses');
     // Agir islem limiti (POST/PUT/DELETE/PATCH)
-    if (auth_heavy_check()) {
+    if (!$sesIstegi && auth_heavy_check()) {
         http_response_code(429);
         header('Content-Type: application/json; charset=utf-8');
         header('Retry-After: 300');
@@ -175,7 +178,9 @@ if ($isWrite && strpos($path, '/api/') === 0) {
         exit;
     }
     // Basarili POST sonrasi CSRF token'i yenile (replay korumasi)
-    auth_csrf_rotate();
+    if (!$sesIstegi) {
+        auth_csrf_rotate();
+    }
 }
 
 /**
@@ -1279,6 +1284,51 @@ if ($path === '/api/masa/sor') {
         'sinir'          => (int)env_value('MASA_GUNLUK', '300'),
     ]);
     json_out($cevap, $kod);
+}
+
+// --- /api/masa/ses (POST) - Yuvarlak Masa: cevap satirini ajanin kendi sesiyle okur (Gemini TTS) ---
+// GEMINI_API_KEY (.env) ile: erkeklere erkek, kadinlara kadin sesi, WAV doner. Anahtar yoksa ya da kota dolduysa JSON
+// {ok:false, hata} doner ve sayfa tarayicinin Turkce sesini kullanir. Istege bagli: MASA_SES_MODEL, MASA_SES_GUNLUK (150).
+if ($path === '/api/masa/ses') {
+    if ($method !== 'POST') {
+        json_out(['ok' => false, 'hata' => 'yontem'], 405);
+    }
+    require_once __DIR__ . '/inc/masa.php';
+    $in = json_decode((string)file_get_contents('php://input', false, null, 0, 16384), true);
+    $simdi = microtime(true);                    // oturum basina 10 dakikada en cok 60 satir
+    $izler = [];
+    foreach ((array)($_SESSION['masa_ses_t'] ?? []) as $t) {
+        if (is_numeric($t) && $simdi - (float)$t < 600) {
+            $izler[] = (float)$t;
+        }
+    }
+    if (count($izler) >= 60) {
+        json_out(['ok' => false, 'hata' => 'hizli', 'mesaj' => 'Çok fazla sesli okuma isteği; biraz sonra yeniden dene.'], 429);
+    }
+    $izler[] = $simdi;
+    $_SESSION['masa_ses_t'] = $izler;
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    @set_time_limit(100);
+    list($ses, $kod, $tur) = masa_ses(is_array($in) ? $in : [], dirname(CMD_FILE) . '/cache', [
+        'anahtar' => (string)env_value('GEMINI_API_KEY', ''),
+        'model'   => (string)env_value('MASA_SES_MODEL', ''),
+        'sinir'   => (int)env_value('MASA_SES_GUNLUK', '150'),
+    ]);
+    if ($tur === '' || !is_string($ses)) {
+        json_out(is_array($ses) ? $ses : ['ok' => false, 'hata' => 'hata'], $kod);
+    }
+    while (ob_get_level()) {
+        ob_end_clean();                          // ses zaten sikisik degil; gzip tamponu boyu bozmasin
+    }
+    http_response_code(200);
+    header('Content-Type: ' . $tur);
+    header('Content-Length: ' . strlen($ses));
+    header('Cache-Control: private, no-store');
+    header('X-Content-Type-Options: nosniff');
+    echo $ses;
+    exit;
 }
 
 // --- /api/train (POST) - gecmis grafikten egitimi simdi baslat ---

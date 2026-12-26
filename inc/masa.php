@@ -38,7 +38,7 @@ const MASA_SES = [
     'zubeyde' => ['Gacrux', 'Say in Turkish, in a calm, mature woman\'s voice'],
 ];
 // Ses modelleri (sirayla denenir; .env MASA_SES_MODEL ile degistirilebilir)
-const MASA_SES_MODEL = ['gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'];
+const MASA_SES_MODEL = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts'];
 const MASA_SISTEM = <<<'METIN'
 Sen "Yuvarlak Masa"sın: bir kripto para botunun İstanbul'daki sanal ofisinde çalışan altı kişilik ekip. Herkesin bir görevi var: kendi kaynaklarını izler, raporunu Emrah'a getirir. Botun sahibi masaya Türkçe soru soruyor; ekipten bir ila üç kişi kısa cevap veriyor.
 

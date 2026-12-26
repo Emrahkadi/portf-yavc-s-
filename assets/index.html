@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#050519">
 <link rel="icon" href="/assets/conqueror.svg">
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/lightweight-charts.js"></script>
-<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261225b" defer></script>
+<script nonce="<?= auth_csp_nonce() ?>" src="/assets/app.js?v=20261226h" defer></script>
 <link rel="stylesheet" href="/assets/masa.css?v=20261226g">
 <script nonce="<?= auth_csp_nonce() ?>" src="/assets/masa-ilk.js?v=20261226g"></script>
 <script type="module" nonce="<?= auth_csp_nonce() ?>" src="/assets/masa.js?v=20261226g"></script>
@@ -71,6 +71,13 @@
         letter-spacing: .3px;
     }
     .badge.stopped { background: #4a5568; color: #cbd5e0; }
+    .badge.dead { background: var(--red); color: #fff; }
+    .bot-durdu {
+        margin: 0 0 14px; padding: 11px 14px; border-radius: 12px;
+        background: rgba(255,95,86,.14); border: 1px solid rgba(255,95,86,.6);
+        color: #ffd6d3; font-size: 13px; font-weight: 600; line-height: 1.45;
+    }
+    .bot-durdu[hidden] { display: none; }
     .mode { background: var(--blue); color: white; }
     .mode-live { background: var(--red); color: white; }
     .mode-paper { background: var(--amber); color: white; }
@@ -366,6 +373,8 @@
         <a href="/logout.php" class="btn btn-outline" style="text-decoration:none">⎋ Çıkış</a>
     </div>
 </div>
+
+<div class="bot-durdu" id="botDurdu" role="alert" hidden></div>
 
 <div class="grid cards">
     <div class="card">

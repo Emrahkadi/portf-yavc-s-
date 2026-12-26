@@ -840,6 +840,33 @@ function srvDate(iso) {
     return isNaN(d.getTime()) ? null : d;
 }
 
+// Bot durumu birkac saniyede bir yazar; 55. dakikadaki planli devir 1 dakikadan
+// kisa surer. 3 dakikadir yeni durum yoksa bot calismiyordur. Sure sunucu
+// saatine (server_time) gore olculur, tarayicinin saati yanlis olsa da dogru cikar.
+const BOT_SESSIZ_SN = 180;
+function botSessizSn(d) {
+    const t = srvDate(d && d.updated_at);
+    const simdi = Number(d && d.server_time) * 1000;
+    if (!t || !(simdi > 0)) return null;
+    const sn = Math.round((simdi - t.getTime()) / 1000);
+    return sn > BOT_SESSIZ_SN ? sn : null;
+}
+function sessizMetni(sn) {
+    if (sn < 3600) return Math.max(1, Math.round(sn / 60)) + ' dakikadır';
+    if (sn < 2 * 86400) return Math.round(sn / 3600) + ' saattir';
+    return Math.round(sn / 86400) + ' gündür';
+}
+function botDurduYaz(sn, d) {
+    const el = document.getElementById('botDurdu');
+    if (!el) return;
+    if (sn === null) { el.hidden = true; return; }
+    const t = srvDate(d.updated_at), p2 = n => String(n).padStart(2, '0');
+    el.textContent = '⚠ Bot ' + sessizMetni(sn) + ' çalışmıyor (son haber '
+        + p2(t.getDate()) + '.' + p2(t.getMonth() + 1) + ' ' + p2(t.getHours()) + ':' + p2(t.getMinutes())
+        + '). Bu sürede yeni işlem açılmaz. Sunucu her 5 dakikada bir yeniden başlatmayı dener.';
+    el.hidden = false;
+}
+
 // Sadece "HH:MM:SS" olan sunucu (UTC) saatini yerel saate cevir.
 function srvClock(v) {
     const s = String(v || '');
@@ -1618,6 +1645,14 @@ async function update() {
         else if (d.running) statusText = 'Calisiyor';
         st.textContent = statusText;
         st.className = 'badge' + (d.running && !d.paused ? '' : ' stopped');
+        // Bot birkac saniyede bir durum yazar. Yazmayi biraktiysa bot olmus ya da
+        // baslatilamiyordur: 2026-12-25'te bot 29 saat durdu, panel "Calisiyor" gosterdi.
+        const sessiz = botSessizSn(d);
+        if (sessiz !== null) {
+            st.textContent = 'Çalışmıyor';
+            st.className = 'badge dead';
+        }
+        botDurduYaz(sessiz, d);
 
         // Fiyat (grafikte secilen coinin)
         const dcaSt = dcaOn(d) ? d.dca : null;

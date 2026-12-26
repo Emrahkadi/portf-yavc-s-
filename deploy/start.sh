@@ -49,8 +49,52 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true
 }
 
+# --- Telegram uyarisi ---
+# 2026-12-25'te sunucudan Python kaldirilinca bot 29 saat kimse fark etmeden durdu.
+# Bot baslatilamazsa ya da uzun sure sessiz kaldiysa Telegram'a yazilir (en fazla
+# 3 saatte bir); bot yeniden saglikli calisinca bir kez "duzeldi" mesaji gider.
+# Token .env'den okunur, kayda yazilmaz.
+TG_DAMGA="$PUBLIC_DIR/data/.tg_uyari"
+tg_yaz() {
+    local env_file tok chat
+    for env_file in "$PUBLIC_DIR/.env" "$CODE_DIR/.env"; do
+        [ -f "$env_file" ] && break
+    done
+    tok=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$env_file" 2>/dev/null | head -1 | tr -d "\"' \r")
+    chat=$(sed -n 's/^TELEGRAM_CHAT_ID=//p' "$env_file" 2>/dev/null | head -1 | tr -d "\"' \r")
+    if [ -z "$tok" ] || [ -z "$chat" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    curl -sf -m 15 -o /dev/null "https://api.telegram.org/bot$tok/sendMessage" \
+        --data-urlencode "chat_id=$chat" --data-urlencode "text=$1"
+}
+saat_tr() {
+    TZ=UTC-3 date '+%d.%m %H:%M'    # Istanbul saati (UTC+3), tz verisi gerekmez
+}
+tg_uyari() {
+    local simdi son
+    simdi=$(date +%s)
+    son=$(cat "$TG_DAMGA" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$son" ] && [ $((simdi - son)) -lt 10800 ]; then
+        return 0
+    fi
+    if tg_yaz "$1"; then
+        echo "$simdi" > "$TG_DAMGA" 2>/dev/null || true
+        log "Telegram uyarisi gonderildi"
+    else
+        log "Telegram uyarisi gonderilemedi (token/chat id ya da curl yok)"
+    fi
+}
+tg_duzeldi() {
+    [ -f "$TG_DAMGA" ] || return 0
+    rm -f "$TG_DAMGA" 2>/dev/null || true
+    if tg_yaz "✅ Bot yeniden çalışıyor ($(saat_tr) İstanbul)."; then
+        log "Telegram: bot duzeldi mesaji gonderildi"
+    fi
+}
+
 # Script versiyonu - deploy'un gerceklesip gerceklesmedigini anlamak icin
-SCRIPT_VERSION="v9-python-arama-20261226"
+SCRIPT_VERSION="v10-telegram-uyari-20261226"
 
 log "=== Kontrol ($SCRIPT_VERSION) ==="
 log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
@@ -58,6 +102,7 @@ log "Script yolu: $0 | Kod: $CODE_DIR | PID: $(date +%s)"
 # --- Kod kontrolu ---
 if [ ! -f "$CODE_DIR/run_bot.py" ]; then
     log "HATA: $CODE_DIR/run_bot.py bulunamadi - Git dagitimi yapilmali"
+    tg_uyari "⚠️ Bot çalışmıyor: sunucuda bot kodu bulunamadı (app/run_bot.py). Yeni işlem açılmıyor. ($(saat_tr) İstanbul)"
     exit 1
 fi
 
@@ -99,6 +144,7 @@ if [ -z "$PY" ]; then
     log "HATA: Python bulunamadi (PATH=$PATH)"
     log "Adaylar: $(ls -d /opt/alt/python* /usr/local/bin/python* /usr/bin/python* /usr/libexec/platform-python* /opt/python* "$HOME"/.local/bin/python* 2>&1 | tr '\n' ' ' | cut -c1-700)"
     log "Sistem: $(uname -srm 2>&1) | $(grep -h '^PRETTY_NAME=' /etc/os-release 2>/dev/null)"
+    tg_uyari "⚠️ Bot çalışmıyor: sunucuda Python bulunamadı, bot başlatılamıyor. Yeni işlem açılmıyor. Ayrıntı: logs/start.log ($(saat_tr) İstanbul)"
     exit 1
 fi
 log "Python: $PY ($("$PY" -V 2>&1))"
@@ -167,6 +213,7 @@ if [ "$BOT_RUNNING" = "1" ]; then
         AGE=$((NOW - MTIME))
         if [ "$AGE" -lt 300 ]; then
             log "Bot calisiyor ve heartbeat taze (${AGE}s) - cikis"
+            tg_duzeldi
             exit 0
         fi
         log "Bot var ama heartbeat bayat (${AGE}s) - yeniden baslatiliyor"
@@ -203,6 +250,16 @@ for pid_dir in /proc/[0-9]*; do
             ;;
     esac
 done
+
+# --- Uzun sessizlik: onceki baslatmalar da tutmadiysa haber ver ---
+# Planli devirde ve tek bir cokmede bot 5 dakikadan kisa sessiz kalir; 15 dakikayi
+# gectiyse bot bir suredir calismiyordu demektir.
+SON_YAZIM=$(stat -c %Y "$HEARTBEAT_FILE" 2>/dev/null || stat -c %Y "$STATE_FILE" 2>/dev/null || echo 0)
+SESSIZ=$(( $(date +%s) - SON_YAZIM ))
+if [ "$SON_YAZIM" -gt 0 ] && [ "$SESSIZ" -gt 900 ]; then
+    log "Bot $((SESSIZ / 60)) dakikadir sessizdi"
+    tg_uyari "⚠️ Bot $((SESSIZ / 60)) dakikadır çalışmıyordu; şimdi yeniden başlatılıyor. Bu sürede yeni işlem açılmadı. ($(saat_tr) İstanbul)"
+fi
 
 # --- Sentinel dosyasini temizle ---
 rm -f "$PUBLIC_DIR/data/.restart" 2>/dev/null || true
@@ -287,4 +344,5 @@ done
 log "UYARI: state dosyasi 40 saniyede olusmadi"
 log "HATA: bot baslatilamiyor - logs/live_output.txt bak"
 tail -15 "$PUBLIC_DIR/logs/live_output.txt" >> "$LOG" 2>/dev/null || true
+tg_uyari "⚠️ Bot başlatılamadı (40 saniyede durum dosyası oluşmadı). Yeni işlem açılmıyor. Ayrıntı: logs/live_output.txt ($(saat_tr) İstanbul)"
 exit 1

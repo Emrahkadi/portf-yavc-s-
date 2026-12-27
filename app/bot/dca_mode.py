@@ -13,18 +13,19 @@ Kural (coin basina; hesap ve bakiye ortak):
     (2026-12-26 kullanicinin istegiyle 35/65'ten 40/60'a: daha sik islem.
     Gercek kodla 16 pencere: kotu/tipik/iyi 89/109/188$, ortalama 129$ (35/65:
     91/104/175$, 122$); en kotu dusus %46 (35/65: %27), gunde 3,9 kapanan islem.)
-    Tutar = max(Binance'in en kucuk emri, bakiye / 12).
-    (2026-12-27 kullanici onayiyla bakiye/18'den bakiye/12'ye, toplam sinir 1 kattan
-    1,5 kata. Gercek kodla 16 pencere: kotu/tipik/iyi 85/107/232$, ortalama 156,5$
-    (once 89/109/188$, 129$); zararli pencere %25 (once %12), tipik dusus %34
-    (once %23), en kotu %48 (once %46); en buyuk pozisyon bakiyenin 2,25 kati.)
+    Tutar = max(Binance'in en kucuk emri, bakiye / 7,2).
+    (2026-12-27 kullanici onayiyla once bakiye/18'den bakiye/12'ye ve toplam sinir 1 kattan
+    1,5 kata; ayni gun kullanicinin secimiyle bakiye/7,2 ve 2,5 kat, Binance kaldiraci 5x.
+    Gercek kodla 16 pencere, tasfiye dahil: kotu/tipik/iyi 61/96/457$, ortalama 184$
+    (1,5 katta 85/107/232$, 156,5$); zararli pencere %38, tipik dusus %54, en kotu %72;
+    tasfiye olmadi; en buyuk pozisyon bakiyenin 4,8 kati.)
   - Ek emir: ILK fiyattan her %4 ters gidiste ayni tutar, en fazla 5 kez.
     Borsada bekleyen limit emirdir.
   - Kar: ortalama maliyetin %2 ilerisinde hepsi kapanir (borsada bekleyen
     reduceOnly limit emir).
   - Trend ters donerse islem piyasa emriyle kapanir. Yonsuz kalirsa yeni islem
     acilmaz, acik islem devam eder.
-  - Toplam pozisyon bakiyenin 1,5 katini asacaksa yeni emir (ilk ya da ek) verilmez.
+  - Toplam pozisyon bakiyenin 2,5 katini asacaksa yeni emir (ilk ya da ek) verilmez.
   - Acil stop: ilk fiyattan %50 uzakta borsada durur. Bot ya da sunucu olurse
     diye; testte sonucu degistirmedi (%25-40 ise belirgin kotulestirdi).
 
@@ -139,7 +140,7 @@ class DcaBot:
 
     def __init__(self, broker, symbols, db=None, notify=None, record_trade=None,
                  rsi_low=40.0, rsi_high=60.0, extra_orders=5, step_pct=4.0, tp_pct=2.0,
-                 divisor=12.0, max_exposure=1.5, stop_pct=50.0, min_equity=15.0,
+                 divisor=7.2, max_exposure=2.5, stop_pct=50.0, min_equity=15.0,
                  taker=0.0005, maker=0.0002, feed=None):
         self.br = broker
         self.symbols = list(symbols)
@@ -292,6 +293,11 @@ class DcaBot:
                 self.record_trade(trade)
             except Exception:
                 pass
+
+    def _leverage(self):
+        """Binance'te yeni islemlere verilen kaldirac (panel icin); bilinmiyorsa None."""
+        lev = getattr(self.br, 'leverage', None)
+        return lev if isinstance(lev, (int, float)) and not isinstance(lev, bool) else None
 
     def _qty(self, sym, usd, price, pad):
         """usd tutarinin adima yuvarlanmis miktari; Binance'in en kucuk emrinden kucuk olmaz."""
@@ -924,7 +930,7 @@ class DcaBot:
             coins.append(row)
         return {'enabled': True, 'coins': coins, 'equity': round(self.equity, 2),
                 'total_notional': round(self.total_notional(), 2),
-                'cap_usd': round(self.cap * self.equity, 2), 'cap': self.cap,
+                'cap_usd': round(self.cap * self.equity, 2), 'cap': self.cap, 'leverage': self._leverage(),
                 'unrealized': round(self.unrealized(), 3), 'open_pnl': round(self.unrealized(True), 3),
                 'pnl_total': round(self.pnl_total, 4),
                 'closed_total': self.closed_total, 'won_total': self.won_total,

@@ -248,18 +248,22 @@ class Config:
     DCA_TAKE_PROFIT_PCT = float(os.getenv("DCA_TAKE_PROFIT_PCT", "2"))
     # Bir emrin tutari = bakiye / DCA_DIVISOR (Binance'in en kucuk emrinden kucuk olmaz)
     # Tum pozisyonlarin toplami bakiyenin DCA_MAX_EXPOSURE katini asacaksa yeni emir verilmez.
-    # 2026-12-27 kullanici onayiyla bakiye/18 ve 1 kattan bakiye/12 ve 1,5 kata
-    # (gercek kodla 16 pencere: kotu/tipik/iyi 85/107/232$, ortalama 156,5$ (eski 89/109/188$,
-    # 129$); zararli pencere %25 (eski %12), tipik dusus %34 (eski %23), en kotu %48 (eski %46)).
-    # Geri almak icin sunucu .env: DCA_DIVISOR=18 ve DCA_MAX_EXPOSURE=1.0
-    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "12"))
-    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "1.5"))
+    # 2026-12-27 kullanici onayiyla once bakiye/18 ve 1 kattan bakiye/12 ve 1,5 kata, ayni gun
+    # kullanicinin secimiyle bakiye/7,2 ve 2,5 kata (Binance kaldiraci 5x, asagida).
+    # Gercek kodla 16 pencere, Binance tasfiyesi dahil: kotu/tipik/iyi 61/96/457$, ortalama 184$
+    # (1,5 katta 85/107/232$, 156,5$); zararli pencere %38 (1,5 katta %25), tipik dusus %54,
+    # en kotu %72; tasfiye hic olmadi. Tam 5 kat (bakiye/3,6) 16 pencerenin 7'sinde hesabi sifirladi.
+    # Geri almak icin sunucu .env: DCA_DIVISOR=12, DCA_MAX_EXPOSURE=1.5, DCA_LEVERAGE=3
+    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "7.2"))
+    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "2.5"))
     # Acil stop ilk fiyattan bu kadar uzakta borsada durur (bot/sunucu olurse diye).
     # Testte %25-40 sonucu belirgin kotulestirdi, %50 degistirmedi.
     DCA_STOP_PCT = float(os.getenv("DCA_STOP_PCT", "50"))
     DCA_MIN_EQUITY = float(os.getenv("DCA_MIN_EQUITY", "15"))
-    # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez.
-    DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "3"))
+    # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez. 2026-12-27
+    # kullanici onayiyla 3x'ten 5x'e: toplam pozisyon bakiyenin 2,5 katina cikabildigi icin
+    # teminat yetsin. Coin basina yeni islemin ilk emrinden once ayarlanir; acik islemler eski ayarla biter.
+    DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "5"))
     # Yuvarlak masa (bot/council.py) giris kararini her zaman verir. Bu anahtar yalniz
     # haber/forum toplayicisini (bot/market_feed.py) kapatir; islemleri etkilemez.
     COUNCIL_FEED_ENABLED = os.getenv("COUNCIL_FEED_ENABLED", "true").strip().lower() == "true"

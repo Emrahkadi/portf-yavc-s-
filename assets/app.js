@@ -1558,7 +1558,7 @@ async function trainNow(arg, btn) {
 // Bakiyenin kati: 1 -> "1", 1.5 -> "1,5"
 function katYazi(c) {
     const n = Number(c);
-    return n > 0 ? String(Math.round(n * 100) / 100).replace('.', ',') : '1,5';
+    return n > 0 ? String(Math.round(n * 100) / 100).replace('.', ',') : '2,5';
 }
 
 function fmt(n, decimals) {
@@ -2140,7 +2140,8 @@ async function update() {
                 lastFuturesBalance = bal;
                 const trd = d.trend || {};
                 const levTxt = dcaSt
-                    ? 'en fazla bakiye × ' + katYazi(dcaSt.cap)
+                    ? 'en fazla bakiye × ' + katYazi(dcaSt.cap) +
+                        (dcaSt.leverage ? ' <span class="muted">(Binance ' + Number(dcaSt.leverage) + 'x)</span>' : '')
                     : ((trd.enabled && trd.exposure)
                         ? 'bakiye × ' + Number(trd.exposure) + ' <span class="muted">(Binance ' + fmt(fu.leverage, 0) + 'x)</span>'
                         : fmt(fu.leverage, 0) + 'x');

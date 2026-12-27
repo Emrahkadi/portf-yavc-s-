@@ -2697,7 +2697,8 @@ async function loadFuturesSymbols() {
                   aff + '/' + visible.length + ' coin uygun'
                 : visible.length + ' coin listelendi';
             if (dcaOn(window.__lastState)) {
-                msg.textContent = 'DCA botu çalışırken bu coin ve kaldıraç seçimi kullanılmaz: 6 coinde işlem yapar, ' +
+                const nCoin = (((window.__lastState || {}).dca || {}).coins || []).length || 7;
+                msg.textContent = 'DCA botu çalışırken bu coin ve kaldıraç seçimi kullanılmaz: ' + nCoin + ' coinde işlem yapar, ' +
                     'toplam pozisyon en fazla bakiyenin ' + katYazi((window.__lastState.dca || {}).cap) + ' katı olur.';
             }
             msg.style.color = '#8b98a9';

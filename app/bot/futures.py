@@ -60,11 +60,21 @@ class FuturesExchange:
                 log.warning("[FUTURES] GERCEK KALDIRACLI HESAP - dikkatli!")
 
             self.exchange.load_markets()
-            if not self.set_leverage(self.leverage):
-                # Acik isolated pozisyonda kaldirac dusurulemez (-4161): gercek
-                # degeri pozisyondan oku (panel/log yanlis kaldirac gostermesin)
+            if self._dca_owned():
+                # Bu coin DCA botunun: teminati (cross) ve kaldiraci DcaBroker.prepare() kurar.
+                # Burada LEVERAGE/MARGIN_MODE'a (3x, isolated) cekmek her yeniden baslamada
+                # acik DCA isleminin kaldiracini degistirirdi.
+                self.margin_mode = 'cross'
+                self.leverage = int(getattr(Config, 'DCA_LEVERAGE', self.leverage) or self.leverage)
                 self._sync_leverage_from_position()
-            self.set_margin_mode(self.margin_mode)
+                log.info("[FUTURES] {0} DCA botunun coini: kaldirac ve teminat DCA'ya birakildi".format(
+                    self.symbol))
+            else:
+                if not self.set_leverage(self.leverage):
+                    # Acik isolated pozisyonda kaldirac dusurulemez (-4161): gercek
+                    # degeri pozisyondan oku (panel/log yanlis kaldirac gostermesin)
+                    self._sync_leverage_from_position()
+                self.set_margin_mode(self.margin_mode)
 
             log.info("[FUTURES] Baglandi: {0} | kaldirac {1}x | {2}".format(
                 self.symbol, self.leverage, self.margin_mode))
@@ -76,6 +86,14 @@ class FuturesExchange:
         except Exception as e:
             log.error("[FUTURES] Baglanti hatasi: {0}".format(e))
             raise
+
+    def _dca_owned(self):
+        """DCA modu acikken bu sembol DCA botunun listesindeyse True."""
+        try:
+            return (getattr(Config, 'DCA_ENABLED', False) is True
+                    and self.symbol in list(getattr(Config, 'DCA_SYMBOLS', None) or []))
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------
     def set_leverage(self, leverage, cap=None):

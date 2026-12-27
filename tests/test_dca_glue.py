@@ -93,7 +93,7 @@ class TestSwitch(Base):
                               'C.DCA_STEP_PCT, C.DCA_TAKE_PROFIT_PCT, C.DCA_DIVISOR, C.DCA_MAX_EXPOSURE, '
                               'C.DCA_STOP_PCT, C.DCA_LEVERAGE]))'], cwd=APP, env=env, capture_output=True, text=True, timeout=60).stdout
         self.assertEqual(json.loads(out.strip().splitlines()[-1]), [
-            True, ['{0}/USDT:USDT'.format(c) for c in ('SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'AVAX')],
+            True, ['{0}/USDT:USDT'.format(c) for c in ('SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'AVAX', 'ETH')],
             40, 60, 5, 4, 2, 7.2, 2.5, 50, 5])
 
     def test_only_for_real_futures_account(self):

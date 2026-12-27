@@ -236,8 +236,12 @@ class Config:
     # BAKILMAZ: 1 saatlik trend kurali yeni islem acmaz, ondan kalan pozisyonlar
     # kendi stopuyla kapanana kadar yonetilir. Eski kurala donus: DCA_ENABLED=false
     DCA_ENABLED = os.getenv("DCA_ENABLED", "true").strip().lower() == "true"
+    # 2026-12-28 kullanici onayiyla ETH 7. coin (Binance'te en kucuk emri 20$; emirleri 20$ olur).
+    # Gercek kodla 16 pencere, tasfiye dahil, pencere 1-15: kotu/tipik/iyi 69/123/268$
+    # (6 coinle 61/94/257$); zararli pencere 6/15 (ayni), en kotu dusus %73 (%72);
+    # 16 pencerenin 11'inde, son 6'sinin hepsinde 6 coinden iyi. Geri almak: DCA_SYMBOLS=SOL,BNB,XRP,DOGE,ADA,AVAX
     DCA_SYMBOLS = [normalize_futures_symbol(s) for s in
-                   os.getenv("DCA_SYMBOLS", "SOL,BNB,XRP,DOGE,ADA,AVAX").split(",") if s.strip()]
+                   os.getenv("DCA_SYMBOLS", "SOL,BNB,XRP,DOGE,ADA,AVAX,ETH").split(",") if s.strip()]
     # Giris esigi: yukari trendde RSI bunun altina inince LONG, asagi trendde
     # ustune cikinca SHORT. 2026-12-26 kullanici onayiyla 35/65'ten 40/60'a
     # (daha sik islem; testte en kotu dusus %27'den %46'ya cikti).

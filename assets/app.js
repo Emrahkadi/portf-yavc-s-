@@ -1558,7 +1558,7 @@ async function trainNow(arg, btn) {
 // Bakiyenin kati: 1 -> "1", 1.5 -> "1,5"
 function katYazi(c) {
     const n = Number(c);
-    return n > 0 ? String(Math.round(n * 100) / 100).replace('.', ',') : '2,5';
+    return n > 0 ? String(Math.round(n * 100) / 100).replace('.', ',') : '3';
 }
 
 function fmt(n, decimals) {

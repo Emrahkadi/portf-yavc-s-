@@ -366,8 +366,8 @@ function masa_baglam(array $st, array $piyasa): string
             . ' yukarı, en az −' . $oy . ' aşağı, arası yönsüz); yalnız o yönde işlem açar. '
             . '15 dakikalık RSI ' . masa_sayi($r['rsi_low'] ?? 35, 1) . ' altına inince LONG, ' . masa_sayi($r['rsi_high'] ?? 65, 1) . ' üstüne çıkınca SHORT açar. '
             . 'Fiyat ters giderse her %' . masa_sayi($r['step_pct'] ?? 4, 1) . "'te bir ek emir (en çok " . (int)($r['extra'] ?? 5) . ' ek). '
-            . 'Ortalamanın %' . masa_sayi($r['tp_pct'] ?? 2, 1) . ' kârında ya da trend dönünce kapatır. Emir büyüklüğü bakiye/' . masa_sayi($r['divisor'] ?? 7.2, 1)
-            . '; toplam pozisyon bakiyenin ' . masa_sayi($dca['cap'] ?? 2.5, 2) . ' katını aşmaz; fiyat ilk girişten %' . masa_sayi($r['stop_pct'] ?? 50, 0)
+            . 'Ortalamanın %' . masa_sayi($r['tp_pct'] ?? 2, 1) . ' kârında ya da trend dönünce kapatır. Emir büyüklüğü bakiye/' . masa_sayi($r['divisor'] ?? 6, 1)
+            . '; toplam pozisyon bakiyenin ' . masa_sayi($dca['cap'] ?? 3, 2) . ' katını aşmaz; fiyat ilk girişten %' . masa_sayi($r['stop_pct'] ?? 50, 0)
             . ' ters giderse acil stop borsada kapatır.'
             . (!empty($dca['leverage']) ? ' Binance kaldıracı ' . (int)$dca['leverage'] . 'x.' : '');
     }

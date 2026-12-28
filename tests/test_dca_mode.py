@@ -217,7 +217,7 @@ class Base(unittest.TestCase):
 
     def new(self, **kw):
         # Mekanik testleri eski boyutla (bakiye/18, sinir 1 kat): sayilar ona gore elle hesaplandi.
-        # Canli boyut (bakiye/7,2, sinir 2,5 kat) TestLiveSize'da.
+        # Canli boyut (bakiye/6, sinir 3 kat) TestLiveSize'da.
         kw.setdefault('divisor', 18.0)
         kw.setdefault('max_exposure', 1.0)
         return DcaBot(self.ex, self.coins, db=self.db, notify=self.sent.append, **kw)
@@ -617,7 +617,7 @@ class TestCap(Base):
 
 
 class TestLiveSize(Base):
-    """Canli boyut, 2026-12-27 kullanici secimi: emir bakiye/7,2, toplam sinir bakiyenin 2,5 kati."""
+    """Canli boyut, 2026-12-28 kullanici secimi: emir bakiye/6, toplam sinir bakiyenin 3 kati."""
     coins = [SOL, XRP, DOGE]
 
     def live(self):
@@ -632,33 +632,33 @@ class TestLiveSize(Base):
 
     def test_defaults(self):
         b = self.live()
-        self.assertEqual((b.divisor, b.cap), (7.2, 2.5))
+        self.assertEqual((b.divisor, b.cap), (6.0, 3.0))
 
-    def test_first_order_is_balance_over_7_2(self):
+    def test_first_order_is_balance_over_6(self):
         self.bot = self.live()
         self.ex.k15[SOL] = DIP15
-        self.step()                                       # 91 / 7,2 = 12,6$ -> 0.13 @ 100
-        self.assertEqual(self.markets(), [('market', SOL, 'buy', 0.13, False)])
-        self.assertEqual([(o['px'], o['amount']) for o in self.ex.open(SOL, False)], [(96.0, 0.14)])   # 13$ @ 96
+        self.step()                                       # 91 / 6 = 15,2$ -> 0.15 @ 100
+        self.assertEqual(self.markets(), [('market', SOL, 'buy', 0.15, False)])
+        self.assertEqual([(o['px'], o['amount']) for o in self.ex.open(SOL, False)], [(96.0, 0.16)])   # 15,2$ @ 96
         st = self.bot.status()
-        self.assertEqual((st['cap'], st['cap_usd'], st['rule']['divisor'], st['leverage']), (2.5, 227.5, 7.2, None))   # 2,5 x 91
+        self.assertEqual((st['cap'], st['cap_usd'], st['rule']['divisor'], st['leverage']), (3.0, 273.0, 6.0, None))   # 3 x 91
 
-    def test_entry_allowed_above_balance_below_2_5x(self):
+    def test_entry_allowed_above_2_5x_below_3x(self):
         self.bot = self.live()
-        self.other(2.0)
+        self.other(2.5)
         self.ex.k15[SOL] = DIP15
-        self.step()                                       # 200 + 13 <= 227,5
-        self.assertEqual(self.markets(), [('market', SOL, 'buy', 0.13, False)])
+        self.step()                                       # 250 + 15,2 <= 273
+        self.assertEqual(self.markets(), [('market', SOL, 'buy', 0.15, False)])
 
-    def test_entry_blocked_at_2_5x(self):
+    def test_entry_blocked_at_3x(self):
         self.bot = self.live()
-        self.other(2.2)
+        self.other(2.6)
         self.ex.k15[SOL] = DIP15
-        self.step()                                       # 220 + 13 > 227,5
+        self.step()                                       # 260 + 15,2 > 273
         self.assertEqual(self.markets(), [])
         self.assertIn('Toplam', self.bot.why[SOL])
 
-    def test_position_and_pending_never_exceed_2_5x(self):
+    def test_position_and_pending_never_exceed_3x(self):
         self.bot = self.live()
         rnd = random.Random(3)
         for i in range(300):
@@ -668,7 +668,10 @@ class TestLiveSize(Base):
             self.step(M15 / 1000)
             self.step(20)
             pos = sum(abs(q) * self.ex.px[c] for c, q in self.ex.q.items())
-            self.assertLessEqual(pos + self.pending(), self.ex.equity() * 2.5 + 1.0)
+            # Fiyat acik pozisyonlarin aleyhine giderse bakiye duser ve pozisyonlar TEK BASINA sinirin
+            # ustune cikabilir (bu tohumda 133. turda ~3$): o zaman bot yeni emir koymamali.
+            # Botun KENDI emirleri (ilk emir + bekleyen ek emirler) siniri asmamali.
+            self.assertLessEqual(pos + self.pending(), max(pos, self.ex.equity() * 3.0) + 1.0)
         self.assertGreater(len(self.db.trades), 30)
 
 

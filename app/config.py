@@ -253,19 +253,21 @@ class Config:
     # Bir emrin tutari = bakiye / DCA_DIVISOR (Binance'in en kucuk emrinden kucuk olmaz)
     # Tum pozisyonlarin toplami bakiyenin DCA_MAX_EXPOSURE katini asacaksa yeni emir verilmez.
     # 2026-12-27 kullanici onayiyla once bakiye/18 ve 1 kattan bakiye/12 ve 1,5 kata, ayni gun
-    # kullanicinin secimiyle bakiye/7,2 ve 2,5 kata (Binance kaldiraci 5x, asagida).
-    # Gercek kodla 16 pencere, Binance tasfiyesi dahil: kotu/tipik/iyi 61/96/457$, ortalama 184$
-    # (1,5 katta 85/107/232$, 156,5$); zararli pencere %38 (1,5 katta %25), tipik dusus %54,
-    # en kotu %72; tasfiye hic olmadi. Tam 5 kat (bakiye/3,6) 16 pencerenin 7'sinde hesabi sifirladi.
-    # Geri almak icin sunucu .env: DCA_DIVISOR=12, DCA_MAX_EXPOSURE=1.5, DCA_LEVERAGE=3
-    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "7.2"))
-    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "2.5"))
+    # kullanicinin secimiyle bakiye/7,2 ve 2,5 kata (Binance kaldiraci 5x, asagida); 2026-12-28
+    # kullanicinin secimiyle ("daha riskli") bakiye/6 ve 3 kata.
+    # Gercek kodla 7 coin (ETH dahil), 16 pencere, Binance tasfiyesi dahil: kotu/tipik/iyi
+    # 49/121/619$, ortalama 235$ (2,5 katta 70/125/443$, 210,5$); zararli pencere 6/16 (ayni),
+    # tipik dusus %61, en kotu %83 (2,5 katta %73); tasfiye olmadi. 30 gunluk donemlerin %3,6'sinda
+    # bakiye yariya indi (2,5 katta %1). 3,6 kat 16 pencerenin 2'sinde, 5 kat 7'sinde hesabi sifirladi.
+    # Geri almak icin sunucu .env: DCA_DIVISOR=7.2, DCA_MAX_EXPOSURE=2.5
+    DCA_DIVISOR = float(os.getenv("DCA_DIVISOR", "6"))
+    DCA_MAX_EXPOSURE = float(os.getenv("DCA_MAX_EXPOSURE", "3"))
     # Acil stop ilk fiyattan bu kadar uzakta borsada durur (bot/sunucu olurse diye).
     # Testte %25-40 sonucu belirgin kotulestirdi, %50 degistirmedi.
     DCA_STOP_PCT = float(os.getenv("DCA_STOP_PCT", "50"))
     DCA_MIN_EQUITY = float(os.getenv("DCA_MIN_EQUITY", "15"))
     # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez. 2026-12-27
-    # kullanici onayiyla 3x'ten 5x'e: toplam pozisyon bakiyenin 2,5 katina cikabildigi icin
+    # kullanici onayiyla 3x'ten 5x'e: toplam pozisyon bakiyenin 3 katina (once 2,5) cikabildigi icin
     # teminat yetsin. Coin basina yeni islemin ilk emrinden once ayarlanir; acik islemler eski ayarla biter.
     DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "5"))
     # Yuvarlak masa (bot/council.py) giris kararini her zaman verir. Bu anahtar yalniz

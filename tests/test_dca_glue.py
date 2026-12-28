@@ -94,7 +94,7 @@ class TestSwitch(Base):
                               'C.DCA_STOP_PCT, C.DCA_LEVERAGE]))'], cwd=APP, env=env, capture_output=True, text=True, timeout=60).stdout
         self.assertEqual(json.loads(out.strip().splitlines()[-1]), [
             True, ['{0}/USDT:USDT'.format(c) for c in ('SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'AVAX', 'ETH')],
-            40, 60, 5, 4, 2, 7.2, 2.5, 50, 5])
+            40, 60, 5, 4, 2, 6.0, 3.0, 50, 5])
 
     def test_only_for_real_futures_account(self):
         self.assertTrue(self.bot._dca_enabled())
@@ -110,9 +110,9 @@ class TestSwitch(Base):
         with patch.object(run_bot.Config, 'DCA_TAKE_PROFIT_PCT', 3.0):
             dca = self.bot._get_dca()
         self.assertEqual(dca.status()['rule'], {'rsi_low': 40.0, 'rsi_high': 60.0, 'extra': 5, 'step_pct': 4.0,
-                                                'tp_pct': 3.0, 'divisor': 7.2, 'stop_pct': 50.0,
+                                                'tp_pct': 3.0, 'divisor': 6.0, 'stop_pct': 50.0,
                                                 'min_votes': 1})
-        self.assertEqual((dca.status()['cap'], dca.status()['leverage'], dca.br.leverage), (2.5, 5, 5))
+        self.assertEqual((dca.status()['cap'], dca.status()['leverage'], dca.br.leverage), (3.0, 5, 5))
         self.assertIs(self.bot._get_dca(), dca)
 
     def test_grid_never_adopts_positions(self):
@@ -251,8 +251,8 @@ class TestPanelData(Base):
         TradingBot._publish_dashboard_state(bot, 1600.0, {'total': 91.0}, {'profit': 0, 'total_trades': 0}, {'signal': 'HOLD'},
                                             {}, [], [], {})
         p = self.state.update.call_args[1]
-        # canli boyut: 91 / 7,2 = 12,6$ -> 0.13 SOL; 100 -> 101 = +0.13$
-        self.assertEqual((p['profit'], p['daily_pnl'], p['total_trades'], p['win_rate']), (0.13, 1.25, 10, 90.0))
+        # canli boyut: 91 / 6 = 15,2$ -> 0.15 SOL; 100 -> 101 = +0.15$
+        self.assertEqual((p['profit'], p['daily_pnl'], p['total_trades'], p['win_rate']), (0.15, 1.25, 10, 90.0))
         self.assertEqual(p['trend'], {'enabled': False, 'strategy': 'dca'})
         self.assertEqual([c['symbol'] for c in p['dca']['coins']], [SOL, XRP])
         json.dumps(p['dca'])                                   # panele JSON olarak gider
@@ -289,7 +289,7 @@ class TestPanelData(Base):
         self.bot._dca = None                                   # yeni surec
         new = self.bot._get_dca()
         self.assertIsNot(new, dca)
-        self.assertEqual(new.deals[SOL]['qty'], 0.13)
+        self.assertEqual(new.deals[SOL]['qty'], 0.15)
         new.br = ex
         ex.now = self.now + M15
         new.step(ex.equity(), now_ms=self.now + M15)

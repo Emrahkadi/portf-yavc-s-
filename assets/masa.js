@@ -855,7 +855,7 @@ function sec(l, tohum) {
 }
 function kural() {
     const r = (((window.__lastState || {}).dca || {}).rule) || {};
-    return { lo: +r.rsi_low || 40, hi: +r.rsi_high || 60, tp: +r.tp_pct || 2, bol: +r.divisor || 7.2 };
+    return { lo: +r.rsi_low || 40, hi: +r.rsi_high || 60, tp: +r.tp_pct || 2, bol: +r.divisor || 6 };
 }
 const rsiYorum = r => r < 30 ? 'çok satılmış, yani kısa sürede çok düşmüş' : r < 45 ? 'zayıf' : r <= 55 ? 'dengede'
     : r <= 70 ? 'güçlü' : 'ısınmış, yani kısa sürede çok yükselmiş';

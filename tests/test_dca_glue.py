@@ -94,7 +94,7 @@ class TestSwitch(Base):
                               'C.DCA_STOP_PCT, C.DCA_LEVERAGE]))'], cwd=APP, env=env, capture_output=True, text=True, timeout=60).stdout
         self.assertEqual(json.loads(out.strip().splitlines()[-1]), [
             True, ['{0}/USDT:USDT'.format(c) for c in ('SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'AVAX', 'ETH')],
-            40, 60, 5, 4, 2, 6.0, 3.0, 50, 5])
+            42, 58, 5, 4, 2, 6.0, 3.0, 50, 10])
 
     def test_only_for_real_futures_account(self):
         self.assertTrue(self.bot._dca_enabled())
@@ -109,10 +109,10 @@ class TestSwitch(Base):
     def test_settings_reach_the_bot(self):
         with patch.object(run_bot.Config, 'DCA_TAKE_PROFIT_PCT', 3.0):
             dca = self.bot._get_dca()
-        self.assertEqual(dca.status()['rule'], {'rsi_low': 40.0, 'rsi_high': 60.0, 'extra': 5, 'step_pct': 4.0,
+        self.assertEqual(dca.status()['rule'], {'rsi_low': 42.0, 'rsi_high': 58.0, 'extra': 5, 'step_pct': 4.0,
                                                 'tp_pct': 3.0, 'divisor': 6.0, 'stop_pct': 50.0,
                                                 'min_votes': 1})
-        self.assertEqual((dca.status()['cap'], dca.status()['leverage'], dca.br.leverage), (3.0, 5, 5))
+        self.assertEqual((dca.status()['cap'], dca.status()['leverage'], dca.br.leverage), (3.0, 10, 10))
         self.assertIs(self.bot._get_dca(), dca)
 
     def test_grid_never_adopts_positions(self):

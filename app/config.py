@@ -244,9 +244,13 @@ class Config:
                    os.getenv("DCA_SYMBOLS", "SOL,BNB,XRP,DOGE,ADA,AVAX,ETH").split(",") if s.strip()]
     # Giris esigi: yukari trendde RSI bunun altina inince LONG, asagi trendde
     # ustune cikinca SHORT. 2026-12-26 kullanici onayiyla 35/65'ten 40/60'a
-    # (daha sik islem; testte en kotu dusus %27'den %46'ya cikti).
-    DCA_RSI_LOW = float(os.getenv("DCA_RSI_LOW", "40"))
-    DCA_RSI_HIGH = float(os.getenv("DCA_RSI_HIGH", "60"))
+    # (daha sik islem; testte en kotu dusus %27'den %46'ya cikti). 2026-12-28 kullanicinin
+    # secimiyle 42/58'e. Gercek kodla 7 coin, 3 kat, 16 pencere, tasfiye dahil: kotu/tipik/iyi
+    # 60/117/546$ (40/60: 49/121/619$); zararli 6/16 ve en kotu dusus %83 (ikisi de ayni);
+    # tasfiye yok; gunde 4,7 kapanan islem (4,5). 45/55 16 pencerenin 2'sinde, 48/52 1'inde
+    # hesabi sifirladi. Geri almak icin sunucu .env: DCA_RSI_LOW=40, DCA_RSI_HIGH=60
+    DCA_RSI_LOW = float(os.getenv("DCA_RSI_LOW", "42"))
+    DCA_RSI_HIGH = float(os.getenv("DCA_RSI_HIGH", "58"))
     DCA_EXTRA_ORDERS = int(os.getenv("DCA_EXTRA_ORDERS", "5"))
     DCA_STEP_PCT = float(os.getenv("DCA_STEP_PCT", "4"))
     DCA_TAKE_PROFIT_PCT = float(os.getenv("DCA_TAKE_PROFIT_PCT", "2"))
@@ -266,10 +270,12 @@ class Config:
     # Testte %25-40 sonucu belirgin kotulestirdi, %50 degistirmedi.
     DCA_STOP_PCT = float(os.getenv("DCA_STOP_PCT", "50"))
     DCA_MIN_EQUITY = float(os.getenv("DCA_MIN_EQUITY", "15"))
-    # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez. 2026-12-27
-    # kullanici onayiyla 3x'ten 5x'e: toplam pozisyon bakiyenin 3 katina (once 2,5) cikabildigi icin
-    # teminat yetsin. Coin basina yeni islemin ilk emrinden once ayarlanir; acik islemler eski ayarla biter.
-    DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "5"))
+    # Binance'teki kaldirac ayari yalniz teminat icindir; pozisyonu buyutmez (pozisyonu
+    # DCA_MAX_EXPOSURE sinirlar). 2026-12-27 kullanici onayiyla 3x'ten 5x'e; 2026-12-28 kullanicinin
+    # secimiyle 10x'e: ayni pozisyon icin Binance yarisi kadar teminat ayirir. Cross teminatta tasfiye
+    # noktasi kaldiraca degil pozisyonlarin toplamina bagli; testin sonucu degismez.
+    # Coin basina yeni islemin ilk emrinden once ayarlanir. Geri almak: DCA_LEVERAGE=5
+    DCA_LEVERAGE = int(os.getenv("DCA_LEVERAGE", "10"))
     # Yuvarlak masa (bot/council.py) giris kararini her zaman verir. Bu anahtar yalniz
     # haber/forum toplayicisini (bot/market_feed.py) kapatir; islemleri etkilemez.
     COUNCIL_FEED_ENABLED = os.getenv("COUNCIL_FEED_ENABLED", "true").strip().lower() == "true"

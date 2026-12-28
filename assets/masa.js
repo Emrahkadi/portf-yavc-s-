@@ -735,7 +735,7 @@ function yoklukOzeti(t0) {
 /** Tur sonunda Emrah: yonler, bu turun kararlari, siradaki isleme en yakin coin, acik islemler, ekibin oylari. */
 function turOzeti(sonra) {
     const c = council(), ss = c ? oturumlar(c) : [], dca = (window.__lastState || {}).dca || {}, r = dca.rule || {};
-    const lo = +r.rsi_low || 35, hi = +r.rsi_high || 65, co = botCoinleri(), k = x => x.symbol.split('/')[0];
+    const lo = +r.rsi_low || 42, hi = +r.rsi_high || 58, co = botCoinleri(), k = x => x.symbol.split('/')[0];
     if (!ss.length || !co.length) return '';
     const s = ['Tur özeti.'], yy = [], up = co.filter(x => x.dir === 1).map(k), dn = co.filter(x => x.dir === -1).map(k), yok = co.filter(x => x.dir === 0).map(k);
     if (up.length) yy.push(join(up) + ' alım tarafında');
@@ -855,7 +855,7 @@ function sec(l, tohum) {
 }
 function kural() {
     const r = (((window.__lastState || {}).dca || {}).rule) || {};
-    return { lo: +r.rsi_low || 40, hi: +r.rsi_high || 60, tp: +r.tp_pct || 2, bol: +r.divisor || 6 };
+    return { lo: +r.rsi_low || 42, hi: +r.rsi_high || 58, tp: +r.tp_pct || 2, bol: +r.divisor || 6 };
 }
 const rsiYorum = r => r < 30 ? 'çok satılmış, yani kısa sürede çok düşmüş' : r < 45 ? 'zayıf' : r <= 55 ? 'dengede'
     : r <= 70 ? 'güçlü' : 'ısınmış, yani kısa sürede çok yükselmiş';

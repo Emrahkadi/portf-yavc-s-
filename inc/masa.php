@@ -364,7 +364,7 @@ function masa_baglam(array $st, array $piyasa): string
         $oy = max(1, (int)($r['min_votes'] ?? 2));
         $s[] = 'BOTUN KURALI: her coinin yönünü 4 saatlik grafikteki 5/10/20/30/60 günlük kanal oyları belirler (toplam en az +' . $oy
             . ' yukarı, en az −' . $oy . ' aşağı, arası yönsüz); yalnız o yönde işlem açar. '
-            . '15 dakikalık RSI ' . masa_sayi($r['rsi_low'] ?? 35, 1) . ' altına inince LONG, ' . masa_sayi($r['rsi_high'] ?? 65, 1) . ' üstüne çıkınca SHORT açar. '
+            . '15 dakikalık RSI ' . masa_sayi($r['rsi_low'] ?? 42, 1) . ' altına inince LONG, ' . masa_sayi($r['rsi_high'] ?? 58, 1) . ' üstüne çıkınca SHORT açar. '
             . 'Fiyat ters giderse her %' . masa_sayi($r['step_pct'] ?? 4, 1) . "'te bir ek emir (en çok " . (int)($r['extra'] ?? 5) . ' ek). '
             . 'Ortalamanın %' . masa_sayi($r['tp_pct'] ?? 2, 1) . ' kârında ya da trend dönünce kapatır. Emir büyüklüğü bakiye/' . masa_sayi($r['divisor'] ?? 6, 1)
             . '; toplam pozisyon bakiyenin ' . masa_sayi($dca['cap'] ?? 3, 2) . ' katını aşmaz; fiyat ilk girişten %' . masa_sayi($r['stop_pct'] ?? 50, 0)
@@ -989,8 +989,8 @@ function masa_kural(string $soru, array $st, array $piyasa): array
         $r = masa_dizi($dca['rule'] ?? null);
         $oy = max(1, (int)($r['min_votes'] ?? 2));
         return 'Bot her coinin yönüne 4 saatlik grafikten bakar (5 kanal oyu; en az +' . $oy . ' yukarı, −' . $oy
-            . ' aşağı) ve yalnız o yönde işlem açar. 15 dakikalık RSI ' . masa_tr($r['rsi_low'] ?? 35, 0)
-            . ' altına inince LONG, ' . masa_tr($r['rsi_high'] ?? 65, 0) . ' üstüne çıkınca SHORT açar. Fiyat ters giderse her %'
+            . ' aşağı) ve yalnız o yönde işlem açar. 15 dakikalık RSI ' . masa_tr($r['rsi_low'] ?? 42, 0)
+            . ' altına inince LONG, ' . masa_tr($r['rsi_high'] ?? 58, 0) . ' üstüne çıkınca SHORT açar. Fiyat ters giderse her %'
             . masa_tr($r['step_pct'] ?? 4, 1) . ' ters gidişte bir ek emir koyar (en çok ' . (int)($r['extra'] ?? 5) . '); ortalamanın %'
             . masa_tr($r['tp_pct'] ?? 2, 1) . ' kârında ya da trend dönünce kapatır.';
     };
